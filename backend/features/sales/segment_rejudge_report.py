@@ -14,6 +14,10 @@
 Пишется одной SQL-правкой своего ключа (`||`): прочие ключи отчёта прогона (выдача, судья, адреса)
 остаются как есть, даже если их пишет кто-то ещё.
 
+**Проход прогона ключи пересуда не затирает** (`keep_block`): он грузит прогон один раз и пишет
+отчёт целиком из памяти, а блок и сумму тем временем пишут маршрут запуска и задача пересуда,
+которой отказал замок прогона. Каждая запись отчёта проходом берёт их из базы под замком строки.
+
 **Сумма всех пересудов прогона** — своим ключом `rejudges` (`add_totals`): блок `rejudge` хранит
 последний пересуд и следующим заменяется, а расход прогона (`segment_spend`) — за все пересуды:
 сколько их начиналось и токены — всего и раздельно. Копится на каждом чекпоинте пересуда той же
@@ -26,9 +30,11 @@ from collections import Counter
 from dataclasses import dataclass
 from typing import Any
 
-from sqlalchemy import select, update
+from sqlalchemy import event, select, update
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.orm import Session
+from sqlalchemy.orm.attributes import get_history
 from sqlalchemy.sql import literal
 
 from backend.features.sales.segment_models import SalesSegmentRunModel
@@ -44,6 +50,8 @@ QUEUED, GOING, DONE, STOPPED = "queued", "going", "done", "stopped"
 HUMAN_KEPT = "human"
 #: Сумма всех пересудов прогона в отчёте прогона.
 TOTALS = "rejudges"
+#: Ключи пересуда в отчёте прогона: их пишут свои транзакции правкой ключа, а не проход прогона.
+KEYS = (KEY, TOTALS)
 #: Токены пересуда, которые идут в сумму, — всего и раздельно, как у судьи прогона.
 SPENT = ("tokens", *SPLIT_TOKENS)
 
@@ -178,3 +186,49 @@ async def add_totals(
         .values(report=Run.report.op("||")(literal({TOTALS: totals}, type_=JSONB)))
         .execution_options(synchronize_session=False)
     )
+
+
+def keep_block(session: AsyncSession) -> None:
+    """Сессия прохода прогона не затирает ключи пересуда (`KEYS`), которые лежат в базе.
+
+    Проход (`segment_jobs`) грузит прогон один раз и пишет отчёт целиком из памяти
+    (`run.report = {...}`: `segment_run`, `segment_progress`, `segment_paid` и другие), а блок и
+    сумму пересуда пишут другие транзакции правкой своего ключа: маршрут запуска — «поставлен»,
+    задача пересуда, которой отказал замок прогона (`run_lock`), — «остановлен». Стенд 10.12: блок
+    «остановлен» был виден с 28-й по 45-ю секунду и пропал с коммитом прохода; загрузи проход отчёт
+    после «поставлен» — вернул бы «поставлен», и экран показывал бы его навсегда.
+
+    Поэтому перед каждой записью отчёта этой сессией (`before_flush`) ключи пересуда берутся из
+    базы: нет в базе — нет и в записи. Чтение — под замком строки `FOR NO KEY UPDATE`, тем же, что
+    берёт UPDATE прогона в этой записи: чужая правка не вклинится между чтением и записью, а ждать
+    дольше прежнего никто не будет. `FOR UPDATE` держал бы ещё и вставку строк со ссылкой на
+    прогон (кандидаты, ключи плана) — этих ожиданий у UPDATE прогона нет."""
+    event.listen(session.sync_session, "before_flush", _keep)
+
+
+def _keep(session: Session, _context: object, _instances: object) -> None:
+    """Слушатель `keep_block`: у прогонов, чей отчёт пишет эта запись, ключи пересуда — из базы.
+    Строки — по номеру прогона: в том же порядке их берут и UPDATE этой записи."""
+    dirty = [item for item in session.dirty if isinstance(item, Run)]
+    for run in sorted(dirty, key=lambda item: item.id):
+        if not get_history(run, "report").has_changes():
+            continue  # отчёт не пишется — затирать нечего
+        with session.no_autoflush:
+            stored = _stored(session, run.id)
+        if stored is not None:  # строки нет — UPDATE прохода её и так не найдёт
+            mine = {key: value for key, value in run.report.items() if key not in KEYS}
+            run.report = mine | stored
+
+
+def _stored(session: Session, run_id: int) -> dict[str, Any] | None:
+    """Ключи пересуда прогона, как они лежат в базе, — и замок строки до конца транзакции;
+    строки нет — `None`."""
+    row = session.execute(
+        select(*(Run.report.has_key(key) for key in KEYS), *(Run.report[key] for key in KEYS))
+        .where(Run.id == run_id)
+        .with_for_update(key_share=True)
+    ).one_or_none()
+    if row is None:
+        return None
+    there, values = row[: len(KEYS)], row[len(KEYS) :]
+    return {key: value for key, found, value in zip(KEYS, there, values, strict=True) if found}
