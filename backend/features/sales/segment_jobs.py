@@ -19,6 +19,11 @@ SERP_PROVIDER=…»).
 **Пульс.** Пока проход идёт, строка прогона отмечается живой своей сессией
 (`segment_progress.pulse`): долгий этап выдачи без отметки неотличим от мёртвого прогона.
 
+**Ключи пересуда в отчёте — из базы** (`segment_rejudge_report.keep_block`): сессия прохода пишет
+отчёт прогона целиком из памяти, а блок пересуда тем временем пишут маршрут запуска («поставлен»)
+и задача пересуда, которой отказал замок прогона («остановлен»). Слушатель — на сессиях прохода,
+повтора и конца повтора после сбоя.
+
 **Режим покупки выдачи — из сметы прогона** (`estimate["serp_mode"]`, `SERP_MODE_KEY`): какой
 режим человек видел в смете на запуске, такой и покупается, а не тот, что стоит в настройке
 сервиса сейчас. Нет его в смете (прогон старше режимов) — умолчание сервиса (`SERP_MODE`).
@@ -79,6 +84,7 @@ from backend.features.sales.segment_models import SalesSegmentRunModel, Stage
 from backend.features.sales.segment_progress import pulse, without_again
 from backend.features.sales.segment_queue import Retry, SegmentContactQueue, least
 from backend.features.sales.segment_rejudge import rejudge_job_id
+from backend.features.sales.segment_rejudge_report import keep_block
 from backend.features.sales.segment_run import Again, RunDeps, again, execute
 from backend.features.sales.segment_serp import SERP_OPERATION
 from backend.features.sales.segment_tier import JudgeTier, judge_http, tier_of
@@ -248,6 +254,7 @@ async def _with_clients(factory: async_sessionmaker[Any], run_id: int) -> dict[s
                 guarded_client(timeout=judge_cfg.HOME_TIMEOUT_SEC)
             )
             session = await stack.enter_async_context(factory())
+            keep_block(session)
             deps = RunDeps(
                 serp=serp,
                 judge=SegmentClient(model, tier=tier),
@@ -272,6 +279,7 @@ async def _again(factory: async_sessionmaker[Any], run_id: int, what: Again) -> 
     """Повтор без выдачи и судьи: проверка адресов — своим клиентом, как у очистки; пульс — как
     у прохода: экран отличает идущий повтор от мёртвого."""
     async with httpx.AsyncClient() as http, factory() as session:
+        keep_block(session)
         beat = asyncio.create_task(pulse(factory, run_id))
         try:
             return await again(session, run_id, build_verifier(http), what)
@@ -283,9 +291,12 @@ async def _again(factory: async_sessionmaker[Any], run_id: int, what: Again) -> 
 
 async def _again_failed(factory: async_sessionmaker[Any], run_id: int) -> None:
     """Повтор не прошёл: стадия и причина прогона — прежние, ход повтора снят, проход кончился
-    (`finished_at`). Сбой записи — в журнал: исходное исключение важнее."""
+    (`finished_at`). Сбой записи — в журнал: исходное исключение важнее. Ключи пересуда — из базы
+    (`keep_block`): замок прогона к этому времени снят — или его и не взяли, потому что держит
+    пересуд, — и пересуд может писать свой блок."""
     try:
         async with factory() as session:
+            keep_block(session)
             run = await session.get(SalesSegmentRunModel, run_id)
             if run is not None:
                 run.report = without_again(run.report)

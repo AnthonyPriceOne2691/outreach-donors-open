@@ -3962,9 +3962,9 @@
       "worst": "sites_per_result:39"
     },
     "backend/features/sales/segment_jobs.py": {
-      "lines": 428,
+      "lines": 439,
       "complexity": 7,
-      "worst": "put_due:357"
+      "worst": "put_due:368"
     },
     "backend/features/sales/segment_judge.py": {
       "lines": 321,
@@ -4027,9 +4027,9 @@
       "worst": "_lines:193"
     },
     "backend/features/sales/segment_rejudge_report.py": {
-      "lines": 181,
+      "lines": 235,
       "complexity": 8,
-      "worst": "summary:100"
+      "worst": "summary:108"
     },
     "backend/features/sales/segment_report.py": {
       "lines": 334,
