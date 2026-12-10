@@ -1,0 +1,87 @@
+# Оффер рекламодателю. Этап 2. Язык английский — по той же причине,
+# что и в письме донору: язык берётся от ГЕО прогона, не от языка сайта.
+#
+# Боевой текст: предложен по ТЗ, утверждён Anthony 12.10.2026. Смысл из ТЗ:
+# «разместиться можно дешевле, приходите к нам», письмо — под найденную
+# ссылку. Тон и длина — как у письма донору (price_request.txt, боевой
+# текст 23.09.2026): от первого лица, коротко, один вопрос в конце.
+#
+# **Начало письма — с оговорки «я не покупаю ссылки у вас» (16.11.2026,
+# вариант утвердил Anthony).** Прежнее письмо можно было прочесть
+# наоборот: будто мы хотим купить место на сайте получателя. Поэтому
+# первая фраза вступления говорит, что это не покупка,
+# тема — про экономию на размещениях, а в оффере «I buy placements» стало
+# «I book placements … for brands»: слово «buy» и путало. Вступление
+# переписывает модель, но смысл она обязана сохранить (`prompts/rewrite.md`).
+#
+# Это умолчание: при создании рассылки текст правится на экране, и
+# рассылка хранит свой вариант. Правка там проходит тот же разбор, что
+# и этот файл, — набор зон, подпись, ссылка дословно, достижимость коридора.
+#
+# ЧЕГО В ЭТОМ ПИСЬМЕ БЫТЬ НЕ ДОЛЖНО — и это не стиль, а требование:
+#
+# 1. **Цена донора не называется.** Оффер звучит «мы дешевле», без числа.
+#    Требование расходилось само с собой — «Вводная» допускала цену,
+#    чеклист запрещал, — и решено в пользу запрета: названная чужая цена
+#    это и претензия от донора, и вопрос об источнике, на который нечем
+#    ответить.
+# 2. **Метрики Ahrefs не упоминаются.** Правило самого Ahrefs; нарушение
+#    бьёт не по письму, а по ключу, на котором держится весь сбор базы.
+#    Слов про посещаемость и ссылочный профиль нет вовсе — их ловят
+#    тесты шаблона.
+# 3. **Про донора говорим только то, что видели сами:** страницу и анкор,
+#    найденные обходом. Всё остальное про площадку — догадка, а догадка
+#    в письме читается как враньё. Поэтому «мы дешевле» обосновано тем,
+#    как покупаем мы (агентские цены), а не тем, сколько заплатил адресат:
+#    этого мы не знаем.
+#
+# Зона `rewrite` уходит в модель, зона `fixed` в модель не уходит вовсе:
+# просьбу «не трогай» модель исполняет почти всегда, и «почти» означает
+# изменённые условия сделки в уже отправленном письме.
+#
+# Подстановки, которых нет в письме донору:
+#   {{donor_host}}  — площадка, где нашли ссылку
+#   {{page_url}}    — конкретная страница с ссылкой
+#   {{anchor}}      — текст той самой ссылки
+#   {{donor_country}}  — страна аудитории площадки (из гео донора), по-английски;
+#                        гео неизвестно — письмо с ней не уйдёт: возьмите {{donor_audience}}
+#   {{donor_audience}} — готовая фраза про аудиторию с точкой и пробелом,
+#                        пустая, когда гео донора неизвестно: без дыры в тексте
+# Они и есть персонализация, которую просит требование: письмо пишется
+# «под конкретную найденную ссылку — страницу и анкор».
+#
+# **Все три стоят в неизменяемой зоне `offer`, и разбор это проверяет**
+# (`template.ADVERTISER`). Раньше фраза со ссылкой жила во вступлении,
+# то есть уходила в модель, а промпт запрещает ей утверждать, что она
+# читала статью: фраза про конкретную страницу вылетала бы первой,
+# а с ней и вся персонализация. Вступление поэтому общее — оно о нас,
+# а не о странице.
+#
+# Переписываемая часть — около половины письма. Меньше нельзя: у прежнего
+# текста она занимала 38%, и даже просьба «поменяй половину» давала
+# письмо у самого нижнего края коридора отличия.
+#
+# Абзац — одна строка, без переносов по ширине: жёсткий перенос рвёт
+# фразу посередине и переживает пересылку хуже, чем его отсутствие.
+
+subject: Paying less for placements like yours on {{donor_host}}
+
+[greeting] rewrite
+Hi,
+
+[opening] rewrite
+To be clear from the start: I'm not asking to buy a link or a post on your site. It's the opposite: I place sponsored articles for brands on publisher sites and can usually get those placements for less than brands pay when they book directly. Your company came up while I was going through recent articles on sites in your field, and one of your placements caught my eye.
+
+[offer] fixed
+It was your link on {{donor_host}}, anchored "{{anchor}}", on this page: {{page_url}}. {{donor_audience}}I book placements on sites like this one for brands at agency rates, below what publishers usually quote brands directly, so your next placement there or on a similar site would most likely cost you less through us.
+
+[ask] rewrite
+Would a quick comparison be useful? If you tell me roughly how often you place articles like this one and on which sites, I'll come back with what the same placements would cost through us, and you can judge for yourself whether switching is worth it.
+
+[terms] fixed
+No commitment and no retainer: you approve every site and article before anything is booked, get the live URL once it's published, and pay per article. If we can't beat what you pay now, I'll tell you so.
+
+[signature] fixed
+Best regards,
+{{sender_name}}
+{{postal_address}}

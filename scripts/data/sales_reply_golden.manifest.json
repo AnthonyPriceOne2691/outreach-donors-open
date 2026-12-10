@@ -1,0 +1,31 @@
+{
+  "name": "sales_reply_golden",
+  "about": "Обезличенные ответы лидов продаж с видом ответа по каждому. Сам набор вне репозитория (он публичный): каталог из SALES_GOLDEN_DIR, файл ниже.",
+  "file": "sales_reply_golden.jsonl",
+  "format": "JSONL, строка на ответ: id, subject, text, expect.kind (вид из SalesKind), expect.contact (адрес для referral), expect.phones (номера для связи из письма, если есть)",
+  "count": null,
+  "sha256": "7e03418dab5c8a0d8b7b2abc4e30b818d20e62a86195c090c37e3dd3d75d62d2",
+  "date": "2026-11-24",
+  "baseline": {
+    "prompt_version": "sales-reply-kind-v3",
+    "model": "gpt-6.1-sol",
+    "reasoning_effort": "low",
+    "threshold": 0.8,
+    "cases": null,
+    "recall": {
+      "wants_to_talk": 0.95,
+      "unsubscribe": 1.0
+    },
+    "dangerous": 0,
+    "false_unsubscribe": 0,
+    "values": "заглушка на уровне ворот — под тесты; итог eval на наборе — вне репозитория"
+  },
+  "gates": {
+    "wants_to_talk_recall": 0.95,
+    "unsubscribe_recall": 1.0,
+    "dangerous": 0,
+    "false_unsubscribe": 0
+  },
+  "gates_status": "предложение; пороги утверждает владелец",
+  "fill_in": "sha256 и date печатает eval_sales_reply.py --golden; число примеров и итог eval сюда не пишут — они вне репозитория; в baseline — настройки прогона на утверждённой версии промпта"
+}

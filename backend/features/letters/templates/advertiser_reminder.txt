@@ -1,0 +1,41 @@
+# Напоминание по таймеру — рекламодателю, который ответил на первое письмо «передали
+# команде», «рассмотрим и вернёмся» (вид ответа «позже», `replies/advertiser_reply.py`).
+# Этап 2.
+#
+# Текст утверждён 02.12.2026 дословно, как ниже (`lead_letter_texts.APPROVED`). Правка текста —
+# снова на согласование: до него флаг закрывают, и лид с таким ответом ждёт человека.
+#
+# Уходит само, одно на переписку (шаг `chain.REMINDER_STEP`): срок таймера после ответа
+# (`OUTREACH_LEAD_TIMER_DAYS`) прошёл, а с того же сайта никто не ответил. Ответом в ту же
+# ветку, с ящика переписки, в рабочие часы получателя. После него — ещё срок
+# (`OUTREACH_LEAD_REMINDER_WAIT_DAYS`); ответа нет и тогда — лид снова ждёт человека.
+# Второго напоминания нет.
+#
+# **«Last week» — от срока таймера по умолчанию** (семь дней). Срок, поставленный
+# заметно длиннее, — повод поправить и эту фразу: иначе письмо называет не тот день.
+#
+# Зон четыре, и все неизменяемые: модель сюда не зовут, как и в добивки. Запреты те же,
+# что у оффера: ни цены донора, ни метрик. Найденной ссылки нет — как и в добивках: она
+# в первом письме, процитированном в ветке.
+#
+# **Тема ниже — запасная.** Письмо уходит темой переписки («Re:» письма, на которое
+# отвечаем). Эта строка нужна разбору и сработает, только если темы у переписки
+# почему-то нет.
+#
+# Абзац — одна строка, без переносов по ширине.
+
+subject: Re: our note about your placements
+
+[greeting] fixed
+Hi,
+
+[reminder] fixed
+Last week you let me know my note about your sponsored placements was being looked at, so I'm checking in. If it is still under review, no rush at all.
+
+[ask] fixed
+If it helps, a short reply with roughly how often you place sponsored articles and on which sites is enough for me to come back with what the same placements would cost through us.
+
+[signature] fixed
+Best regards,
+{{sender_name}}
+{{postal_address}}

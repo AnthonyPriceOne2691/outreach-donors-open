@@ -1,0 +1,29 @@
+# Порты на хосте намеренно нестандартные: на той же машине живёт
+# соседняя система, и она занимает 5432/6379. В проде они тоже
+# соседствуют, так что расхождение заложено сразу, а не
+# обнаруживается при первом совместном запуске.
+#
+# Только петля, `127.0.0.1:` перед портом (03.12.2026). Без адреса Docker
+# публикует порт на всех интерфейсах машины, а фаервол macOS по умолчанию
+# выключен: дев-базу, чей пароль лежит в этом файле, и Redis без пароля
+# было видно из локальной сети. Держит `tests/test_deploy_hardening.py`.
+services:
+  postgres:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_USER: outreach
+      POSTGRES_PASSWORD: outreach
+      POSTGRES_DB: outreach
+    ports: ["127.0.0.1:5442:5432"]
+    volumes: [pgdata:/var/lib/postgresql/data]
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U outreach"]
+      interval: 5s
+      retries: 10
+
+  redis:
+    image: redis:7-alpine
+    ports: ["127.0.0.1:6389:6379"]
+
+volumes:
+  pgdata:

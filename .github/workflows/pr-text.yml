@@ -1,0 +1,33 @@
+name: PR text
+
+# Правка заголовка или тела PR после прогона CI: из нового текста GitHub соберёт
+# squash-коммит, а джоба check его уже не видела. Остальные события PR судит шаг
+# «Архитектурные гейты» в ci.yml — здесь только `edited`, без сьюта и без
+# зависимостей проекта: гейту текста хватает стандартной библиотеки.
+on:
+  pull_request:
+    types: [edited]
+
+permissions:
+  contents: read
+
+jobs:
+  pr-text:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+
+      # Текст PR — только через `env:`: подстановка выражения в `run:` исполнила
+      # бы заголовок как код. `-I` — без переменных PYTHON* и без каталога скрипта
+      # в пути импорта; один `--pr-env` дерево не обходит.
+      - name: Заголовок и тело PR
+        env:
+          PR_TITLE: ${{ github.event.pull_request.title }}
+          PR_BODY: ${{ github.event.pull_request.body }}
+        run: python3 -I scripts/gates.py --pr-env

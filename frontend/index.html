@@ -1,0 +1,39 @@
+<!doctype html>
+<html lang="ru">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Parsing and Prices</title>
+    <!-- Значок вкладки. SVG — основной: чёткий на любой плотности экрана. ICO —
+         тем, кто SVG не берёт; `sizes` у него не для красоты: без них Chrome
+         выбирает ICO вместо SVG. Без своего файла браузер сам просил
+         /favicon.ico, и nginx отдавал на него index.html — вкладка без значка. -->
+    <link rel="icon" href="/favicon.ico" sizes="32x32" />
+    <link rel="icon" href="/favicon.svg" type="image/svg+xml" />
+    <link rel="apple-touch-icon" href="/apple-touch-icon.png" />
+    <!-- Тема ставится первым же кадром, до React: человек с тёмной системой
+         иначе видит вспышку белого полотна. Скрипт — тот же, что отдаёт
+         ColorSchemeScript из Mantine; внутри дерева React он не исполняется
+         и сыплет ошибкой в консоль, поэтому живёт здесь. -->
+    <script data-mantine-script>
+      try {
+        var _colorScheme = window.localStorage.getItem('mantine-color-scheme-value');
+        var colorScheme =
+          _colorScheme === 'light' || _colorScheme === 'dark' || _colorScheme === 'auto'
+            ? _colorScheme
+            : 'auto';
+        var computedColorScheme =
+          colorScheme !== 'auto'
+            ? colorScheme
+            : window.matchMedia('(prefers-color-scheme: dark)').matches
+              ? 'dark'
+              : 'light';
+        document.documentElement.setAttribute('data-mantine-color-scheme', computedColorScheme);
+      } catch (e) {}
+    </script>
+  </head>
+  <body>
+    <div id="root"></div>
+    <script type="module" src="/src/main.tsx"></script>
+  </body>
+</html>

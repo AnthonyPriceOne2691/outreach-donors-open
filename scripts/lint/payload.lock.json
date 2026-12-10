@@ -1,0 +1,223 @@
+{
+  "_": "Замок payload'а: что канон отдавал на этих версиях. Пишет обновление контура (§5.5), читает доктор; руками не править.",
+  "versions": {
+    "cqg": "2.55",
+    "delivery": "2.00",
+    "okf": "1.19",
+    "stack-map": "1.52"
+  },
+  "scripts": {
+    "scripts/check_irreversible_signature.sh": {
+      "canon": "delivery",
+      "digest": "sha256:ad2f5cc47fcc1702ad9734508fdff918b50403fcfc7f51839ee8ecb5d828a334"
+    },
+    "scripts/delivery_artifact.py": {
+      "canon": "delivery",
+      "digest": "sha256:3110fb2561b889698e0a602fe04f949eae2af54ee25c99d3c3d102ade2230c0c"
+    },
+    "scripts/delivery_base.py": {
+      "canon": "delivery",
+      "digest": "sha256:99d18d11e62e2a0654d6ac60fdde397b6c42af3797ddc6de516377ec19a20b0e"
+    },
+    "scripts/delivery_check.py": {
+      "canon": "delivery",
+      "digest": "sha256:cd77d338e781af2093244dc3481c8446e6071d3b4f65e9daadb64919e045be58"
+    },
+    "scripts/delivery_decisions.py": {
+      "canon": "delivery",
+      "digest": "sha256:b45c7b403bfdef7b7798345aa4359b83336c85fc5405bd01ef10ff7588016669"
+    },
+    "scripts/delivery_diff.py": {
+      "canon": "delivery",
+      "digest": "sha256:be3f99347137b33c984b79670b56ef1c44813ad8f983230826911a32aecf367e"
+    },
+    "scripts/delivery_evidence.py": {
+      "canon": "delivery",
+      "digest": "sha256:fbe89a80aa834dd2c8a88c497b51bc32dfac3caaf94a9b316d0962f7d1cc36fe"
+    },
+    "scripts/delivery_history.py": {
+      "canon": "delivery",
+      "digest": "sha256:f962264c69e768d1a4b4a5a6c041d53923958ae3b210564f9f90c91815751c24"
+    },
+    "scripts/delivery_journals.py": {
+      "canon": "delivery",
+      "digest": "sha256:82f7cf7124b1e918b2bafb65af4cb6b702b36f1b80ed4b3bf8a0c75f5a2a13ae"
+    },
+    "scripts/delivery_limits.py": {
+      "canon": "delivery",
+      "digest": "sha256:31577dfdd1a348ee054b6595e8baded5bf2b6eb49dfc31553834d29a648474f4"
+    },
+    "scripts/delivery_metrics.py": {
+      "canon": "delivery",
+      "digest": "sha256:0e04defa3b1b341f601056d3c74a6007811fc21ca49b57e2b70fee6ebc7b20ab"
+    },
+    "scripts/delivery_risk.py": {
+      "canon": "delivery",
+      "digest": "sha256:7560c5f90c421a6f3ad249d37a0969ca8b3bbfb193080c21a0e5c35c08b2e0ec"
+    },
+    "scripts/delivery_runtime.py": {
+      "canon": "delivery",
+      "digest": "sha256:0743b6638e3158f437314f2786c17550e5f7b553715a03fc5696a3fc00b97717"
+    },
+    "scripts/delivery_status.py": {
+      "canon": "delivery",
+      "digest": "sha256:c48af37dde7ffb4720745fab09b6083c466b25fc58ac4b76b80b8c0cb9a502e2"
+    },
+    "scripts/lint/assert_digest.sh": {
+      "canon": "cqg",
+      "digest": "sha256:3833540ac8cc46c7cb1a61f698e922cef725940044af54a464e24b979248ce4b"
+    },
+    "scripts/lint/ast_rules.py": {
+      "canon": "cqg",
+      "digest": "sha256:194a0295049c1c6996b8b9511595f7674cda90bc770e3270ca7adf12ba1c3cf6"
+    },
+    "scripts/lint/ast_web_rules.py": {
+      "canon": "cqg",
+      "digest": "sha256:15f084dda03777b33f346f512986b43a9e88286b371e092312d5844ce285c336"
+    },
+    "scripts/lint/check_ast_gate.py": {
+      "canon": "cqg",
+      "digest": "sha256:07b243cbd1ec789a0a3eeffb28ab3ed30200289949feb4f69e3bb6b90412ac55"
+    },
+    "scripts/lint/check_baseline_ratchet.sh": {
+      "canon": "cqg",
+      "digest": "sha256:da70e69c45e617e76a900997eb91a14bc7a9cd56d73c0cd7f96745b0f3852fbb"
+    },
+    "scripts/lint/check_ci_status.sh": {
+      "canon": "cqg",
+      "digest": "sha256:cbc274c15d38ca31427949816fb9cdc33074730d7b42c97bb38c46aa79797cf0"
+    },
+    "scripts/lint/check_complexity_gate.sh": {
+      "canon": "cqg",
+      "digest": "sha256:d7af0bd41dfba09e5a174603e30decefc1e1d8a2bfe5b8e5d568f1e895a71806"
+    },
+    "scripts/lint/check_deps_audit.sh": {
+      "canon": "cqg",
+      "digest": "sha256:8cbe15738b46e616ee1253ed2d375b0caf64f075dde9be97453c996012fc6924"
+    },
+    "scripts/lint/check_diff_coverage.sh": {
+      "canon": "cqg",
+      "digest": "sha256:8a6f912c48f09c2d6117957b284447a2dc858979094984e149e624d863d42742"
+    },
+    "scripts/lint/check_eslint_warnings.sh": {
+      "canon": "cqg",
+      "digest": "sha256:25c9e3d14647ce87242701351c34c57648d035a2e777d3e1c42c3a88b7b85d6b"
+    },
+    "scripts/lint/check_file_length.sh": {
+      "canon": "cqg",
+      "digest": "sha256:ca665b423dcf9065f0887b83bb1dd22dd91c0276c74cc4acc44b61a300364992"
+    },
+    "scripts/lint/check_gate_coverage.sh": {
+      "canon": "cqg",
+      "digest": "sha256:d877769f9e5c04ac317dd3f1d9554de4437bf99be970b692ffa4f676e5ef7773"
+    },
+    "scripts/lint/check_gate_value.sh": {
+      "canon": "cqg",
+      "digest": "sha256:8396358062e6090dad8d7323dc90f929760db4e68e038f5124c816fcc7273a72"
+    },
+    "scripts/lint/check_grep_gate.sh": {
+      "canon": "cqg",
+      "digest": "sha256:8ebd40597c28a09ad662d205f25ff5c98d6afa60bfd0d3d68e82faefa86dd8d4"
+    },
+    "scripts/lint/check_jscpd_gate.sh": {
+      "canon": "cqg",
+      "digest": "sha256:18681a99b913c9b3ae96cf947bf8818b1315d66ce4439c248f7b284657fcaef4"
+    },
+    "scripts/lint/check_layers_gate.sh": {
+      "canon": "cqg",
+      "digest": "sha256:0466f0df790294f8353bdb70467eb1f3fd8b2fc8a86acb5e4e5262f7fcba1693"
+    },
+    "scripts/lint/check_mutation_gate.sh": {
+      "canon": "cqg",
+      "digest": "sha256:9c7e8b714976ab94c95e10b9dbfc24fe7028db29714d5971dbc8a141b82c6082"
+    },
+    "scripts/lint/check_new_dependency.py": {
+      "canon": "cqg",
+      "digest": "sha256:44a9f1a5b4569593bfe834b7a55c42713b097d99bd84448b69ba7508a7c528f6"
+    },
+    "scripts/lint/complexity_halves.sh": {
+      "canon": "cqg",
+      "digest": "sha256:9e05364c4fc68733d9bd9e320c24f5ab4e8c076072c03becc7c1f40698274e89"
+    },
+    "scripts/lint/contour_doctor.py": {
+      "canon": "cqg",
+      "digest": "sha256:e1b8748ca63d3703d60743eb903dc3c7b58fe55d4a2da4fa338d85753328665f"
+    },
+    "scripts/lint/dependency_manifests.py": {
+      "canon": "cqg",
+      "digest": "sha256:79bfd79517507fc072929dfbefff01908afd0638ddb567c761578d081807236f"
+    },
+    "scripts/lint/doctor_area_verdicts.py": {
+      "canon": "cqg",
+      "digest": "sha256:874063ee2d84cfc8dba4e7fcecfa02473bc1a1f20f2969828d0632a22ccc8571"
+    },
+    "scripts/lint/doctor_areas.py": {
+      "canon": "cqg",
+      "digest": "sha256:0ac5d364e325a02e357d6a1b51699414807160134cebd8d3d599c73ed798cc40"
+    },
+    "scripts/lint/doctor_canaries.py": {
+      "canon": "cqg",
+      "digest": "sha256:7d71568617f156f3ca5b40fd158da825fe596653c6b3b5137f863871e34f1457"
+    },
+    "scripts/lint/doctor_core.py": {
+      "canon": "cqg",
+      "digest": "sha256:b7384aeeea3c34f76e16325ceb1722a959c858cdcf078b6e00188cce7df57c8a"
+    },
+    "scripts/lint/doctor_deployment.py": {
+      "canon": "cqg",
+      "digest": "sha256:9791c99d93a457e5e5fd013347d43e7ce2f67c84e764bf6ad537d9e215889167"
+    },
+    "scripts/lint/doctor_hooks.py": {
+      "canon": "cqg",
+      "digest": "sha256:673ef38077244e2ce8dafae110df8ad9c7b2d273a8f9de41bc7ef7f44bafc94e"
+    },
+    "scripts/lint/doctor_layout.py": {
+      "canon": "cqg",
+      "digest": "sha256:3e2bd3646e8011c6b59b8455c977f77afef0d053904a96cd68f21dc9a11d5416"
+    },
+    "scripts/lint/doctor_probes.py": {
+      "canon": "cqg",
+      "digest": "sha256:2018624c73ade1406d174dd0022360fda05f1c84c78e90f47ea8d27fab10d78a"
+    },
+    "scripts/lint/doctor_versions.py": {
+      "canon": "cqg",
+      "digest": "sha256:b11058a6fb2a2f16e9f00681aff633f24e092f903ae3542402f8d1df4d5bfccc"
+    },
+    "scripts/lint/gate_coverage_roles.sh": {
+      "canon": "cqg",
+      "digest": "sha256:8d944c4d70b0b0f6041cd0f544aad62418cf90973287546fee549abd289371d5"
+    },
+    "scripts/lint/gate_coverage_template.sh": {
+      "canon": "cqg",
+      "digest": "sha256:97553932e1bca47fcbd7de026f07894107258eb8bdc61890a5fbfd14ac9eecda"
+    },
+    "scripts/lint/mutation_py.sh": {
+      "canon": "cqg",
+      "digest": "sha256:0d29c80193c2f3262e1a74624d502b3e7653ad7f7cffc007a9ace0abfc86b1a3"
+    },
+    "scripts/lint/mutation_ts.sh": {
+      "canon": "cqg",
+      "digest": "sha256:770a2da86347f8a9c02aa8187ea2e0d4e994cfd1635c1aa44406e08dd44ebadf"
+    },
+    "scripts/lint/mutation_verdict.sh": {
+      "canon": "cqg",
+      "digest": "sha256:dfc2d8a77e5f3e984d72a6fcd6c032caa05355a29eb99bcd6410f4683a917759"
+    },
+    "scripts/merge_guard.sh": {
+      "canon": "cqg",
+      "digest": "sha256:1007bdcb2710ec901a5ecefe8ddb058f68de44f386d2eef34e84f07a641a293b"
+    },
+    "scripts/okf_sync_gate.py": {
+      "canon": "okf",
+      "digest": "sha256:61734f018dd0138235d7aca1bdb8448b0821e6a5e08fd0f9da6e54292579876e"
+    },
+    "scripts/okf_validate.py": {
+      "canon": "okf",
+      "digest": "sha256:2c3f56b6400bf198c79c32091ff59e887c82c494fffdbc81d61d3335f364058d"
+    },
+    "scripts/sign_irreversible.sh": {
+      "canon": "delivery",
+      "digest": "sha256:78a8f931263920440e3585dfa295774f0d27e38a7a391a5df05c7fffed98f1f7"
+    }
+  }
+}

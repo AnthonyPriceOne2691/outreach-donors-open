@@ -1,0 +1,43 @@
+# Уточнение предложения — рекламодателю, который ответил на первое письмо своим прайсом
+# на размещение у себя, написал, что размещений не продаёт, или не понял, что мы предлагаем
+# (вид ответа «их прайс», `replies/advertiser_reply.py`). Этап 2.
+#
+# Текст утверждён 02.12.2026 дословно, как ниже (`lead_letter_texts.APPROVED`). Правка текста —
+# снова на согласование: до него флаг закрывают, и лид с таким ответом ждёт человека.
+#
+# Уходит само, одно на переписку (шаг `chain.CLARIFY_STEP`): ответом в ту же ветку,
+# с ящика переписки, в рабочие часы получателя. Второго уточнения нет: следующий ответ
+# лида — человеку, а явный отказ — в отказ.
+#
+# Зон пять, и все неизменяемые: модель сюда не зовут, как и в добивки. Запреты те же,
+# что у оффера: ни цены донора, ни метрик.
+#
+# **Найденной ссылки здесь нет намеренно** — как и в добивках: она названа в первом
+# письме, процитированном в ветке, а лучшая ссылка при пересчёте обхода меняется,
+# и письмо говорило бы о другой площадке, чем то, на которое ответили.
+#
+# **Тема ниже — запасная.** Письмо уходит темой переписки («Re:» письма, на которое
+# отвечаем): у адресата письма должны лежать одной веткой. Эта строка нужна разбору
+# и сработает, только если темы у переписки почему-то нет.
+#
+# Абзац — одна строка, без переносов по ширине: жёсткий перенос рвёт фразу
+# посередине и переживает пересылку хуже, чем его отсутствие.
+
+subject: Re: our note about your placements
+
+[greeting] fixed
+Hi,
+
+[clarify] fixed
+Thank you for your reply. I think my first note was not clear enough, so let me put it more simply: I'm not looking to buy a post or a link on your site.
+
+[offer] fixed
+It works the other way around. Your company places sponsored articles on other websites, like the one I mentioned in my first note. I arrange placements like these for brands at agency rates, which are usually lower than what publishers quote brands directly. So the offer is to book your next sponsored articles through us and pay less for them.
+
+[ask] fixed
+If that sounds useful, tell me roughly how often you place such articles and on which sites, and I'll come back with what the same placements would cost through us. There is no commitment: you approve every site and article and pay per published article.
+
+[signature] fixed
+Best regards,
+{{sender_name}}
+{{postal_address}}

@@ -1,0 +1,127 @@
+"""Договор моста почты (#211, #216) со стороны настоящего модуля продаж — срез 4.6b.
+
+Мост спрашивает модуль в своей точке сохранения и пропускает от него только отказ словами
+почты (`MailRefusalError`); всё другое — поломка модуля: «не подключены» и трасса в журнале.
+Поэтому модуль (`sales/mail.py`) ничего не сохраняет внутри ответа. Добивку, которую не
+собрать (решение владельца 13.10), модуль не называет «пока нельзя»: текст отдаёт как есть, а
+проверка отправки останавливает цепочку отказом словами (`FollowupStoppedError`, наследник
+стоп-листа) — без записи о поломке. Подставной модуль и сама точка сохранения —
+`test_sales_stage_bridge.py`.
+"""
+
+from __future__ import annotations
+
+import logging
+from collections.abc import Awaitable, Callable
+
+import pytest
+from backend.features.core import stages
+from backend.features.core.domain import Stage
+from backend.features.core.models.outreach import MessageModel
+from backend.features.letters import followups
+from sqlalchemy import event
+from sqlalchemy.ext.asyncio import AsyncSession
+from tests import test_sales_send_world as w
+from tests.test_sales_send import FIRST_DUE, _first_sent, _lead_of, _queued
+
+Ask = Callable[[AsyncSession, MessageModel], Awaitable[object]]
+
+#: Каждый вопрос почты модулю продаж — через мост, как его задаёт почта.
+ASKS: dict[str, Ask] = {
+    "recipient": lambda session, letter: stages.recipient(
+        session, letter, Stage.SALES, None, f"Письмо №{letter.id}"
+    ),
+    "check": stages.check_sales,
+    "connected": lambda session, _letter: stages.sales_connected(session),
+    "missing": lambda session, _letter: stages.check_connected(session, Stage.SALES, "Пачка"),
+    "followup": lambda session, letter: stages.sales_followup(session, letter.thread_id, 1),
+    "policy": lambda session, letter: stages.mail_policy(session, Stage.SALES, "Письмо"),
+    "answer": lambda session, letter: stages.answer_text(
+        session, Stage.SALES, letter.thread_id or 0, "Thanks.", "Ответ"
+    ),
+}
+
+
+@pytest.fixture
+async def world(session: AsyncSession, monkeypatch: pytest.MonkeyPatch) -> w.World:
+    return await w.world(session, monkeypatch)
+
+
+@pytest.mark.parametrize("ask", sorted(ASKS))
+async def test_module_answers_neither_commit_nor_roll_back(
+    session: AsyncSession, world: w.World, ask: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Мутант «модуль сохраняет внутри ответа»: несохранённое почты ушло бы в базу с ним,
+    а откат внутри ответа снял бы точку сохранения моста."""
+    [letter] = await _queued(session, world)
+    seen: list[str] = []
+    for name in ("commit", "rollback"):
+        monkeypatch.setattr(session, name, _spy(seen, name, getattr(session, name)))
+
+    await ASKS[ask](session, letter)
+
+    assert seen == []
+
+
+def _spy(seen: list[str], name: str, real: Callable[[], Awaitable[None]]) -> object:
+    async def spy() -> None:
+        seen.append(name)
+        await real()
+
+    return spy
+
+
+#: Запрос, который меняет базу. Точка сохранения моста — не запись: её ставит и снимает мост.
+_WRITES = ("INSERT", "UPDATE", "DELETE", "MERGE", "TRUNCATE")
+
+
+@pytest.mark.parametrize("ask", sorted(ASKS))
+async def test_module_answers_write_nothing_to_the_base(
+    session: AsyncSession, world: w.World, ask: str
+) -> None:
+    """Ревью стыков (A1): «внутри ответа ничего не сохраняет» — не только без `commit`. Правка
+    строки или новая строка в ответе ушла бы в базу с фиксацией почты, которой о ней не
+    сказали. Мутанты «модуль правит лида», «модуль добавляет строку стоп-листа», «модуль
+    шлёт UPDATE» — каждый вопрос почты: запрос записи пойман на соединении."""
+    [letter] = await _queued(session, world)
+    await session.flush()
+    link = (await session.connection()).sync_connection
+    assert link is not None
+    sent: list[str] = []
+
+    def seen(*args: object) -> None:
+        sent.append(str(args[2]))
+
+    event.listen(link, "before_cursor_execute", seen)
+    try:
+        await ASKS[ask](session, letter)
+    finally:
+        event.remove(link, "before_cursor_execute", seen)
+
+    writes = [sql for sql in sent if sql.lstrip().upper().startswith(_WRITES)]
+    assert writes == []
+    assert [*session.new, *session.dirty, *session.deleted] == []
+    assert any(sql.lstrip().upper().startswith("SELECT") for sql in sent)
+
+
+async def test_followup_that_cannot_be_built_stops_the_chain_and_is_not_a_module_failure(
+    session: AsyncSession, world: w.World, caplog: pytest.LogCaptureFixture
+) -> None:
+    """Решение владельца 13.10 (F8): имя лида стёрли после первого письма, а сохранённого текста
+    у шага нет — добивку не собрать. Раньше срок возвращался на час, каждый час и молча; теперь
+    цепочка останавливается, журнал говорит почему — без «ошибки модуля продаж» с трассой (её
+    мост пишет о поломке)."""
+    source, [first] = await _first_sent(session, world)
+    lead = await _lead_of(session, first)
+    lead.name = None
+    await session.flush()
+
+    with caplog.at_level(logging.INFO):
+        report = await followups.send_due(session, transport=source, limit=5, now=FIRST_DUE)
+
+    assert (report.sent, report.postponed, report.stopped) == (0, 0, 1)
+    await session.refresh(first)
+    assert first.next_action_at is None
+    assert "добивку не собрать ни нынешней цепочкой, ни сохранённым прежним текстом" in caplog.text
+    assert "подстановка без значения" in caplog.text
+    assert "ошибка модуля продаж" not in caplog.text

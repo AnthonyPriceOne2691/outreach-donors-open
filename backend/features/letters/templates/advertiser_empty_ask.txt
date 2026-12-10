@@ -1,0 +1,35 @@
+# Переспрос пустого ответа — рекламодателю, чей ответ на первое письмо пришёл без текста
+# и вложений: одна цитата нашего письма, подпись, приписка телефона (`replies/empty_reply.py`).
+# Этап 2.
+#
+# Текст утверждён 09.12.2026, как ниже (`lead_letter_texts.APPROVED`). Правка текста —
+# снова на согласование: до него флаг закрывают, и пустой ответ ждёт человека.
+#
+# Уходит само, одно на переписку (шаг `chain.EMPTY_ASK_STEP`): ответом в ту же ветку,
+# с ящика переписки, в рабочие часы получателя. Второго переспроса нет: второй пустой
+# ответ — человеку. Письмо английское: уходит, только если английским было и первое письмо
+# рассылки (`lead_letter_texts.english`).
+#
+# Зон четыре, и все неизменяемые: модель сюда не зовут, как и в добивки.
+#
+# **Тема ниже — запасная.** Письмо уходит темой переписки («Re:» письма, на которое
+# отвечаем): у адресата письма должны лежать одной веткой.
+#
+# Абзац — одна строка, без переносов по ширине: жёсткий перенос рвёт фразу
+# посередине и переживает пересылку хуже, чем его отсутствие.
+
+subject: Re: our note about your placements
+
+[greeting] fixed
+Hi,
+
+[empty] fixed
+Thank you for getting back to me. Your reply came through empty on my side, with no text or attachment, so I may have missed your message.
+
+[ask] fixed
+Could you send it once more? A short line with roughly how often you place sponsored articles and on which sites is enough for me to come back with what the same placements would cost through us.
+
+[signature] fixed
+Best regards,
+{{sender_name}}
+{{postal_address}}

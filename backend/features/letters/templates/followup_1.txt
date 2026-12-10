@@ -1,0 +1,30 @@
+# Первое напоминание (шаг 1). Уходит само, на 7-й день после первого письма.
+#
+# Текст черновой, 23.09.2026: написан по смыслу боевого первого письма
+# (гостевые статьи, цена за статью, dofollow), боевого пока нет.
+#
+# Зон три и все неизменяемые: модель сюда не зовут (решение 21.09.2026).
+# Напоминание короткое, переписывать в нём нечего, а уникальность цепочке
+# даёт первое письмо — оно процитировано в треде целиком.
+#
+# Напоминание просит меньше, чем первое письмо: не шесть ответов, а два —
+# цену и тип ссылки. Короткий вопрос проще закрыть одной строкой, а
+# остальное донор расскажет, когда уже отвечает.
+#
+# Тема повторяет тему первого письма без «Re:» — его добавит почтовый
+# клиент донора, а два «Re:» подряд выглядят как ошибка робота. Уходит
+# тема отправленного первого письма (`followups.Chain.compose_letter`),
+# строка ниже — запасная: тема, поправленная на экране, с ней бы разошлась.
+
+subject: Guest article on {{host}}
+
+[greeting] fixed
+Hi again,
+
+[reminder] fixed
+Just following up on my note from last week about publishing a guest article on {{host}}. If you accept sponsored posts, a short reply with your price per article and whether the link is dofollow would be enough for me to move forward — the rest we can sort out later.
+
+[signature] fixed
+Best regards,
+{{sender_name}}
+{{postal_address}}

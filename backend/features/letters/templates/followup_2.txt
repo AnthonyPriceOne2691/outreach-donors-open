@@ -1,0 +1,27 @@
+# Последнее напоминание (шаг 2). Уходит на 14-й день, после него цепочка
+# кончается.
+#
+# Текст черновой, 23.09.2026: написан по смыслу боевого первого письма,
+# боевого пока нет.
+#
+# Письмо прямо говорит, что оно последнее, и это не вежливость: донор,
+# получивший три письма без обещания замолчать, жмёт «спам», а жалоба
+# бьёт по всем доменам рассылки разом. Юридического блока с отпиской
+# больше нет, и обещание замолчать — единственное, что его заменяет.
+#
+# Тема та же, что у первого письма: переписка одна, и в почтовом клиенте
+# донора эти три письма должны лежать одной веткой. Уходит тема
+# отправленного первого письма, строка ниже — запасная.
+
+subject: Guest article on {{host}}
+
+[greeting] fixed
+Hello,
+
+[reminder] fixed
+This is my last note about a guest article on {{host}} — I won't write again after this one. If sponsored posts are something you offer, just send your rate per article and I'll take it from there. If not, no reply is needed, and thank you for your time.
+
+[signature] fixed
+Best regards,
+{{sender_name}}
+{{postal_address}}

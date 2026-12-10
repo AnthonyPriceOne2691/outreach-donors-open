@@ -1,0 +1,57 @@
+{
+  ".github/workflows/quality.yml": {
+    "reason": "раскладка проекта отличается от канонной в трёх местах, и каждое молча обессмысливало проверку: (1) продуктовый python — весь backend/, а не backend/features (158 файлов api, cli, shared, config не видел ни один гейт); (2) pyproject и uv.lock лежат в КОРНЕ, шаблон ищет их под backend/, поэтому зависимости продукта не попадали в venv гейтов — pip-audit проверял окружение инструментов, а mypy strict шёл без зависимостей проекта; (3) значения области в CI и в хуках разошлись между собой; (4) шаг «Diff coverage» гоняет весь набор тестов, а тесты проекта идут на настоящей базе — в джобе gates её не было, и на PR с правкой python продукта шаг висел до таймаута джобы (01.10.2026, #122); (5) канон домена лежит в okf/, а не в канонном knowledge/ — без OKF_BUNDLE гейт синхронизации молча пропускал ось ③ (нашла соседняя сессия 01.10 чтением логов CI); (6) 07.10.2026, сокращение CI по указанию Anthony: сьют шёл на PR дважды — в ci.yml (джоба check) и здесь, в шаге «Diff coverage» (7–8 минут); с cqg@2.47 гейт покрытия читает отчёт джобы тестов",
+    "changed": "env: LINT_PY_SRC=backend, LINT_COV_PKG=backend, LINT_VENV=.venv; ветвь установки корневого pyproject в шаге «Install backend deps»; шаг «Diff base» из cqg@2.34 портирован при развёртывании; у джобы gates — сервис postgres и TEST_STORAGE_DSN, как у джобы check в ci.yml; OKF_BUNDLE=okf у шага Canon sync gate. 01.10: перенесён шаг «Canon payload selftest» из cqg@2.43 — объявление `stack-selftest:` ищется в STACK-ACCEPTANCE.md первым; до этого адаптация отставала от канона на эту правку при записи cqg@2.43; 07.10 (cqg@2.47): шаг «Diff coverage» снят вместе с сервисом postgres и TEST_STORAGE_DSN джобы gates — покрытие снимает ci.yml check (pytest --cov + coverage.json.head), гейт зовёт джоба diff-coverage там же; 19.11.2026: верхним уровнем `permissions: contents: read` — токен джоб только на чтение кода (аудит 19.11, п. 34); 20.11.2026: действия закреплены полными коммитами, версия — комментарием (аудит 20.11, п. 34): коммиты те, куда указывали метки v7 в день закрепления, поведение прежнее; комментарий у шага Vulnerable dependencies о поимённом исключении и «не проверено»",
+    "kind": "adaptation"
+  },
+  "pyproject.toml": {
+    "reason": "ruff проекта судил механику контура: 100 ошибок в 26 файлах payload при нуле в легаси проекта. Payload — наш репозиторий, чужое авторство (CQG §6, третий принцип): правка линтером разойдётся со снимком канона, и доктор объявит адаптацию, которой не делали",
+    "changed": "extend-exclude дополнен scripts/lint, scripts/delivery_*.py, scripts/okf_*.py, scripts/merge_guard.sh, extract_payload.py, docs/canon",
+    "kind": "adaptation"
+  },
+  ".pre-commit-config.yaml": {
+    "reason": "три правки под проект: (1) собственный pre-push проекта сохранён локальным хуком — он жил через core.hooksPath, что запрещает pre-commit install; (2) default_install_hook_types дополнен pre-push, иначе в новой копии защита перед пушем молча не появлялась; (3) check-yaml с --unsafe: docker-compose.prod.yml несёт тег !override, и стандартный хук падает на нём ложным красным; (4) хук mypy брал область только из окружения, а умолчания стояли канонные (backend и пакет features): в CI их задаёт quality.yml, а обычный git commit без LINT_* падал «Cannot find config file pyproject.toml» — на любом коммите с правкой питона; (5) хук deps-audit (manual) звал гейт без области, хотя соседние хуки и quality.yml её задают: venv искался в backend/",
+    "changed": "локальный хук project-pre-push; default_install_hook_types: [pre-commit, pre-push]; args: [--unsafe] у check-yaml; env-префиксы области под раскладку проекта; умолчания хука mypy — корень (LINT_BE_DIR=.) и пакет backend, как у раскладки проекта; default_stages: [pre-commit] — с pre-push в default_install_hook_types все гейты коммита иначе повторялись на push (cqg@2.47, в шаблоне канона теперь та же строка); 20.11.2026: entry хука deps-audit экспортирует LINT_* как соседи, комментарий — как звать его руками (STRICT=0)",
+    "kind": "adaptation"
+  },
+  "scripts/lint/check_grep_gate.sh": {
+    "reason": "раскладка проекта: сервис-слой не называется services/ — доменная логика в backend/features/<тема>/, веб — в backend/api/. С канонным FILTER правило service-no-web просматривало 0 файлов, то есть было зелёным, не просудив ничего",
+    "changed": "правило service-no-web: FILTER дополнен ветвью /features/, PATTERN — starlette (FastAPI стоит на нём). rq в PATTERN не добавлен: features/ops/job_outcome.py читает исходы задач по политике сбоев. Канонные ветви сохранены. Проверено порчей: from fastapi в модуле фичи роняет гейт",
+    "kind": "adaptation"
+  },
+  ".importlinter": {
+    "reason": "контракты лежали в backend/.importlinter, а шапка файла сама говорит «запуск из корня репозитория — root_packages = backend»; гейт слоёв запускает lint-imports из каталога конфига. После LINT_BE_DIR=. (нужно mypy) гейт искал ./.importlinter, не находил и в CI печатал «гейт слоёв пропущен — ни одного конфига контрактов» при зелёном хуке: контракты не проверял никто",
+    "changed": "backend/.importlinter перенесён в корень (.importlinter) — гейт находит его при любом LINT_BE_DIR и запускает из корня; files: хука layers-gate уже был написан под корневой файл. Проверено порчей: импорт backend.api из features роняет контракт",
+    "kind": "adaptation"
+  },
+  "tsconfig.depcruise.json": {
+    "reason": "фронт лежит в frontend/, а depcruise запускается из корня: include [\"src\"] фронтового tsconfig разрешался от корня — TS18003 «No inputs were found», и гейт честно отказывался судить",
+    "changed": "корневой tsconfig.depcruise.json наследует frontend/tsconfig.json и перебазирует include на frontend/src — вариант, который конфиг канона сам называет законным",
+    "kind": "adaptation"
+  },
+  "frontend/.prettierrc": {
+    "reason": "конфиг ПРОЕКТА, существовавший до развёртывания контура (#21, 19.09; контур — #117, 30.09): канонный шаблон поверх не накатывали, чтобы не сменить правила фронта молча",
+    "changed": "многострочная запись, без `tabWidth` (2 — значение prettier по умолчанию); по смыслу совпадает с шаблоном",
+    "kind": "adaptation"
+  },
+  "frontend/eslint.config.js": {
+    "reason": "конфиг ПРОЕКТА, существовавший до развёртывания контура (#21, 19.09; контур — #117, 30.09): канонный шаблон поверх не накатывали, чтобы не сменить правила фронта молча",
+    "changed": "свой flat-конфиг: `globals` и `typescript-eslint` проекта вместо набора плагинов шаблона (react, import, prettier)",
+    "kind": "adaptation"
+  },
+  ".dependency-cruiser.cjs": {
+    "reason": "граница модуля «Продажи» (волна В1, #146, 03.10.2026): экраны почты не импортируют экраны продаж — пара контракту .importlinter того же имени. Правило дописано без объявления; замок payload'а (cqg@2.44) назвал расхождение при накате cqg@2.47",
+    "changed": "правило mail-does-not-know-sales: from ^frontend/src/(letters|threads|suppressions|senders)/ → to ^frontend/src/sales/; каталог синхронен SALES_PATHS в scripts/contour_waves.py",
+    "kind": "adaptation"
+  },
+  "scripts/delivery_status.py": {
+    "reason": "маячок §12.5 читал ревью рисковых мест из одного общего блока verify-report.md: его не правили с 08.10, и маячок поднимался на каждом рисковом PR (даже на чисто тестовом), а на handoff стал бы отказом каждому; правка общего блока каждым PR — конфликты параллельных PR в одном файле",
+    "changed": "check_risky_diff берёт ревью из заметок delivery/reviews/*.md, которые добавил или правил сам дифф (pick_review, review_notes; имя — ветка, «/» → «-»); заметок нет — блок verify-report.md, как в каноне; заметке без заголовка «## Ревью рисковых мест» он подставляется",
+    "kind": "adaptation"
+  },
+  "scripts/lint/check_deps_audit.sh": {
+    "reason": "аудит 20.11.2026, п. 35: гейт был фактически выключен. Строка `deps_audit_waiver: reason=… by=human:…` в STATUS снимала его целиком — любой рост, любые critical/high, python-половина тоже (18.11 так легла строка про picomatch); npm audit без ответа реестра давал «0 0 0» и «OK»; python-половина была мягче npm — правило critical/high её не касалось",
+    "changed": "waiver называет находки и потолок: `ghsa=<id,…> max_critical=N max_high=N reason=… by=human:…`; покрывает только перечисленные critical/high npm (пакет, уязвимый «через» другой, — разбором цепочки via) и python-находки по id или псевдониму; потолок — итог npm audit по severity; строка старого формата гейт не снимает и объясняет новый; неперечисленное — ратчет и HARD_FAIL_SEVERITY, python-находка вне waiver'а снимком не легализуется; инструмент не ответил, ответ не разобран или инструмента нет при манифесте — «не проверено»: STRICT=1 → exit 1, STRICT=0 → предупреждение; --generate отказывает, если половина не проверена; разбор и приговор — в части scripts/lint/deps_audit_verdict.py (доктор копирует её вместе с гейтом, как все части); единицы снимка прежние (js_total — каждый пакет дважды); тест — tests/test_deps_audit_gate.py",
+    "kind": "adaptation"
+  }
+}
