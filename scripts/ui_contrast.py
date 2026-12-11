@@ -7,8 +7,8 @@
 
 Запуск (сервер на 8100, фронт на 5173, учётка заведена командой):
 
-    python scripts/ui_contrast.py ivan@site.com "три слова подряд"
-    python scripts/ui_contrast.py ivan@site.com "пароль" --screen letters
+    python scripts/ui_contrast.py ivan@site-sample.com "три слова подряд"
+    python scripts/ui_contrast.py ivan@site-sample.com "пароль" --screen letters
 
 **Экран выбирается, а не вшит.** Правило «каждый новый экран меряется
 в обеих темах» невыполнимо, пока замер умеет только один экран: проверка,

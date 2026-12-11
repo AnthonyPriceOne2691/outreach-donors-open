@@ -78,7 +78,7 @@ uv sync --extra dev                # привести .venv к lock-файлу �
 ```bash
 cp .env.example .env            # заполнить POSTGRES_PASSWORD и ACCESS_JWT_SECRET
 docker compose up -d --build    # фронт, сервер, воркер, очередь, база
-docker compose exec api outreach user-add --email ivan@site.com --role admin
+docker compose exec api outreach user-add --email ivan@site-sample.com --role admin
 ```
 
 Интерфейс — `http://localhost:8090` (порт меняется `WEB_PORT`; слушает
@@ -267,8 +267,8 @@ OUTREACH_INBOUND_SECRET=$(openssl rand -hex 32)   # им подписана ме
 ## Команды
 
 ```bash
-.venv/bin/outreach user-add --email ivan@site.com --role admin   # первая учётка
-.venv/bin/outreach user-reset --email ivan@site.com              # новый разовый пароль
+.venv/bin/outreach user-add --email ivan@site-sample.com --role admin   # первая учётка
+.venv/bin/outreach user-reset --email ivan@site-sample.com              # новый разовый пароль
 .venv/bin/outreach quota                   # остаток юнитов у провайдера, бесплатно
 .venv/bin/outreach keywords --preset reviews --country Germany --language German --cap 100 --out ключи.txt
 .venv/bin/outreach run --keywords ключи.txt --country us

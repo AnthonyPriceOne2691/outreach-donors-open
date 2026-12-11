@@ -212,8 +212,8 @@ SOFTER = {"min_dr": 20, "min_org_traffic": 500, "min_refdomains": 100, "min_keyw
 
 @pytest.fixture
 async def token(make_user: MakeUser, sign_in: SignIn) -> str:
-    await make_user("пороги@site.com", role=UserRole.ADMIN)
-    return await sign_in("пороги@site.com")
+    await make_user("пороги@site-sample.com", role=UserRole.ADMIN)
+    return await sign_in("пороги@site-sample.com")
 
 
 async def _stored(session: AsyncSession, host: str, status: DonorStatus, *, dr: int | None) -> None:
@@ -241,7 +241,7 @@ class TestPreviewRoute:
         """«Действующие» — сохранённая версия, та же, что возьмёт прогон, а не умолчания
         конфига; и её же пороги в предпросмотре — ноль перемен."""
         await ThresholdsRepository(session).save(
-            Thresholds(40, 500, 100, 300), author="ivan@site.com"
+            Thresholds(40, 500, 100, 300), author="ivan@site-sample.com"
         )
         await _stored(session, "strong.example.test", DonorStatus.SUITABLE, dr=45)
         await _stored(session, "region.example.test", DonorStatus.UNSUITABLE, dr=50)
@@ -290,8 +290,8 @@ class TestVersions:
     async def test_saving_creates_a_new_version(self, session: AsyncSession) -> None:
         repository = ThresholdsRepository(session)
 
-        first = await repository.save(Thresholds(20, 500, 100, 300), author="ivan@site.com")
-        second = await repository.save(Thresholds(25, 500, 100, 300), author="ivan@site.com")
+        first = await repository.save(Thresholds(20, 500, 100, 300), author="ivan@site-sample.com")
+        second = await repository.save(Thresholds(25, 500, 100, 300), author="ivan@site-sample.com")
         await session.commit()
 
         assert first.version == 1
@@ -305,11 +305,11 @@ class TestVersions:
         из конфига: подмешать умолчания в десятую версию значило бы молча
         откатить чужую правку."""
         repository = ThresholdsRepository(session)
-        first = await repository.save(Thresholds(20, 500, 100, 300), author="ivan@site.com")
+        first = await repository.save(Thresholds(20, 500, 100, 300), author="ivan@site-sample.com")
         first.units_cap = 12345
         await session.flush()
 
-        second = await repository.save(Thresholds(25, 500, 100, 300), author="ivan@site.com")
+        second = await repository.save(Thresholds(25, 500, 100, 300), author="ivan@site-sample.com")
         await session.commit()
 
         assert second.units_cap == 12345

@@ -56,8 +56,8 @@ FORM_ROUTES = [
 
 @pytest.fixture
 async def token(make_user: MakeUser, sign_in: SignIn) -> str:
-    await make_user("формы-рекл@site.com", role=UserRole.OPERATOR)
-    return await sign_in("формы-рекл@site.com")
+    await make_user("формы-рекл@site-sample.com", role=UserRole.OPERATOR)
+    return await sign_in("формы-рекл@site-sample.com")
 
 
 @pytest.fixture
@@ -407,8 +407,8 @@ class TestWhoIsLetIn:
         body: dict[str, object] | None,
         permission: str,
     ) -> None:
-        await make_user("без-права@site.com", permissions={permission: False})
-        refused = await sign_in("без-права@site.com")
+        await make_user("без-права@site-sample.com", permissions={permission: False})
+        refused = await sign_in("без-права@site-sample.com")
         where = path.replace("{id}", str(with_form.id))
 
         assert (await client.request(method, where, json=body)).status_code == 403

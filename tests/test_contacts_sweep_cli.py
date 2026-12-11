@@ -24,7 +24,7 @@ from backend.features.contacts.ladder import ContactLadder, LadderResult
 from tests.contacts_sweep_fakes import FakeRenderer, Web, cli_args, install, page, write
 
 SITES = {
-    "site.com": {"/": page('<a href="mailto:ads@site.com">почта</a>')},
+    "site-sample.com": {"/": page('<a href="mailto:ads@site-sample.com">почта</a>')},
     "shop.de": {"/": page('<a href="mailto:info@shop.de">почта</a>')},
     "news.org": {"/": page('<a href="mailto:desk@news.org">почта</a>')},
 }
@@ -45,20 +45,20 @@ class TestWhoseResult:
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         install(monkeypatch, Web(SITES))
-        first = write(tmp_path / "list.csv", "host\nsite.com\n")
+        first = write(tmp_path / "list.csv", "host\nsite-sample.com\n")
         second = write(tmp_path / "list.txt", "shop.de\n")
 
         assert await cmd_contacts_file(cli_args(first)) == EXIT_OK
         assert await cmd_contacts_file(cli_args(second)) == EXIT_OK
 
-        assert _results(tmp_path) == [["shop.de"], ["site.com"]]
+        assert _results(tmp_path) == [["shop.de"], ["site-sample.com"]]
 
     async def test_shared_checkpoint_gives_each_file_only_its_domains(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         install(monkeypatch, Web(SITES))
         shared = tmp_path / "shared.jsonl"
-        first = write(tmp_path / "a.csv", "host\nsite.com\n")
+        first = write(tmp_path / "a.csv", "host\nsite-sample.com\n")
         second = write(tmp_path / "b.csv", "host\nshop.de\n")
 
         for source in (first, second):
@@ -66,28 +66,28 @@ class TestWhoseResult:
             assert await cmd_contacts_file(args) == EXIT_OK
 
         assert _hosts(Path(f"{second}.out")) == ["shop.de"]
-        assert _hosts(Path(f"{first}.out")) == ["site.com"]
+        assert _hosts(Path(f"{first}.out")) == ["site-sample.com"]
 
     async def test_probe_with_a_limit_keeps_the_walked_rest(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         """`--limit` ограничивает обход, а не итог: проба не затирает пройденное."""
         install(monkeypatch, Web(SITES))
-        source = write(tmp_path / "list.csv", "host\nsite.com\nshop.de\nnews.org\n")
+        source = write(tmp_path / "list.csv", "host\nsite-sample.com\nshop.de\nnews.org\n")
         out = tmp_path / "out.csv"
         assert await cmd_contacts_file(cli_args(source, "--out", str(out))) == EXIT_OK
 
         limited = cli_args(source, "--out", str(out), "--limit", "1")
         assert await cmd_contacts_file(limited) == EXIT_OK
 
-        assert _hosts(out) == ["site.com", "shop.de", "news.org"]
+        assert _hosts(out) == ["site-sample.com", "shop.de", "news.org"]
 
     async def test_rows_follow_the_order_of_the_file(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         """Чекпойнт пишется в порядке окончания, итог читают рядом со списком."""
         install(monkeypatch, Web(SITES))
-        source = write(tmp_path / "list.csv", "host\nsite.com\nshop.de\nnews.org\n")
+        source = write(tmp_path / "list.csv", "host\nsite-sample.com\nshop.de\nnews.org\n")
         checkpoint = tmp_path / "c.jsonl"
         earlier = {"host": "news.org", "status": "not_found"}
         checkpoint.write_text(json.dumps({"host": "news.org", "row": earlier}) + "\n")
@@ -96,7 +96,7 @@ class TestWhoseResult:
         args = cli_args(source, "--checkpoint", str(checkpoint), "--out", str(out))
         assert await cmd_contacts_file(args) == EXIT_OK
 
-        assert _hosts(out) == ["site.com", "shop.de", "news.org"]
+        assert _hosts(out) == ["site-sample.com", "shop.de", "news.org"]
 
 
 class TestCheckpointOfTheOldName:
@@ -104,38 +104,40 @@ class TestCheckpointOfTheOldName:
     `list.csv.checkpoint.jsonl`), и прогон, начатый прежней версией, после
     выкатки пошёл бы с нуля молча. Прежний чекпойнт подхватывается — строкой."""
 
-    LEGACY = '{"host": "site.com", "row": {"host": "site.com", "status": "found"}}\n'
+    LEGACY = '{"host": "site-sample.com", "row": {"host": "site-sample.com", "status": "found"}}\n'
 
     async def test_run_started_before_the_rename_goes_on(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
     ) -> None:
         web = Web(SITES)
         install(monkeypatch, web)
-        source = write(tmp_path / "list.csv", "host\nsite.com\nshop.de\n")
+        source = write(tmp_path / "list.csv", "host\nsite-sample.com\nshop.de\n")
         legacy = tmp_path / "list.checkpoint.jsonl"
         legacy.write_text(self.LEGACY)
 
         assert await cmd_contacts_file(cli_args(source)) == EXIT_OK
 
         assert web.requested, "прогон не пошёл вовсе"
-        assert not [url for url in web.requested if "site.com" in url], "пройденное пошло снова"
+        assert not [url for url in web.requested if "site-sample.com" in url], (
+            "пройденное пошло снова"
+        )
         assert f"Чекпойнт прежнего имени: {legacy}" in capsys.readouterr().out
-        assert file_sweep.done_hosts(legacy) == {"site.com", "shop.de"}
+        assert file_sweep.done_hosts(legacy) == {"site-sample.com", "shop.de"}
 
     async def test_restart_starts_under_the_new_name(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         web = Web(SITES)
         install(monkeypatch, web)
-        source = write(tmp_path / "list.csv", "host\nsite.com\n")
+        source = write(tmp_path / "list.csv", "host\nsite-sample.com\n")
         legacy = tmp_path / "list.checkpoint.jsonl"
         legacy.write_text(self.LEGACY)
 
         assert await cmd_contacts_file(cli_args(source, "--restart")) == EXIT_OK
 
-        assert [url for url in web.requested if "site.com" in url]
+        assert [url for url in web.requested if "site-sample.com" in url]
         assert legacy.read_text() == self.LEGACY
-        assert file_sweep.done_hosts(tmp_path / "list.csv.checkpoint.jsonl") == {"site.com"}
+        assert file_sweep.done_hosts(tmp_path / "list.csv.checkpoint.jsonl") == {"site-sample.com"}
 
 
 class TestRestart:
@@ -144,9 +146,11 @@ class TestRestart:
     ) -> None:
         """`--restart` с файлом, который не читается, — отказ, а не стёртый чекпойнт."""
         install(monkeypatch, Web(SITES))
-        source = write(tmp_path / "list.csv", "площадка;dr\nsite.com;5\n")
+        source = write(tmp_path / "list.csv", "площадка;dr\nsite-sample.com;5\n")
         checkpoint = tmp_path / "c.jsonl"
-        progress = '{"host": "site.com", "row": {"host": "site.com", "status": "found"}}\n'
+        progress = (
+            '{"host": "site-sample.com", "row": {"host": "site-sample.com", "status": "found"}}\n'
+        )
         checkpoint.write_text(progress)
 
         args = cli_args(source, "--checkpoint", str(checkpoint), "--restart")
@@ -168,7 +172,7 @@ class TestPathsAreCheckedBeforeTheWalk:
     ) -> None:
         web = Web(SITES)
         install(monkeypatch, web)
-        source = write(tmp_path / "list.csv", "host\nsite.com\n")
+        source = write(tmp_path / "list.csv", "host\nsite-sample.com\n")
         missing = tmp_path / "нет-такой-папки" / "file"
 
         assert await cmd_contacts_file(cli_args(source, flag, str(missing))) == EXIT_BAD_INPUT
@@ -182,12 +186,12 @@ class TestPathsAreCheckedBeforeTheWalk:
         """`--out` на сам список затёр бы его итогом."""
         web = Web(SITES)
         install(monkeypatch, web)
-        source = write(tmp_path / "list.csv", "host\nsite.com\n")
+        source = write(tmp_path / "list.csv", "host\nsite-sample.com\n")
 
         assert await cmd_contacts_file(cli_args(source, "--out", str(source))) == EXIT_BAD_INPUT
 
         assert web.requested == []
-        assert source.read_text() == "host\nsite.com\n"
+        assert source.read_text() == "host\nsite-sample.com\n"
 
 
 class TestInterrupt:
@@ -213,14 +217,14 @@ class TestInterrupt:
             return await real_find(ladder, host)
 
         monkeypatch.setattr(ContactLadder, "find", interrupted)
-        source = write(tmp_path / "list.csv", "host\nsite.com\nshop.de\nnews.org\n")
+        source = write(tmp_path / "list.csv", "host\nsite-sample.com\nshop.de\nnews.org\n")
         out = tmp_path / "out.csv"
 
         code = main(["contacts-file", str(source), "--out", str(out), "--concurrency", "1"])
 
         printed = capsys.readouterr()
         assert code == EXIT_CANCELLED
-        assert _hosts(out) == ["site.com"]
+        assert _hosts(out) == ["site-sample.com"]
         assert "в базе" not in printed.out + printed.err
 
 
@@ -230,7 +234,7 @@ class TestBrowserOnlyWhenAsked:
     ) -> None:
         """Chromium — секунды запуска и сотни мегабайт: без просьбы он не поднимается."""
         browser = install(monkeypatch, Web(SITES), renderer=FakeRenderer())
-        source = write(tmp_path / "list.csv", "host\nsite.com\n")
+        source = write(tmp_path / "list.csv", "host\nsite-sample.com\n")
 
         assert await cmd_contacts_file(cli_args(source)) == EXIT_OK
 
@@ -239,10 +243,10 @@ class TestBrowserOnlyWhenAsked:
     async def test_setting_turns_it_on_like_for_the_database_search(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
-        renderer = FakeRenderer({"https://site.com/": page("закрыто для запросов")})
-        install(monkeypatch, Web({"site.com": 403}), renderer=renderer)
+        renderer = FakeRenderer({"https://site-sample.com/": page("закрыто для запросов")})
+        install(monkeypatch, Web({"site-sample.com": 403}), renderer=renderer)
         monkeypatch.setattr("backend.config.contacts.BROWSER_ENABLED", True)
-        source = write(tmp_path / "list.csv", "host\nsite.com\n")
+        source = write(tmp_path / "list.csv", "host\nsite-sample.com\n")
 
         assert await cmd_contacts_file(cli_args(source)) == EXIT_OK
 
@@ -255,7 +259,7 @@ class TestBrowserOnlyWhenAsked:
         capsys: pytest.CaptureFixture[str],
     ) -> None:
         install(monkeypatch, Web(SITES), renderer=None)
-        source = write(tmp_path / "list.csv", "host\nsite.com\n")
+        source = write(tmp_path / "list.csv", "host\nsite-sample.com\n")
 
         assert await cmd_contacts_file(cli_args(source, "--browser")) == EXIT_OK
 
@@ -278,10 +282,10 @@ class TestNoManualQueueInAFileRun:
         monkeypatch.setattr("backend.config.contacts.MANUAL_QUEUE_MONTHLY_CAP", 0)
         caplog.set_level(logging.INFO, logger="backend.features.contacts")
         form = page('<form class="wpcf7"><input name="email"></form>')
-        install(monkeypatch, Web({"site.com": {"/": form}}))
+        install(monkeypatch, Web({"site-sample.com": {"/": form}}))
         checkpoint = tmp_path / "c.jsonl"
 
-        await file_sweep.sweep(["site.com"], checkpoint=checkpoint)
+        await file_sweep.sweep(["site-sample.com"], checkpoint=checkpoint)
 
         (row,) = file_sweep.rows_from_checkpoint(checkpoint)
         assert (row["status"], row["has_form"]) == ("form_only", "true")
@@ -298,7 +302,7 @@ class TestNumbersSurviveExcel:
         """
         out = tmp_path / "out.csv"
         row = {
-            "host": "site.com",
+            "host": "site-sample.com",
             "phone": "0612345678",
             "whatsapp": "79161234567890",
             "viber": "79161234567; 79031234567",
@@ -312,13 +316,13 @@ class TestNumbersSurviveExcel:
         assert cells["phone"] == '="0612345678"'
         assert cells["whatsapp"] == '="79161234567890"'
         assert cells["viber"] == "79161234567; 79031234567"
-        assert (cells["host"], cells["telegram"]) == ("site.com", "sitedesk")
+        assert (cells["host"], cells["telegram"]) == ("site-sample.com", "sitedesk")
 
     def test_formula_from_a_foreign_page_does_not_run(self, tmp_path: Path) -> None:
         """Обход кладёт сюда слова с чужих страниц, а файл открывают в Excel."""
         out = tmp_path / "out.csv"
         row = {
-            "host": "site.com",
+            "host": "site-sample.com",
             "email_page": '=HYPERLINK("https://evil.example.test")',
             "guessed": "\n=1+1",
             "phone": "79161234567",

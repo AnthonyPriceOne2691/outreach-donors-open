@@ -116,15 +116,15 @@ def queue(monkeypatch: pytest.MonkeyPatch) -> FakeQueue:
 
 @pytest.fixture
 async def operator_token(make_user: MakeUser, sign_in: SignIn) -> str:
-    await make_user("оператор@site.com", role=UserRole.OPERATOR)
-    return await sign_in("оператор@site.com")
+    await make_user("оператор@site-sample.com", role=UserRole.OPERATOR)
+    return await sign_in("оператор@site-sample.com")
 
 
 @pytest.fixture
 async def viewer_token(make_user: MakeUser, sign_in: SignIn) -> str:
     """Смотреть базу может, тратить — нет: поиск доходит до платной ступени."""
-    await make_user("зритель@site.com", role=UserRole.OPERATOR, permissions={"run": False})
-    return await sign_in("зритель@site.com")
+    await make_user("зритель@site-sample.com", role=UserRole.OPERATOR, permissions={"run": False})
+    return await sign_in("зритель@site-sample.com")
 
 
 async def _donor(

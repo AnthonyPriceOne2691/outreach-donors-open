@@ -72,8 +72,8 @@ def silent_redis(monkeypatch: pytest.MonkeyPatch) -> Iterator[str]:
 
 @pytest.fixture
 async def token(make_user: MakeUser, sign_in: SignIn) -> str:
-    await make_user("оператор@site.com", role=UserRole.OPERATOR)
-    return await sign_in("оператор@site.com")
+    await make_user("оператор@site-sample.com", role=UserRole.OPERATOR)
+    return await sign_in("оператор@site-sample.com")
 
 
 def test_the_queue_client_has_limits() -> None:

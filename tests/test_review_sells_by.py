@@ -102,8 +102,8 @@ class TestWhoSaidItSells:
         make_user: MakeUser,
         sign_in: SignIn,
     ) -> None:
-        await make_user("оператор@site.com", role=UserRole.OPERATOR)
-        token = await sign_in("оператор@site.com")
+        await make_user("оператор@site-sample.com", role=UserRole.OPERATOR)
+        token = await sign_in("оператор@site-sample.com")
         await _judged(session, "judged.test", "accept", intent="sells_placement")
         run = await _run(session)
         await RunReview(session).queue_run(run.id, ["judged.test"])

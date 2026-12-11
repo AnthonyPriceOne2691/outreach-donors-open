@@ -37,7 +37,7 @@ const STOP_LIST = {
       email: 'sales@supplier.example.test',
       reason: 'supplier',
       stage: null,
-      created_by: 'анна@site.com',
+      created_by: 'анна@site-sample.com',
       created_at: '2026-09-20T10:00:00+00:00',
       expires_at: '2027-09-20T10:00:00+00:00',
       expired: false,
@@ -49,7 +49,7 @@ const STOP_LIST = {
       email: null,
       reason: 'manual',
       stage: null,
-      created_by: 'анна@site.com',
+      created_by: 'анна@site-sample.com',
       created_at: '2025-08-01T10:00:00+00:00',
       expires_at: '2026-08-01T10:00:00+00:00',
       expired: true,
@@ -95,9 +95,9 @@ describe('стоп-лист', () => {
     await openStopList();
 
     const row = screen.getByText('sales@supplier.example.test').closest('tr')!;
-    const author = within(row).getByText('анна@site.com');
+    const author = within(row).getByText('анна@site-sample.com');
     expect(author.querySelectorAll('wbr')).toHaveLength(2);
-    expect(author).toHaveTextContent('анна@site.com');
+    expect(author).toHaveTextContent('анна@site-sample.com');
   });
 
   it('решение адресата видно в строке, а не в подсказке', async () => {

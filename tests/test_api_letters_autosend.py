@@ -25,8 +25,8 @@ SignIn = Callable[..., Awaitable[str]]
 
 
 async def _signed(make_user: MakeUser, sign_in: SignIn) -> str:
-    await make_user("отправитель@site.com", role=UserRole.ADMIN)
-    return await sign_in("отправитель@site.com")
+    await make_user("отправитель@site-sample.com", role=UserRole.ADMIN)
+    return await sign_in("отправитель@site-sample.com")
 
 
 async def _launches(session: AsyncSession) -> int:
@@ -62,7 +62,7 @@ class TestKeepSending:
         assert (shown["available"], shown["running"], shown["started_by"]) == (
             True,
             True,
-            "отправитель@site.com",
+            "отправитель@site-sample.com",
         )
         journal = await session.scalar(
             select(AuditLogModel.details).where(AuditLogModel.action == AuditAction.RUN_STARTED)
@@ -170,7 +170,7 @@ class TestStop:
         shown = stopped.json()
         assert (shown["running"], shown["stopped_by"], shown["stop_reason"]) == (
             False,
-            "отправитель@site.com",
+            "отправитель@site-sample.com",
             autosend.BY_HUMAN,
         )
         assert again.status_code == 409

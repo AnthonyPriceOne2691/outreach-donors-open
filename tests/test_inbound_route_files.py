@@ -233,8 +233,8 @@ async def test_thread_card_lists_files_without_their_bytes(
             ("attachment2", 'filename="macro.js"', "text/javascript", b"alert(1)"),
         ],
     )
-    await make_user("зритель@site.com", role=UserRole.OPERATOR)
-    token = await sign_in("зритель@site.com")
+    await make_user("зритель@site-sample.com", role=UserRole.OPERATOR)
+    token = await sign_in("зритель@site-sample.com")
 
     response = await client.get(f"/api/threads/{sent.thread_id}", headers=bearer(token))
 

@@ -373,7 +373,7 @@ def _company(line: int, mailbox: str, raw: str, site: str) -> tuple[str | None, 
 def host_key(value: str) -> str:
     """Хост → корневой домен, как у доноров: `domains.host` — ключ дедупликации.
 
-    Сначала `host_from_cell`: он не бросает на мусоре вроде `site.com[old]`.
+    Сначала `host_from_cell`: он не бросает на мусоре вроде `site-sample.com[old]`.
     Зона не из списка публичных суффиксов (`.test`, свежая зона) — хост целиком:
     без списка границу компании не провести, а терять лида незачем.
     """

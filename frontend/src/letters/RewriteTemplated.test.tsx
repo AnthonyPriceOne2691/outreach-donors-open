@@ -70,7 +70,7 @@ const RUNNING = {
   available: true,
   running: true,
   since: '2026-11-23T07:05:00Z',
-  started_by: 'отправитель@site.com',
+  started_by: 'отправитель@site-sample.com',
   sent: 0,
   state: null,
   passed_at: null,

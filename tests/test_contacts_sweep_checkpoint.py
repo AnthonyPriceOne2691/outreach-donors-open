@@ -24,7 +24,7 @@ from backend.features.contacts import sweep_checkpoint as file_sweep_checkpoint
 from tests.contacts_sweep_fakes import Web, cli_args, install, page, write
 
 SITES = {
-    "site.com": {"/": page('<a href="mailto:ads@site.com">почта</a>')},
+    "site-sample.com": {"/": page('<a href="mailto:ads@site-sample.com">почта</a>')},
     "shop.de": {"/": page('<a href="mailto:info@shop.de">почта</a>')},
 }
 
@@ -38,28 +38,30 @@ def _torn_inside_a_letter(path: Path) -> Path:
     """Чекпойнт, где запись последнего домена оборвана посреди буквы «п»."""
     tail = _line("пример.рф")
     cut = tail.index("п".encode()) + 1  # первый байт двухбайтной буквы
-    path.write_bytes(_line("site.com") + tail[:cut])
+    path.write_bytes(_line("site-sample.com") + tail[:cut])
     return path
 
 
 class TestTornInsideALetter:
     def test_done_hosts_reads_what_is_whole(self, tmp_path: Path) -> None:
         checkpoint = _torn_inside_a_letter(tmp_path / "c.jsonl")
-        assert file_sweep.done_hosts(checkpoint) == {"site.com"}
+        assert file_sweep.done_hosts(checkpoint) == {"site-sample.com"}
 
     def test_rows_are_read_up_to_the_tear(self, tmp_path: Path) -> None:
         checkpoint = _torn_inside_a_letter(tmp_path / "c.jsonl")
-        assert [row["host"] for row in file_sweep.rows_from_checkpoint(checkpoint)] == ["site.com"]
+        assert [row["host"] for row in file_sweep.rows_from_checkpoint(checkpoint)] == [
+            "site-sample.com"
+        ]
 
     async def test_resume_goes_on_instead_of_exit_2(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         install(monkeypatch, Web(SITES))
-        source = write(tmp_path / "list.csv", "host\nsite.com\nshop.de\n")
+        source = write(tmp_path / "list.csv", "host\nsite-sample.com\nshop.de\n")
         checkpoint = _torn_inside_a_letter(tmp_path / "c.jsonl")
 
         assert await cmd_contacts_file(cli_args(source, "--checkpoint", str(checkpoint))) == EXIT_OK
-        assert file_sweep.done_hosts(checkpoint) == {"site.com", "shop.de"}
+        assert file_sweep.done_hosts(checkpoint) == {"site-sample.com", "shop.de"}
 
 
 class TestNextLineAfterATear:
@@ -69,11 +71,11 @@ class TestNextLineAfterATear:
         """Запись после обрывка начинается с новой строки, иначе пропадает с ним."""
         install(monkeypatch, Web(SITES))
         checkpoint = tmp_path / "c.jsonl"
-        checkpoint.write_bytes(_line("site.com") + b'{"host": "half')
+        checkpoint.write_bytes(_line("site-sample.com") + b'{"host": "half')
 
         await file_sweep.sweep(["shop.de"], checkpoint=checkpoint)
 
-        assert file_sweep.done_hosts(checkpoint) == {"site.com", "shop.de"}
+        assert file_sweep.done_hosts(checkpoint) == {"site-sample.com", "shop.de"}
 
     async def test_whole_file_is_left_as_it_was(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
@@ -81,12 +83,12 @@ class TestNextLineAfterATear:
         """Целый хвост лишним переводом строки не портится."""
         install(monkeypatch, Web(SITES))
         checkpoint = tmp_path / "c.jsonl"
-        checkpoint.write_bytes(_line("site.com"))
+        checkpoint.write_bytes(_line("site-sample.com"))
 
         await file_sweep.sweep(["shop.de"], checkpoint=checkpoint)
 
         assert b"\n\n" not in checkpoint.read_bytes()
-        assert file_sweep.done_hosts(checkpoint) == {"site.com", "shop.de"}
+        assert file_sweep.done_hosts(checkpoint) == {"site-sample.com", "shop.de"}
 
 
 class TestWrittenToDisk:
@@ -110,10 +112,10 @@ class TestWrittenToDisk:
 
         monkeypatch.setattr(file_sweep_checkpoint.os, "fsync", spy)
 
-        await file_sweep_checkpoint.Checkpoint(path).add("site.com", {"status": "found"})
+        await file_sweep_checkpoint.Checkpoint(path).add("site-sample.com", {"status": "found"})
 
         assert len(synced) == 1
-        assert json.loads(synced[0])["host"] == "site.com"
+        assert json.loads(synced[0])["host"] == "site-sample.com"
 
 
 class TestBrokenLineIsNamedOnce:

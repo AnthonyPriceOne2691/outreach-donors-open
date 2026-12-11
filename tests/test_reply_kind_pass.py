@@ -100,7 +100,7 @@ class TestPass:
         self, session: AsyncSession, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         first, second = await _two_answers(session, monkeypatch)
-        first.reviewed_by, first.reviewed_at = "анна@site.com", NOW
+        first.reviewed_by, first.reviewed_at = "анна@site-sample.com", NOW
         await session.commit()
 
         passed = await _run(session, Model(_by_text))

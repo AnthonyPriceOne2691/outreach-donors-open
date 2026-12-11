@@ -53,8 +53,8 @@ class TestScreen:
         await agent_on(session)
         await drafting.draft_answer(session, FakeWriter(), reply.id)
         await session.commit()
-        await make_user("смотрит@site.com", role=UserRole.OPERATOR)
-        token = await sign_in("смотрит@site.com")
+        await make_user("смотрит@site-sample.com", role=UserRole.OPERATOR)
+        token = await sign_in("смотрит@site-sample.com")
 
         shown = await client.get(f"/api/threads/{reply.thread_id}", headers=bearer(token))
 
@@ -68,8 +68,8 @@ class TestScreen:
     async def test_redraft_needs_the_send_right(
         self, client: AsyncClient, make_user: MakeUser, sign_in: SignIn, reply: ReplyModel
     ) -> None:
-        await make_user("смотрит@site.com", role=UserRole.OPERATOR)
-        token = await sign_in("смотрит@site.com")
+        await make_user("смотрит@site-sample.com", role=UserRole.OPERATOR)
+        token = await sign_in("смотрит@site-sample.com")
 
         refused = await client.post(
             f"/api/threads/{reply.thread_id}/replies/{reply.id}/draft", headers=bearer(token)
@@ -87,8 +87,8 @@ class TestScreen:
         monkeypatch: pytest.MonkeyPatch,
     ) -> None:
         monkeypatch.setattr("backend.api.threads.routes.AgentWriter", _Closing)
-        await make_user("админ@site.com", role=UserRole.ADMIN)
-        token = await sign_in("админ@site.com")
+        await make_user("админ@site-sample.com", role=UserRole.ADMIN)
+        token = await sign_in("админ@site-sample.com")
         path = f"/api/threads/{reply.thread_id}/replies/{reply.id}/draft"
 
         off = await client.post(path, headers=bearer(token))
@@ -116,8 +116,8 @@ class TestScreen:
         monkeypatch.setattr("backend.api.threads.routes.AgentWriter", _Closing)
         donors_with(monkeypatch, brief=briefed(Brief(skip=Skip(SkipKind.NO_REPLY, "спасибо"))))
         await agent_on(session)
-        await make_user("админ@site.com", role=UserRole.ADMIN)
-        token = await sign_in("админ@site.com")
+        await make_user("админ@site-sample.com", role=UserRole.ADMIN)
+        token = await sign_in("админ@site-sample.com")
         path = f"/api/threads/{reply.thread_id}/replies/{reply.id}/draft"
 
         skipped = await client.post(path, headers=bearer(token))

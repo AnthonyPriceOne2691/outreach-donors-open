@@ -28,8 +28,8 @@ PAGE = f"https://{DONOR}/post/1"
 async def token(
     make_user: Callable[..., Awaitable[UserModel]], sign_in: Callable[..., Awaitable[str]]
 ) -> str:
-    await make_user("оператор@site.com", role=UserRole.OPERATOR)
-    return await sign_in("оператор@site.com")
+    await make_user("оператор@site-sample.com", role=UserRole.OPERATOR)
+    return await sign_in("оператор@site-sample.com")
 
 
 @pytest.fixture

@@ -38,7 +38,7 @@ SignIn = Callable[..., Awaitable[str]]
 #: Московская полночь 10.11 — 21:00 UTC предыдущих суток; круг начинается с неё.
 NIGHT = datetime(2026, 11, 9, 21, 0, tzinfo=UTC)
 DAY = date(2026, 11, 10)
-PERSON = "человек@site.com"
+PERSON = "человек@site-sample.com"
 
 DONOR = "donor-one.example.test"
 OTHER = "donor-two.example.test"
@@ -384,8 +384,8 @@ async def test_a_round_that_still_goes_is_said(
 
 @pytest.fixture
 async def token(make_user: MakeUser, sign_in: SignIn) -> str:
-    await make_user("ночь@site.com", role=UserRole.OPERATOR)
-    return await sign_in("ночь@site.com")
+    await make_user("ночь@site-sample.com", role=UserRole.OPERATOR)
+    return await sign_in("ночь@site-sample.com")
 
 
 async def test_the_night_row_and_its_past_over_the_api(

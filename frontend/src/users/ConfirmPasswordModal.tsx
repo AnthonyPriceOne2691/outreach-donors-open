@@ -20,7 +20,7 @@ import { FIELD_GAP } from '../components/formRhythm';
 import { SaveActions } from '../components/SaveActions';
 
 export interface Confirming {
-  /** Вопрос — он же имя окна: «Отключить ivan@site.com?». */
+  /** Вопрос — он же имя окна: «Отключить ivan@site-sample.com?». */
   question: string;
   /** Что случится — словами последствия. */
   consequence: string;

@@ -151,7 +151,7 @@ describe('ручная проверка рекламодателей', () => {
       model: 'gpt-5-mini',
       judged_at: '2026-11-03T12:00:00Z',
     };
-    const decided = { ...CANDIDATE, confirmed: false, decided_by: 'оператор@site.com' };
+    const decided = { ...CANDIDATE, confirmed: false, decided_by: 'оператор@site-sample.com' };
     await openScreen({
       'GET /api/advertisers': {
         body: {
@@ -256,7 +256,7 @@ describe('ручная проверка рекламодателей', () => {
 });
 
 describe('числа и текст сходятся', () => {
-  const DECIDED = { ...CANDIDATE, confirmed: true, decided_by: 'админ@site.com' };
+  const DECIDED = { ...CANDIDATE, confirmed: true, decided_by: 'админ@site-sample.com' };
 
   /** Все спорные решены: в очереди пусто, решённый — только под «Показывать решённые». */
   function openAllDecided() {
@@ -284,7 +284,7 @@ describe('числа и текст сходятся', () => {
     await user.click(screen.getByRole('button', { name: 'Показать решённые' }));
 
     expect(await screen.findByText('advertiser.example')).toBeInTheDocument();
-    expect(screen.getByText(/пишем — админ@site.com/)).toBeInTheDocument();
+    expect(screen.getByText(/пишем — админ@site-sample.com/)).toBeInTheDocument();
     expect(screen.getByRole('switch', { name: 'Показывать решённые' })).toBeChecked();
   });
 

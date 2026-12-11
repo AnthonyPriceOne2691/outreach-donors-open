@@ -210,8 +210,8 @@ async def operator(session: AsyncSession, make_user: MakeUser, sign_in: SignIn) 
     assert donor is not None
     donor.last_price, donor.last_price_at = Decimal("150.00"), datetime.now(UTC)
     await session.commit()
-    await make_user("оператор@site.com", role=UserRole.OPERATOR)
-    return await sign_in("оператор@site.com")
+    await make_user("оператор@site-sample.com", role=UserRole.OPERATOR)
+    return await sign_in("оператор@site-sample.com")
 
 
 @pytest.mark.parametrize(

@@ -24,7 +24,7 @@ from backend.features.contacts.ladder import ContactLadder, LadderResult
 from backend.features.core.domain import ContactStatus
 from tests.contacts_sweep_fakes import FakeRenderer, Web, install, page
 
-HOME = "https://site.com/"
+HOME = "https://site-sample.com/"
 WITH_CHANNELS = page(
     '<a href="https://t.me/sitedesk">Telegram</a><form class="wpcf7"><input name="email"></form>'
 )
@@ -45,7 +45,7 @@ async def _closed_site(renderer: FakeRenderer) -> LadderResult:
         ladder = ContactLadder(
             http, renderer=renderer, stop_without_mail=False, collect_handles=True
         )
-        return await ladder.find("site.com")
+        return await ladder.find("site-sample.com")
 
 
 class TestRenderedPageIsHarvested:
@@ -57,19 +57,23 @@ class TestRenderedPageIsHarvested:
         assert result.status is ContactStatus.FORM_ONLY
 
     async def test_address_written_in_words_on_the_site_domain(self) -> None:
-        """Тот же разбор, что у обычного обхода: «ads [at] site [dot] com» — адрес."""
-        result = await _closed_site(FakeRenderer({HOME: page("пишите: ads [at] site [dot] com")}))
+        """Тот же разбор, что у обычного обхода: «ads [at] site-sample [dot] com» — адрес."""
+        result = await _closed_site(
+            FakeRenderer({HOME: page("пишите: ads [at] site-sample [dot] com")})
+        )
 
         assert result.contact is not None
-        assert result.contact.email == "ads@site.com"
+        assert result.contact.email == "ads@site-sample.com"
 
     async def test_file_sweep_row_carries_them(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
-        install(monkeypatch, Web({"site.com": 403}), renderer=FakeRenderer({HOME: WITH_CHANNELS}))
+        install(
+            monkeypatch, Web({"site-sample.com": 403}), renderer=FakeRenderer({HOME: WITH_CHANNELS})
+        )
         checkpoint = tmp_path / "c.jsonl"
 
-        await file_sweep.sweep(["site.com"], checkpoint=checkpoint, use_browser=True)
+        await file_sweep.sweep(["site-sample.com"], checkpoint=checkpoint, use_browser=True)
 
         (row,) = file_sweep.rows_from_checkpoint(checkpoint)
         assert (row["telegram"], row["has_form"]) == ("sitedesk", "true")
@@ -81,14 +85,16 @@ class TestWhichPagesTheBrowserOpens:
         renderer = FakeRenderer(
             {
                 HOME: page('<a href="/p/42">Контакты</a>'),
-                "https://site.com/p/42": page('<a href="mailto:ads@site.com">почта</a>'),
+                "https://site-sample.com/p/42": page(
+                    '<a href="mailto:ads@site-sample.com">почта</a>'
+                ),
             }
         )
         result = await _closed_site(renderer)
 
-        assert "https://site.com/p/42" in renderer.opened
+        assert "https://site-sample.com/p/42" in renderer.opened
         assert result.contact is not None
-        assert result.contact.email == "ads@site.com"
+        assert result.contact.email == "ads@site-sample.com"
         assert len(renderer.opened) <= browser_step.MAX_BROWSER_PAGES
 
     async def test_link_to_another_domain_is_not_opened(self) -> None:

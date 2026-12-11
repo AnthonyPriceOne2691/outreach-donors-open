@@ -174,8 +174,8 @@ class TestStrata:
 
 @pytest.fixture
 async def token(make_user: MakeUser, sign_in: SignIn) -> str:
-    await make_user("срезы@site.com", role=UserRole.ADMIN)
-    return await sign_in("срезы@site.com")
+    await make_user("срезы@site-sample.com", role=UserRole.ADMIN)
+    return await sign_in("срезы@site-sample.com")
 
 
 async def test_the_strata_route_counts_the_disputed_sample_alone(

@@ -138,7 +138,7 @@ async def _partial(session: AsyncSession, host: str, *, accepted: bool = True) -
                 DonorModel.domain_id
                 == select(DomainModel.id).where(DomainModel.host == host).scalar_subquery()
             )
-            .values(review="accepted", review_by="оператор@site.com")
+            .values(review="accepted", review_by="оператор@site-sample.com")
         )
     await session.flush()
 
@@ -243,7 +243,7 @@ class TestBuy:
         ]
         assert (donor.geo, donor.geo_top_share) == ("us", 0.55)
         assert (donor.status, donor.reject_reason) == (DonorStatus.SUITABLE, None)
-        assert (donor.review, donor.review_by) == ("accepted", "оператор@site.com")
+        assert (donor.review, donor.review_by) == ("accepted", "оператор@site-sample.com")
         printed = capsys.readouterr().out
         assert "Докуплено: 2, записано в журнал расхода: 110" in printed
 

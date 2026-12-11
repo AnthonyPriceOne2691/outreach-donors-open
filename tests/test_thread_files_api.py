@@ -55,15 +55,15 @@ MESSAGE_ROUTES: list[tuple[str, str, str]] = [
 
 @pytest.fixture
 async def admin(make_user: MakeUser, sign_in: SignIn) -> tuple[UserModel, dict[str, str]]:
-    user = await make_user("админ@site.com", role=UserRole.ADMIN)
-    return user, bearer(await sign_in("админ@site.com"))
+    user = await make_user("админ@site-sample.com", role=UserRole.ADMIN)
+    return user, bearer(await sign_in("админ@site-sample.com"))
 
 
 @pytest.fixture
 async def viewer(make_user: MakeUser, sign_in: SignIn) -> dict[str, str]:
     """Оператор: смотрит переписку, а отвечать права нет."""
-    await make_user("зритель@site.com", role=UserRole.OPERATOR)
-    return bearer(await sign_in("зритель@site.com"))
+    await make_user("зритель@site-sample.com", role=UserRole.OPERATOR)
+    return bearer(await sign_in("зритель@site-sample.com"))
 
 
 async def _upload(
@@ -145,11 +145,11 @@ class TestUpload:
         conversation: tuple[MessageModel, ReplyModel],
     ) -> None:
         """Право — то же, что у ответа, а не роль: оператору с `send` можно."""
-        await make_user("пишет@site.com", role=UserRole.OPERATOR, permissions={"send": True})
+        await make_user("пишет@site-sample.com", role=UserRole.OPERATOR, permissions={"send": True})
         first, _ = conversation
 
         response = await _upload(
-            client, first.thread_id or 0, bearer(await sign_in("пишет@site.com"))
+            client, first.thread_id or 0, bearer(await sign_in("пишет@site-sample.com"))
         )
 
         assert response.status_code == 200, response.text
@@ -469,8 +469,10 @@ class TestWhoIsLetIn:
         path: str,
         permission: str,
     ) -> None:
-        await make_user("слепой@site.com", role=UserRole.OPERATOR, permissions={permission: False})
-        token = await sign_in("слепой@site.com")
+        await make_user(
+            "слепой@site-sample.com", role=UserRole.OPERATOR, permissions={permission: False}
+        )
+        token = await sign_in("слепой@site-sample.com")
 
         response = await client.request(
             method, path.format(message=1, file=1), headers=bearer(token)

@@ -48,7 +48,7 @@ DELIMITERS = (",", ";", "\t", "|")
 _DELIMITER_WORDS = {"\\t": "\t", "tab": "\t", "таб": "\t", "табуляция": "\t"}
 
 #: Схема в НАЧАЛЕ ячейки. Прежняя проверка «есть ли `//` где-нибудь»
-#: принимала `site.com/go?url=https://…` за адрес со схемой, и хост
+#: принимала `site-sample.com/go?url=https://…` за адрес со схемой, и хост
 #: не находился вовсе.
 _SCHEME = re.compile(r"^[a-z][a-z0-9+.\-]*://")
 
@@ -73,7 +73,7 @@ def host_from_cell(raw: str) -> str:
     идти. `news.example.com` и `example.com` — разные сайты, и обойти надо
     тот, что дали на входе.
 
-    Всё после первого пробела — пометка, а не адрес: `site.com [old]`.
+    Всё после первого пробела — пометка, а не адрес: `site-sample.com [old]`.
     Исключений функция не бросает: отказ одной ячейки называет тот, кто
     знает номер её строки.
     """
@@ -86,7 +86,7 @@ def host_from_cell(raw: str) -> str:
     try:
         host = urlsplit(candidate).hostname or ""
     except ValueError as exc:
-        # `site.com[old]`: скобки в имени `urlsplit` читает как адрес IPv6.
+        # `site-sample.com[old]`: скобки в имени `urlsplit` читает как адрес IPv6.
         logger.debug("ячейка %r не разбирается как адрес: %s", raw, exc)
         return ""
     host = host.removeprefix("www.").rstrip(".")

@@ -314,7 +314,7 @@ describe('диалоги на широком окне: список и пере�
     await openWide('/threads/3', THREADS, {
       'GET /api/threads/3': { body: asking },
       'PATCH /api/replies/70': {
-        body: { id: 70, reviewed_by: 'админ@site.com', stored_price: true },
+        body: { id: 70, reviewed_by: 'админ@site-sample.com', stored_price: true },
       },
       'POST /api/threads/3/answer': { body: { id: 9, sender_email: 'anna@mail.test', real: true } },
     });

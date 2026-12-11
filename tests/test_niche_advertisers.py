@@ -299,8 +299,8 @@ class TestScreen:
     ) -> None:
         hosts = await _five_waiting(session)
         await session.commit()
-        await make_user("админ@site.com", role=UserRole.ADMIN)
-        token = await sign_in("админ@site.com")
+        await make_user("админ@site-sample.com", role=UserRole.ADMIN)
+        token = await sign_in("админ@site-sample.com")
 
         third = await client.get("/api/advertisers/niche?page=3&limit=2", headers=bearer(token))
         beyond = await client.get("/api/advertisers/niche?page=9&limit=2", headers=bearer(token))
@@ -335,8 +335,8 @@ class TestScreen:
         )
         run_id = await _run(session, ["bookie.example.test"])
         await session.commit()
-        await make_user("админ@site.com", role=UserRole.ADMIN)
-        token = await sign_in("админ@site.com")
+        await make_user("админ@site-sample.com", role=UserRole.ADMIN)
+        token = await sign_in("админ@site-sample.com")
 
         collected = await client.post(
             f"/api/advertisers/niche/collect?run_id={run_id}", headers=bearer(token)
@@ -373,10 +373,12 @@ class TestScreen:
         make_user: MakeUser,
         sign_in: SignIn,
     ) -> None:
-        await make_user("смотрит@site.com", role=UserRole.OPERATOR, permissions={"prices": False})
-        await make_user("админ@site.com", role=UserRole.ADMIN)
-        viewer = await sign_in("смотрит@site.com")
-        admin = await sign_in("админ@site.com")
+        await make_user(
+            "смотрит@site-sample.com", role=UserRole.OPERATOR, permissions={"prices": False}
+        )
+        await make_user("админ@site-sample.com", role=UserRole.ADMIN)
+        viewer = await sign_in("смотрит@site-sample.com")
+        admin = await sign_in("админ@site-sample.com")
 
         refused = await client.post(
             "/api/advertisers/niche/1/decide", json={"write": True}, headers=bearer(viewer)

@@ -448,14 +448,16 @@ def queue(monkeypatch: pytest.MonkeyPatch) -> FakeQueue:
 
 @pytest.fixture
 async def viewer_token(make_user: MakeUser, sign_in: SignIn) -> str:
-    await make_user("смотрит@site.com", role=UserRole.OPERATOR, permissions={"prices": False})
-    return await sign_in("смотрит@site.com")
+    await make_user(
+        "смотрит@site-sample.com", role=UserRole.OPERATOR, permissions={"prices": False}
+    )
+    return await sign_in("смотрит@site-sample.com")
 
 
 @pytest.fixture
 async def operator_token(make_user: MakeUser, sign_in: SignIn) -> str:
-    await make_user("оператор@site.com", role=UserRole.OPERATOR)
-    return await sign_in("оператор@site.com")
+    await make_user("оператор@site-sample.com", role=UserRole.OPERATOR)
+    return await sign_in("оператор@site-sample.com")
 
 
 #: Маршрут, право, тело. Смотреть — `view`, решать — `prices`.

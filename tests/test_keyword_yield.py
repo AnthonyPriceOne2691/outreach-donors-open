@@ -183,8 +183,8 @@ class TestYieldOverHttp:
     async def test_review_screen_gets_the_run_yield(
         self, client: AsyncClient, make_user: MakeUser, sign_in: SignIn, session: AsyncSession
     ) -> None:
-        await make_user("админ@site.com", role=UserRole.ADMIN)
-        token = await sign_in("админ@site.com")
+        await make_user("админ@site-sample.com", role=UserRole.ADMIN)
+        token = await sign_in("админ@site-sample.com")
         await make_donor(session, "blog.test", review=None)
         run = await _run(session, ["write for us"], {"blog.test": ["write for us"]})
         await _decide(session, run, {"blog.test": Decision.PENDING})
@@ -207,8 +207,8 @@ class TestYieldOverHttp:
     async def test_launch_form_gets_the_country_yield(
         self, client: AsyncClient, make_user: MakeUser, sign_in: SignIn, session: AsyncSession
     ) -> None:
-        await make_user("админ@site.com", role=UserRole.ADMIN)
-        token = await sign_in("админ@site.com")
+        await make_user("админ@site-sample.com", role=UserRole.ADMIN)
+        token = await sign_in("админ@site-sample.com")
         await make_donor(session, "blog.test", review="accepted")
         await _run(session, ["write for us"], {"blog.test": ["write for us"]})
         await session.commit()

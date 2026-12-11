@@ -41,8 +41,8 @@ REFUSAL = "Thanks for the offer, but we are not interested right now."
 
 @pytest.fixture
 async def token(make_user: MakeUser, sign_in: SignIn) -> str:
-    await make_user("анна@site.com", role=UserRole.ADMIN)
-    return await sign_in("анна@site.com")
+    await make_user("анна@site-sample.com", role=UserRole.ADMIN)
+    return await sign_in("анна@site-sample.com")
 
 
 async def _refusal(session: AsyncSession, monkeypatch: pytest.MonkeyPatch) -> ReplyModel:
@@ -92,7 +92,10 @@ class TestTheWholeConversation:
         session.expire_all()
         earlier = await session.get(ReplyModel, first_id)
         assert earlier is not None
-        assert (earlier.decision, earlier.reviewed_by) == (ReplyDecision.REFUSED, "анна@site.com")
+        assert (earlier.decision, earlier.reviewed_by) == (
+            ReplyDecision.REFUSED,
+            "анна@site-sample.com",
+        )
         thread = await client.get(f"/api/threads/{thread_id}", headers=bearer(token))
         assert thread.json()["card"]["state"] == "lead_refused"
 
@@ -113,7 +116,7 @@ class TestTheWholeConversation:
         session.expire_all()
         earlier = await session.get(ReplyModel, first_id)
         assert earlier is not None
-        assert (earlier.reviewed_by, earlier.decision) == ("анна@site.com", None)
+        assert (earlier.reviewed_by, earlier.decision) == ("анна@site-sample.com", None)
         assert len(queue.kwargs) == 1, "в CRM уходит один лид — тот, что взяли кнопкой"
         thread = await client.get(f"/api/threads/{thread_id}", headers=bearer(token))
         assert thread.json()["card"]["state"] == "lead_taken"
@@ -136,12 +139,15 @@ class TestRefuse:
         refused = await client.post(f"/api/replies/{reply.id}/lead/refuse", headers=bearer(token))
 
         assert refused.status_code == 200, refused.text
-        assert refused.json()["reviewed_by"] == "анна@site.com"
+        assert refused.json()["reviewed_by"] == "анна@site-sample.com"
         assert queue.kwargs == []  # адрес CRM задан, а передачи нет
         after = (await client.get(f"/api/threads/{reply.thread_id}", headers=bearer(token))).json()
         assert after["card"]["state"] == "lead_refused"
         card = next(c for c in after["incoming"] if c["id"] == reply.id)
-        assert (card["decision"], card["reviewed_by"]) == (ReplyDecision.REFUSED, "анна@site.com")
+        assert (card["decision"], card["reviewed_by"]) == (
+            ReplyDecision.REFUSED,
+            "анна@site-sample.com",
+        )
         assert card["reviewed_at"] is not None
 
     async def test_refused_lead_is_neither_taken_nor_sent_nor_exported(
@@ -160,7 +166,7 @@ class TestRefuse:
         sent_again = await client.post(f"/api/replies/{reply.id}/lead/send", headers=bearer(token))
 
         assert again.status_code == taken.status_code == sent_again.status_code == 409
-        assert "уже в отказе: отказал анна@site.com" in again.json()["detail"]
+        assert "уже в отказе: отказал анна@site-sample.com" in again.json()["detail"]
         assert "уже в отказе" in taken.json()["detail"]
         assert queue.kwargs == []
         assert await lead_handoff.lead_card(session, reply.id) is None
@@ -180,7 +186,7 @@ class TestRefuse:
         refused = await client.post(f"/api/replies/{reply.id}/lead/refuse", headers=bearer(token))
 
         assert refused.status_code == 409
-        assert "уже в работе: взял анна@site.com" in refused.json()["detail"]
+        assert "уже в работе: взял анна@site-sample.com" in refused.json()["detail"]
         await session.refresh(reply)
         assert reply.decision is None
         assert len(queue.kwargs) == 1  # передача — только от «взять»
@@ -236,7 +242,7 @@ class TestParkedLead:
 
         assert taken.status_code == 200, taken.text
         await session.refresh(reply)
-        assert (reply.reviewed_by, reply.decision) == ("анна@site.com", None)
+        assert (reply.reviewed_by, reply.decision) == ("анна@site-sample.com", None)
         assert len(queue.kwargs) == 1  # взятый человеком — в CRM, как любой взятый
         after = await client.get(f"/api/threads/{reply.thread_id}", headers=bearer(token))
         assert after.json()["card"]["state"] == "lead_taken"
@@ -257,7 +263,10 @@ class TestParkedLead:
 
         assert refused.status_code == 200, refused.text
         await session.refresh(reply)
-        assert (reply.reviewed_by, reply.decision) == ("анна@site.com", ReplyDecision.REFUSED)
+        assert (reply.reviewed_by, reply.decision) == (
+            "анна@site-sample.com",
+            ReplyDecision.REFUSED,
+        )
         assert queue.kwargs == []
         after = await client.get(f"/api/threads/{reply.thread_id}", headers=bearer(token))
         assert after.json()["card"]["state"] == "lead_refused"
@@ -282,7 +291,10 @@ class TestParkedLead:
         session.expire_all()
         earlier = await session.get(ReplyModel, first_id)
         assert earlier is not None
-        assert (earlier.reviewed_by, earlier.decision) == ("анна@site.com", ReplyDecision.REFUSED)
+        assert (earlier.reviewed_by, earlier.decision) == (
+            "анна@site-sample.com",
+            ReplyDecision.REFUSED,
+        )
 
     async def test_refuse_leaves_a_model_refusal_as_it_was(
         self,
@@ -313,7 +325,7 @@ class TestParkedLead:
     ) -> None:
         """Снимаются метки модели, и только они: отказ человека по раннему ответу стоит."""
         first, last = await _two_answers(session, monkeypatch)
-        first.reviewed_by, first.reviewed_at = "борис@site.com", NOW
+        first.reviewed_by, first.reviewed_at = "борис@site-sample.com", NOW
         first.decision = ReplyDecision.REFUSED
         park(last, ReplyDecision.CLARIFIED)
         await session.commit()
@@ -325,7 +337,10 @@ class TestParkedLead:
         session.expire_all()
         earlier = await session.get(ReplyModel, first_id)
         assert earlier is not None
-        assert (earlier.reviewed_by, earlier.decision) == ("борис@site.com", ReplyDecision.REFUSED)
+        assert (earlier.reviewed_by, earlier.decision) == (
+            "борис@site-sample.com",
+            ReplyDecision.REFUSED,
+        )
 
     async def test_the_repository_names_our_parking(
         self, session: AsyncSession, monkeypatch: pytest.MonkeyPatch
@@ -336,7 +351,7 @@ class TestParkedLead:
         await session.commit()
 
         with pytest.raises(LeadError, match="уже на таймере: решила модель"):
-            await ReplyRepository(session).take_lead(reply, by="анна@site.com")
+            await ReplyRepository(session).take_lead(reply, by="анна@site-sample.com")
 
 
 async def test_donor_answer_is_not_refused(

@@ -56,7 +56,7 @@ async def test_two_clicks_at_once_make_one_run(
     async with committed_sessions() as factory:
         async with factory() as session:
             user = await AccessRepository(session).create(
-                email="двойной@site.com", password=PASSWORD, role=UserRole.OPERATOR
+                email="двойной@site-sample.com", password=PASSWORD, role=UserRole.OPERATOR
             )
             user.must_change_password = False
             # Ключ Ahrefs известен — снимком, как от его ответа: потолок — от размера ключа.
@@ -71,7 +71,7 @@ async def test_two_clicks_at_once_make_one_run(
         app.dependency_overrides[deps.db_session] = per_request
         async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
             login = await client.post(
-                "/api/auth/login", json={"email": "двойной@site.com", "password": PASSWORD}
+                "/api/auth/login", json={"email": "двойной@site-sample.com", "password": PASSWORD}
             )
             assert login.status_code == 200, login.text
             headers = bearer(login.json()["token"])

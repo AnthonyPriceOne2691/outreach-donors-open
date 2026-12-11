@@ -19,7 +19,7 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 NOW = datetime(2026, 12, 2, 12, 0, tzinfo=UTC)
-HUMAN = "анна@site.com"
+HUMAN = "анна@site-sample.com"
 MODEL = lead_decision.MODEL_BY
 
 

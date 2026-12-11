@@ -40,8 +40,8 @@ TITLES = {one.key: one.title for one in FEATURES}
 
 @pytest.fixture
 async def token(make_user: MakeUser, sign_in: SignIn) -> str:
-    await make_user("очередь@site.com", role=UserRole.ADMIN)
-    return await sign_in("очередь@site.com")
+    await make_user("очередь@site-sample.com", role=UserRole.ADMIN)
+    return await sign_in("очередь@site-sample.com")
 
 
 async def _rows(
@@ -438,7 +438,9 @@ async def test_the_head_says_how_many_of_the_decided_the_judge_decided(
 
     before = await _queue(client, token)
     narrowed = await _queue(client, token, points=77)
-    await review.decide(session, replayed.id, confirmed=True, by="оператор@site.com", force=True)
+    await review.decide(
+        session, replayed.id, confirmed=True, by="оператор@site-sample.com", force=True
+    )
     await session.commit()
     after = await _queue(client, token)
 

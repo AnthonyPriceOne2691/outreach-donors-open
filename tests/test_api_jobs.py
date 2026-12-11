@@ -33,8 +33,8 @@ def outcomes(monkeypatch: pytest.MonkeyPatch) -> dict[str, JobOutcome]:
 async def test_retry_wait_is_shown_with_reason_and_time(
     client: AsyncClient, make_user: MakeUser, sign_in: SignIn, outcomes: dict[str, JobOutcome]
 ) -> None:
-    await make_user("оператор@site.com", role=UserRole.OPERATOR)
-    token = await sign_in("оператор@site.com")
+    await make_user("оператор@site-sample.com", role=UserRole.OPERATOR)
+    token = await sign_in("оператор@site-sample.com")
     outcomes["j1"] = JobOutcome(
         job_id="j1",
         kind="сборка писем",
@@ -56,8 +56,8 @@ async def test_retry_wait_is_shown_with_reason_and_time(
 async def test_unknown_job_is_404_with_a_hint(
     client: AsyncClient, make_user: MakeUser, sign_in: SignIn, outcomes: dict[str, JobOutcome]
 ) -> None:
-    await make_user("оператор@site.com", role=UserRole.OPERATOR)
-    token = await sign_in("оператор@site.com")
+    await make_user("оператор@site-sample.com", role=UserRole.OPERATOR)
+    token = await sign_in("оператор@site-sample.com")
 
     response = await client.get("/api/jobs/нет-такой", headers=bearer(token))
 
@@ -87,8 +87,8 @@ async def test_job_outcome_read_with_the_queue_down_is_503_without_a_claim_about
     поставлена», иначе человек запустил бы её второй раз (у прогона — вторая трата). Сам
     `job_outcome` такой сбой ловит и отвечает «очередь не отвечает»; здесь сбой чтения доходит
     до API — так его видит общий обработчик у любого маршрута чтения без своей ловушки."""
-    await make_user("оператор@site.com", role=UserRole.OPERATOR)
-    token = await sign_in("оператор@site.com")
+    await make_user("оператор@site-sample.com", role=UserRole.OPERATOR)
+    token = await sign_in("оператор@site-sample.com")
 
     def down(_job_id: str) -> JobOutcome | None:
         raise RedisConnectionError("Error 61 connecting to localhost:6389. Connection refused.")

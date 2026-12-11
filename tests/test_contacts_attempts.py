@@ -53,12 +53,12 @@ async def _state(session: AsyncSession, host: str) -> tuple[ContactStatus | None
 class TestTheSchedule:
     async def test_three_retries_then_not_found(self, session: AsyncSession) -> None:
         """Следующий прогон, через день, через неделю — и «адреса нет»."""
-        await make_donor(session, "site.com")
+        await make_donor(session, "site-sample.com")
         queue = ContactRepository(session)
         moment = NOW
         for tries, wait in enumerate(attempts.RETRY_DELAYS, start=1):
-            await queue.save([_silent("site.com")], now=moment)
-            assert await _state(session, "site.com") == (
+            await queue.save([_silent("site-sample.com")], now=moment)
+            assert await _state(session, "site-sample.com") == (
                 ContactStatus.NO_ANSWER,
                 tries,
                 "ошибка сервера: 503",
@@ -67,32 +67,38 @@ class TestTheSchedule:
                 early = moment + wait - timedelta(minutes=1)
                 assert await queue.pending_hosts(now=early) == [], f"после {tries}-й рано"
             moment += wait
-            assert await queue.pending_hosts(now=moment) == ["site.com"], f"после {tries}-й пора"
-            assert (await queue.last_tries(["site.com"])) == (
-                {"site.com"} if tries == attempts.MAX_RETRIES else set()
+            assert await queue.pending_hosts(now=moment) == ["site-sample.com"], (
+                f"после {tries}-й пора"
+            )
+            assert (await queue.last_tries(["site-sample.com"])) == (
+                {"site-sample.com"} if tries == attempts.MAX_RETRIES else set()
             )
 
-        await queue.save([_silent("site.com")], now=moment)
-        status, tries, reason = await _state(session, "site.com")
+        await queue.save([_silent("site-sample.com")], now=moment)
+        status, tries, reason = await _state(session, "site-sample.com")
         assert (status, tries) == (ContactStatus.NOT_FOUND, 0)
         assert reason == "сдались после 4 проходов без ответа: ошибка сервера: 503"
         assert await queue.pending_hosts(now=moment + timedelta(days=30)) == []
 
     async def test_an_answer_resets_the_count(self, session: AsyncSession) -> None:
-        await make_donor(session, "site.com")
+        await make_donor(session, "site-sample.com")
         queue = ContactRepository(session)
-        await queue.save([_silent("site.com")], now=NOW)
-        await queue.save([_silent("site.com")], now=NOW)
-        await queue.save([LadderResult(host="site.com", status=ContactStatus.NOT_FOUND)], now=NOW)
-        assert await _state(session, "site.com") == (ContactStatus.NOT_FOUND, 0, None)
+        await queue.save([_silent("site-sample.com")], now=NOW)
+        await queue.save([_silent("site-sample.com")], now=NOW)
+        await queue.save(
+            [LadderResult(host="site-sample.com", status=ContactStatus.NOT_FOUND)], now=NOW
+        )
+        assert await _state(session, "site-sample.com") == (ContactStatus.NOT_FOUND, 0, None)
 
     async def test_quota_does_not_touch_the_count(self, session: AsyncSession) -> None:
         """Квота — «не спросили»: счёт молчания сайта она не сбрасывает."""
-        await make_donor(session, "site.com")
+        await make_donor(session, "site-sample.com")
         queue = ContactRepository(session)
-        await queue.save([_silent("site.com")], now=NOW)
-        await queue.save([LadderResult(host="site.com", status=ContactStatus.NO_QUOTA)], now=NOW)
-        assert await _state(session, "site.com") == (
+        await queue.save([_silent("site-sample.com")], now=NOW)
+        await queue.save(
+            [LadderResult(host="site-sample.com", status=ContactStatus.NO_QUOTA)], now=NOW
+        )
+        assert await _state(session, "site-sample.com") == (
             ContactStatus.NO_QUOTA,
             1,
             "ошибка сервера: 503",
@@ -128,17 +134,17 @@ class TestTheSchedule:
 
     async def test_advertisers_follow_the_same_rule(self, session: AsyncSession) -> None:
         """Правило одно на все очереди: рекламодатель повторяется так же."""
-        domain = DomainModel(host="site.com")
+        domain = DomainModel(host="site-sample.com")
         session.add(domain)
         await session.flush()
         session.add(AdvertiserModel(domain_id=domain.id))
         await session.flush()
         queue = AdvertiserContactRepository(session)
 
-        await queue.save([_silent("site.com")], now=NOW)
-        await queue.save([_silent("site.com")], now=NOW)
+        await queue.save([_silent("site-sample.com")], now=NOW)
+        await queue.save([_silent("site-sample.com")], now=NOW)
         assert await queue.pending_hosts(now=NOW + timedelta(hours=23)) == []
-        assert await queue.pending_hosts(now=NOW + timedelta(days=1)) == ["site.com"]
+        assert await queue.pending_hosts(now=NOW + timedelta(days=1)) == ["site-sample.com"]
 
 
 MIGRATION = (

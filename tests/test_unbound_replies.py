@@ -60,8 +60,8 @@ async def sent(session: AsyncSession) -> MessageModel:
 @pytest.fixture
 async def viewer(make_user: Any, sign_in: Any) -> dict[str, str]:
     """Оператор: смотреть может, как любой, у кого есть доступ к базе."""
-    await make_user("оператор@site.com", role=UserRole.OPERATOR)
-    return bearer(await sign_in("оператор@site.com"))
+    await make_user("оператор@site-sample.com", role=UserRole.OPERATOR)
+    return bearer(await sign_in("оператор@site-sample.com"))
 
 
 def _without_thread(fields: list[tuple[str, bytes]]) -> list[tuple[str, bytes]]:
@@ -116,8 +116,10 @@ class TestWhoSees:
     async def test_taken_view_closes_the_list(
         self, client: AsyncClient, make_user: Any, sign_in: Any
     ) -> None:
-        await make_user("слепой@site.com", role=UserRole.OPERATOR, permissions={"view": False})
-        token = await sign_in("слепой@site.com")
+        await make_user(
+            "слепой@site-sample.com", role=UserRole.OPERATOR, permissions={"view": False}
+        )
+        token = await sign_in("слепой@site-sample.com")
 
         response = await client.get(LIST, headers=bearer(token))
 
@@ -418,8 +420,8 @@ class TestOverview:
         await _post(client, letter(sent, message_id="bound"))  # привязан — не в счёт
         await _to(client, sent, "team@donor.example.test", message_id="stray-1")
         await _to(client, sent, f"anna@{REPLY_HOST}", message_id="stray-2")
-        await make_user("админ@site.com", role=UserRole.ADMIN)
-        admin = bearer(await sign_in("админ@site.com"))
+        await make_user("админ@site-sample.com", role=UserRole.ADMIN)
+        admin = bearer(await sign_in("админ@site-sample.com"))
 
         home = await client.get("/api/overview", headers=admin)
 

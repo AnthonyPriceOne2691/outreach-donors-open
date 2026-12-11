@@ -34,7 +34,7 @@ NOT_CONFIRMED = "Неверный пароль — подтвердите дей
 #: Маршруты раздела учёток: метод, путь с местом под номер, тело.
 USER_ROUTES: list[tuple[str, str, dict[str, Any] | None]] = [
     ("GET", "/api/users", None),
-    ("POST", "/api/users", {"email": "ещё-один@site.com", "role": "operator"}),
+    ("POST", "/api/users", {"email": "ещё-один@site-sample.com", "role": "operator"}),
     ("PATCH", "/api/users/{id}", {"is_active": False, **CONFIRMED}),
     ("POST", "/api/users/{id}/password", CONFIRMED),
     ("POST", "/api/users/{id}/totp/reset", CONFIRMED),
@@ -43,19 +43,19 @@ USER_ROUTES: list[tuple[str, str, dict[str, Any] | None]] = [
 
 @pytest.fixture
 async def admin_token(make_user: MakeUser, sign_in: SignIn) -> str:
-    await make_user("админ@site.com", role=UserRole.ADMIN)
-    return await sign_in("админ@site.com")
+    await make_user("админ@site-sample.com", role=UserRole.ADMIN)
+    return await sign_in("админ@site-sample.com")
 
 
 @pytest.fixture
 async def operator_token(make_user: MakeUser, sign_in: SignIn) -> str:
-    await make_user("оператор@site.com", role=UserRole.OPERATOR)
-    return await sign_in("оператор@site.com")
+    await make_user("оператор@site-sample.com", role=UserRole.OPERATOR)
+    return await sign_in("оператор@site-sample.com")
 
 
 @pytest.fixture
 async def target(make_user: MakeUser) -> UserModel:
-    return await make_user("подопытный@site.com", role=UserRole.OPERATOR)
+    return await make_user("подопытный@site-sample.com", role=UserRole.OPERATOR)
 
 
 class TestWhoIsLetIn:
@@ -132,16 +132,16 @@ class TestCreate:
     ) -> None:
         response = await client.post(
             "/api/users",
-            json={"email": "Новичок@Site.com", "role": "operator"},
+            json={"email": "Новичок@Site-sample.com", "role": "operator"},
             headers=bearer(admin_token),
         )
 
         assert response.status_code == 201, response.text
         body = response.json()
-        assert body["user"]["email"] == "новичок@site.com"
+        assert body["user"]["email"] == "новичок@site-sample.com"
         assert body["user"]["must_change_password"] is True
         # Пароль показан один раз — и он работает.
-        token = await sign_in("новичок@site.com", body["password"])
+        token = await sign_in("новичок@site-sample.com", body["password"])
         assert (await client.get("/api/auth/me", headers=bearer(token))).status_code == 200
 
     @pytest.mark.parametrize("path", ["/api/users", "/api/users/{id}/password"])
@@ -184,7 +184,7 @@ class TestCreate:
     ) -> None:
         await client.post(
             "/api/users",
-            json={"email": "новичок@site.com", "role": "operator"},
+            json={"email": "новичок@site-sample.com", "role": "operator"},
             headers=bearer(admin_token),
         )
 
@@ -318,7 +318,7 @@ class TestSelfLockout:
         self, client: AsyncClient, admin_token: str, make_user: MakeUser
     ) -> None:
         me = (await client.get("/api/auth/me", headers=bearer(admin_token))).json()
-        await make_user("второй-админ@site.com", role=UserRole.ADMIN)
+        await make_user("второй-админ@site-sample.com", role=UserRole.ADMIN)
 
         response = await client.patch(
             f"/api/users/{me['id']}",
@@ -368,8 +368,8 @@ class TestSelfLockout:
         """Второй админ разжалует первого, оставаясь единственным, —
         отказ по счёту действующих админов, а не по имени."""
         first = (await client.get("/api/auth/me", headers=bearer(admin_token))).json()
-        await make_user("второй-админ@site.com", role=UserRole.ADMIN)
-        second_token = await sign_in("второй-админ@site.com")
+        await make_user("второй-админ@site-sample.com", role=UserRole.ADMIN)
+        second_token = await sign_in("второй-админ@site-sample.com")
 
         demoted = await client.patch(
             f"/api/users/{first['id']}",

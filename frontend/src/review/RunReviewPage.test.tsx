@@ -299,7 +299,7 @@ describe('шапка очереди', () => {
 describe('передумать', () => {
   const decided = (status: 'accepted' | 'rejected') => ({
     ...VIEW,
-    rows: [card(1, 'martech.example.test', { status, decided_by: 'оператор@site.com' })],
+    rows: [card(1, 'martech.example.test', { status, decided_by: 'оператор@site-sample.com' })],
     counts: {
       pending: 393,
       accepted: status === 'accepted' ? 1 : 0,

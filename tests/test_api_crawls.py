@@ -63,14 +63,14 @@ async def donors(session: AsyncSession) -> None:
 
 @pytest.fixture
 async def operator(make_user: MakeUser, sign_in: SignIn) -> str:
-    await make_user("оператор@site.com", role=UserRole.OPERATOR)
-    return await sign_in("оператор@site.com")
+    await make_user("оператор@site-sample.com", role=UserRole.OPERATOR)
+    return await sign_in("оператор@site-sample.com")
 
 
 @pytest.fixture
 async def viewer(make_user: MakeUser, sign_in: SignIn) -> str:
-    await make_user("смотрит@site.com", permissions={"run": False})
-    return await sign_in("смотрит@site.com")
+    await make_user("смотрит@site-sample.com", permissions={"run": False})
+    return await sign_in("смотрит@site-sample.com")
 
 
 async def test_who_may_see_and_start(client: AsyncClient, viewer: str, donors: None) -> None:
@@ -224,7 +224,7 @@ async def test_start_queues_fresh_and_names_the_rest(
     listed = (await client.get("/api/crawls", headers=bearer(operator))).json()
     assert listed["active"] == 1
     assert [(row["host"], row["status"]) for row in listed["rows"]] == [(FRESH, "queued")]
-    assert listed["rows"][0]["requested_by"] == "оператор@site.com"
+    assert listed["rows"][0]["requested_by"] == "оператор@site-sample.com"
 
 
 async def test_too_many_at_once_is_refused_in_words(client: AsyncClient, operator: str) -> None:

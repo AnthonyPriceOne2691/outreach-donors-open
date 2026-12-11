@@ -111,7 +111,7 @@ describe('переобойти спорные', () => {
       state: 'done',
       done: 90,
       total: 90,
-      by: 'оператор@site.com',
+      by: 'оператор@site-sample.com',
       ended_at: '2026-11-06T12:00:00+00:00',
       lines: ['рассужены: 88', 'советы: не пишем 5, пишем 13', 'токенов: 340 000'],
       advice: { write: 13, skip: 5, unclear: 0 },
@@ -120,13 +120,13 @@ describe('переобойти спорные', () => {
 
     const line = await screen.findByRole('status');
     expect(line).toHaveTextContent(/^Разбор .+: советов 18 \(пишем 13 · не пишем 5\)$/);
-    expect(line).not.toHaveTextContent('оператор@site.com');
+    expect(line).not.toHaveTextContent('оператор@site-sample.com');
     expect(screen.queryByText('токенов: 340 000')).toBeNull();
 
     await user.click(screen.getByRole('button', { name: 'Итог разбора целиком' }));
 
     const report = await screen.findByRole('dialog', { name: 'Итог разбора целиком' });
-    expect(within(report).getByText('Запускал: оператор@site.com')).toBeInTheDocument();
+    expect(within(report).getByText('Запускал: оператор@site-sample.com')).toBeInTheDocument();
     expect(within(report).getByText('рассужены: 88')).toBeInTheDocument();
     expect(within(report).getByText('токенов: 340 000')).toBeInTheDocument();
   });
@@ -137,7 +137,7 @@ describe('переобойти спорные', () => {
       state: 'done',
       done: 90,
       total: 90,
-      by: 'оператор@site.com',
+      by: 'оператор@site-sample.com',
       ended_at: '2026-11-06T12:00:00+00:00',
       lines: ['рассужены: 88', 'советы: пишем 88'],
     });

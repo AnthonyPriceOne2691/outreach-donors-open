@@ -158,7 +158,7 @@ _EXPLICIT_RULES: tuple[tuple[re.Pattern[str], MessengerKind], ...] = (
         re.compile(rf"{_SCHEME}tg://resolve\?domain=([A-Za-z0-9_]{{4,32}})(?![\w-])", re.I),
         MessengerKind.TELEGRAM,
     ),
-    # Логин не обрезается: `skype:acmeads@site.com` — не логин `acmeads`.
+    # Логин не обрезается: `skype:acmeads@site-sample.com` — не логин `acmeads`.
     (
         re.compile(rf"{_SCHEME}skype:([A-Za-z0-9._\-:]{{3,64}})(?![\w.:@-])", re.I),
         MessengerKind.SKYPE,
@@ -186,12 +186,12 @@ _EXPLICIT_RULES: tuple[tuple[re.Pattern[str], MessengerKind], ...] = (
 _LABEL_SEP = r"(?:[:：—–]|(?<=\s)-)"
 
 # Конец ника: дальше не буква, не собака, не дефис и не продолжение адреса —
-# `.` или `:` перед буквой или `/` (`https://…`, `site.com`). Точка в конце
+# `.` или `:` перед буквой или `/` (`https://…`, `site-sample.com`). Точка в конце
 # фразы ник не прячет: «пишите @acmeads.» — законный ник.
 _NICK_END = r"(?![\w@-]|[.:][\w/])"
 
 # Канал, названный словами. `(?<![\w.@/\-])` перед `@` отсекает главный
-# ложный источник — локальную часть адреса: в `info@site.com` собака
+# ложный источник — локальную часть адреса: в `info@site-sample.com` собака
 # стоит после буквы, и ником это не считается. Подпись — слово целиком:
 # `tg` внутри «Next mtg: Friday» подписью не бывает.
 _GUESS_RULES: tuple[tuple[re.Pattern[str], MessengerKind], ...] = (
@@ -212,7 +212,7 @@ _GUESS_RULES: tuple[tuple[re.Pattern[str], MessengerKind], ...] = (
     ),
     # У Skype разделитель обязателен по той же причине: «Skype for Business»,
     # «via Skype and email» и подвал «Skype Telegram» отдавали ники `for`,
-    # `and`, `telegram`. Логин не обрезается на собаке: `ads@site.com` — адрес.
+    # `and`, `telegram`. Логин не обрезается на собаке: `ads@site-sample.com` — адрес.
     (
         re.compile(
             rf"\b(?:skype|скайп)\s*{_LABEL_SEP}\s*([A-Za-z0-9._\-:]{{3,64}})(?![\w.:@-])", re.I

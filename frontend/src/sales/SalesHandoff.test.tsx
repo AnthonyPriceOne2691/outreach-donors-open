@@ -115,8 +115,8 @@ function handed(handoff: SalesHandoff) {
       {
         ...REPLY,
         needs_review: false,
-        review_reason: 'передан телемаркетологу вручную: админ@site.com',
-        reviewed_by: 'админ@site.com',
+        review_reason: 'передан телемаркетологу вручную: админ@site-sample.com',
+        reviewed_by: 'админ@site-sample.com',
         reviewed_at: PENDING.at,
       },
     ],
@@ -300,8 +300,8 @@ describe('«Передать в CRM» у ответа продаж', () => {
         {
           ...REPLY,
           needs_review: false,
-          review_reason: 'закрыт без ответа: админ@site.com',
-          reviewed_by: 'админ@site.com',
+          review_reason: 'закрыт без ответа: админ@site-sample.com',
+          reviewed_by: 'админ@site-sample.com',
           reviewed_at: '2026-10-26T09:00:00+00:00',
         },
       ],

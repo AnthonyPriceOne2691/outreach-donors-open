@@ -37,7 +37,7 @@ class EmailTakenError(ValueError):
 def normalize_email(email: str) -> str:
     """Почта хранится в нижнем регистре и без краевых пробелов.
 
-    Иначе `Ivan@site.com` и `ivan@site.com` заводятся как двое, а в журнале
+    Иначе `Ivan@site-sample.com` и `ivan@site-sample.com` заводятся как двое, а в журнале
     это два разных человека, хотя человек один.
     """
     return (email or "").strip().lower()

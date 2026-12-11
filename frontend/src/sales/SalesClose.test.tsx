@@ -23,7 +23,7 @@ import type { CloseMutation } from './SalesClose';
 
 const PATH = '/api/sales/threads/8/close';
 const BUTTON = 'Закрыть без ответа';
-const WHO = 'админ@site.com';
+const WHO = 'админ@site-sample.com';
 const REASON = 'модель: интересуется, уверенность 0% ниже порога 80% — решает человек';
 
 /** Подтверждение заявки службы поддержки, принятое ответом человека до правила. */

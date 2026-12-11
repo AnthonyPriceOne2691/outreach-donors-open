@@ -34,8 +34,8 @@ HOME = """
   <p>О сайте</p>
 </body></html>
 """
-MONEY_PAGE = '<html><body><a href="mailto:ads@site.com">напишите</a></body></html>'
-CONTACT_PAGE = '<html><body><a href="mailto:info@site.com">напишите</a></body></html>'
+MONEY_PAGE = '<html><body><a href="mailto:ads@site-sample.com">напишите</a></body></html>'
+CONTACT_PAGE = '<html><body><a href="mailto:info@site-sample.com">напишите</a></body></html>'
 FORM_PAGE = (
     '<html><body><form action="/send"><input name="email">'
     '<textarea name="message"></textarea></form></body></html>'
@@ -119,15 +119,15 @@ class TestRoute:
     async def test_paid_step_is_not_reached_when_pages_answer(self) -> None:
         """Ради этого выбран порядок: за домен, который нашёлся сам, не платим."""
         site = Site({"/": HOME, "/write-for-us/": MONEY_PAGE})
-        provider = FakeProvider(["paid@site.com"])
+        provider = FakeProvider(["paid@site-sample.com"])
 
         async with _client(site) as http:
             ladder = ContactLadder(http, provider=provider)
-            result = await ladder.find("site.com")
+            result = await ladder.find("site-sample.com")
 
         assert result.status is ContactStatus.FOUND
         assert result.contact is not None
-        assert result.contact.email == "ads@site.com"
+        assert result.contact.email == "ads@site-sample.com"
         assert provider.calls == []  # платная ступень домена не видела
         assert "rdap.org" not in " ".join(site.requested)  # и RDAP тоже
         assert ladder.counters.provider_entered == 0
@@ -135,15 +135,15 @@ class TestRoute:
 
     async def test_paid_step_sees_only_the_remainder(self) -> None:
         site = Site({"/": EMPTY_PAGE})
-        provider = FakeProvider(["editor@site.com"])
+        provider = FakeProvider(["editor@site-sample.com"])
 
         async with _client(site) as http:
             ladder = ContactLadder(http, provider=provider)
-            result = await ladder.find("site.com")
+            result = await ladder.find("site-sample.com")
 
         assert result.status is ContactStatus.FOUND
         assert result.source is ContactSource.PROVIDER
-        assert provider.calls == ["site.com"]
+        assert provider.calls == ["site-sample.com"]
         assert ladder.counters.provider_found == 1
 
     async def test_rdap_before_the_paid_step(self, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -154,19 +154,19 @@ class TestRoute:
             "entities": [
                 {
                     "roles": ["registrant"],
-                    "vcardArray": ["vcard", [["email", {}, "text", "owner@site.com"]]],
+                    "vcardArray": ["vcard", [["email", {}, "text", "owner@site-sample.com"]]],
                 }
             ]
         }
         site = Site({"/": EMPTY_PAGE}, rdap=rdap_body)
-        provider = FakeProvider(["paid@site.com"])
+        provider = FakeProvider(["paid@site-sample.com"])
 
         async with _client(site) as http:
             ladder = ContactLadder(http, provider=provider)
-            result = await ladder.find("site.com")
+            result = await ladder.find("site-sample.com")
 
         assert result.contact is not None
-        assert result.contact.email == "owner@site.com"
+        assert result.contact.email == "owner@site-sample.com"
         assert provider.calls == []
 
     async def test_no_mail_stops_everything(self, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -177,11 +177,11 @@ class TestRoute:
 
         monkeypatch.setattr("backend.features.contacts.ladder.mail_route", no_mail)
         site = Site({"/": HOME, "/contact/": CONTACT_PAGE})
-        provider = FakeProvider(["paid@site.com"])
+        provider = FakeProvider(["paid@site-sample.com"])
 
         async with _client(site) as http:
             ladder = ContactLadder(http, provider=provider)
-            result = await ladder.find("site.com")
+            result = await ladder.find("site-sample.com")
 
         assert result.status is ContactStatus.NOT_FOUND
         assert site.requested == []
@@ -200,20 +200,20 @@ class TestRoute:
 
         monkeypatch.setattr("backend.features.contacts.ladder.mail_route", null_mx)
         contact = (
-            '<html><body><a href="mailto:info@site.com">почта</a>'
+            '<html><body><a href="mailto:info@site-sample.com">почта</a>'
             '<a href="mailto:siteblogger@gmail.com">автор</a></body></html>'
         )
         site = Site({"/": HOME, "/contact/": contact})
-        provider = FakeProvider(["paid@site.com"])
+        provider = FakeProvider(["paid@site-sample.com"])
 
         async with _client(site) as http:
             ladder = ContactLadder(http, provider=provider)
-            result = await ladder.find("site.com")
+            result = await ladder.find("site-sample.com")
 
         assert result.status is ContactStatus.FOUND
         assert result.contact is not None
         assert result.contact.email == "siteblogger@gmail.com"
-        assert [email for email, _ in result.rejected] == ["info@site.com"]
+        assert [email for email, _ in result.rejected] == ["info@site-sample.com"]
         assert "нулевой MX" in result.rejected[0][1]
         assert result.mail_route is mx.MailRoute.NULL_MX
 
@@ -228,10 +228,10 @@ class TestRoute:
 
         monkeypatch.setattr("backend.features.contacts.ladder.mail_route", null_mx)
         site = Site({"/": EMPTY_PAGE})
-        provider = FakeProvider(["paid@site.com"])
+        provider = FakeProvider(["paid@site-sample.com"])
 
         async with _client(site) as http:
-            result = await ContactLadder(http, provider=provider).find("site.com")
+            result = await ContactLadder(http, provider=provider).find("site-sample.com")
 
         assert result.status is ContactStatus.NOT_FOUND
         assert site.pages_requested, "сайт не обойдён"
@@ -247,7 +247,7 @@ class TestRoute:
         site = Site({"/": HOME, "/contact/": CONTACT_PAGE})
 
         async with _client(site) as http:
-            result = await ContactLadder(http).find("site.com")
+            result = await ContactLadder(http).find("site-sample.com")
 
         assert result.status is ContactStatus.FOUND
 
@@ -259,15 +259,15 @@ class TestGuessesAndDirectAddresses:
         и проигрывал любому прямому адресу (ревью #137)."""
         home = (
             '<html><body><a href="/contact/">Contact</a><a href="mailto:owner@gmail.com">я</a>'
-            "<footer>info [at] site [dot] com</footer></body></html>"
+            "<footer>info [at] site-sample [dot] com</footer></body></html>"
         )
         site = Site({"/": home, "/contact/": CONTACT_PAGE})
 
         async with _client(site) as http:
-            result = await ContactLadder(http).find("site.com")
+            result = await ContactLadder(http).find("site-sample.com")
 
         assert result.contact is not None
-        assert result.contact.email == "info@site.com"
+        assert result.contact.email == "info@site-sample.com"
         assert not result.contact.guessed
 
 
@@ -277,10 +277,10 @@ class TestPageOrder:
         site = Site({"/": HOME, "/write-for-us/": MONEY_PAGE, "/contact/": CONTACT_PAGE})
 
         async with _client(site) as http:
-            result = await ContactLadder(http).find("site.com")
+            result = await ContactLadder(http).find("site-sample.com")
 
         assert result.contact is not None
-        assert result.contact.email == "ads@site.com"
+        assert result.contact.email == "ads@site-sample.com"
         assert result.contact.page_kind is PageKind.MONEY
 
     async def test_attempts_are_capped_on_a_site_of_404s(self) -> None:
@@ -290,7 +290,7 @@ class TestPageOrder:
 
         async with _client(site) as http:
             ladder = ContactLadder(http)
-            await ladder.find("site.com")
+            await ladder.find("site-sample.com")
 
         assert ladder.counters.pages_fetched <= 24
 
@@ -309,7 +309,7 @@ class TestPageOrder:
 
         async with _client(site) as http:
             ladder = ContactLadder(http)
-            await ladder.find("site.com")
+            await ladder.find("site-sample.com")
 
         assert 0 < len(site.pages_requested) <= 8
 
@@ -325,17 +325,17 @@ class TestReachingTheSite:
         class ApexIsDead(Site):
             def __call__(self, request: httpx.Request) -> httpx.Response:
                 self.requested.append(str(request.url))
-                if request.url.host == "site.com":
+                if request.url.host == "site-sample.com":
                     raise httpx.ConnectError("апекс молчит")
                 return httpx.Response(200, text=CONTACT_PAGE, headers={"content-type": "text/html"})
 
         site = ApexIsDead({})
 
         async with _client(site) as http:
-            result = await ContactLadder(http).find("site.com")
+            result = await ContactLadder(http).find("site-sample.com")
 
         assert result.status is ContactStatus.FOUND
-        assert any("www.site.com" in url for url in site.requested)
+        assert any("www.site-sample.com" in url for url in site.requested)
 
     async def test_http_is_tried_when_https_fails(self) -> None:
         """Донор с протухшим сертификатом — всё ещё донор."""
@@ -350,7 +350,7 @@ class TestReachingTheSite:
         site = HttpsIsBroken({})
 
         async with _client(site) as http:
-            result = await ContactLadder(http).find("site.com")
+            result = await ContactLadder(http).find("site-sample.com")
 
         assert result.status is ContactStatus.FOUND
         assert any(url.startswith("http://") for url in site.requested)
@@ -368,7 +368,7 @@ class TestReachingTheSite:
 
         async with _client(site) as http:
             ladder = ContactLadder(http)
-            result = await ladder.find("site.com")
+            result = await ladder.find("site-sample.com")
 
         assert result.status is ContactStatus.NOT_FOUND
         assert ladder.counters.pages_blocked == 1
@@ -377,25 +377,25 @@ class TestReachingTheSite:
     async def test_legal_page_is_a_source_of_last_resort(self) -> None:
         """Оператора указывают в «условиях» там, где контакты сведены
         к форме. Адрес оттуда слабее контактного, но лучше платного запроса."""
-        legal = '<html><body><a href="mailto:owner@site.com">оператор</a></body></html>'
+        legal = '<html><body><a href="mailto:owner@site-sample.com">оператор</a></body></html>'
         site = Site({"/": FORM_PAGE, "/terms/": legal})
 
         async with _client(site) as http:
-            result = await ContactLadder(http).find("site.com")
+            result = await ContactLadder(http).find("site-sample.com")
 
         assert result.contact is not None
-        assert result.contact.email == "owner@site.com"
+        assert result.contact.email == "owner@site-sample.com"
         assert result.contact.page_kind is PageKind.LEGAL
 
     async def test_contact_page_outweighs_legal(self) -> None:
-        legal = '<html><body><a href="mailto:legalowner@site.com">оператор</a></body></html>'
+        legal = '<html><body><a href="mailto:legalowner@site-sample.com">оператор</a></body></html>'
         site = Site({"/": HOME, "/contact/": CONTACT_PAGE, "/terms/": legal})
 
         async with _client(site) as http:
-            result = await ContactLadder(http).find("site.com")
+            result = await ContactLadder(http).find("site-sample.com")
 
         assert result.contact is not None
-        assert result.contact.email == "info@site.com"
+        assert result.contact.email == "info@site-sample.com"
 
 
 class TestPaidFirst:
@@ -408,15 +408,15 @@ class TestPaidFirst:
 
     async def test_paid_step_goes_first(self) -> None:
         site = Site({"/": HOME, "/write-for-us/": MONEY_PAGE})
-        provider = FakeProvider(["paid@site.com"])
+        provider = FakeProvider(["paid@site-sample.com"])
 
         async with _client(site) as http:
             ladder = ContactLadder(http, provider=provider, paid_first=True)
-            result = await ladder.find("site.com")
+            result = await ladder.find("site-sample.com")
 
         assert result.contact is not None
-        assert result.contact.email == "paid@site.com"
-        assert provider.calls == ["site.com"]
+        assert result.contact.email == "paid@site-sample.com"
+        assert provider.calls == ["site-sample.com"]
         assert site.requested == []  # страницы не качались вовсе
         assert ladder.counters.provider_found == 1
         assert ladder.counters.pages_entered == 0
@@ -429,10 +429,10 @@ class TestPaidFirst:
 
         async with _client(site) as http:
             ladder = ContactLadder(http, provider=provider, paid_first=True)
-            result = await ladder.find("site.com")
+            result = await ladder.find("site-sample.com")
 
         assert result.contact is not None
-        assert result.contact.email == "ads@site.com"
+        assert result.contact.email == "ads@site-sample.com"
         assert result.source is ContactSource.PAGE
         assert ladder.counters.pages_found == 1
 
@@ -445,11 +445,11 @@ class TestPaidFirst:
 
         async with _client(site) as http:
             ladder = ContactLadder(http, provider=provider, paid_first=True)
-            result = await ladder.find("site.com")
+            result = await ladder.find("site-sample.com")
 
         assert result.status is ContactStatus.FOUND
         assert result.contact is not None
-        assert result.contact.email == "info@site.com"
+        assert result.contact.email == "info@site-sample.com"
         assert ladder.counters.pages_entered == 1
 
     async def test_paid_failure_survives_when_nothing_else_helps(self) -> None:
@@ -460,7 +460,7 @@ class TestPaidFirst:
 
         async with _client(site) as http:
             ladder = ContactLadder(http, provider=provider, paid_first=True)
-            result = await ladder.find("site.com")
+            result = await ladder.find("site-sample.com")
 
         assert result.status is ContactStatus.NO_QUOTA
 
@@ -474,7 +474,7 @@ class TestRdapSwitch:
 
         async with _client(site) as http:
             ladder = ContactLadder(http)
-            await ladder.find("site.com")
+            await ladder.find("site-sample.com")
 
         assert ladder.counters.rdap_entered == 0
         assert not [u for u in site.requested if "rdap.org" in u]
@@ -485,7 +485,7 @@ class TestRdapSwitch:
 
         async with _client(site) as http:
             ladder = ContactLadder(http)
-            await ladder.find("site.com")
+            await ladder.find("site-sample.com")
 
         assert ladder.counters.rdap_entered == 0
 
@@ -495,7 +495,7 @@ class TestRdapSwitch:
 
         async with _client(site) as http:
             ladder = ContactLadder(http)
-            await ladder.find("site.com")
+            await ladder.find("site-sample.com")
 
         assert ladder.counters.rdap_entered == 1
 
@@ -506,7 +506,7 @@ class TestOutcomes:
 
         async with _client(site) as http:
             ladder = ContactLadder(http, manual_queue_left=2)
-            result = await ladder.find("site.com")
+            result = await ladder.find("site-sample.com")
 
         assert result.status is ContactStatus.FORM_ONLY
         assert ladder.manual_queue_left == 1
@@ -523,7 +523,7 @@ class TestOutcomes:
 
         async with _client(site) as http:
             ladder = ContactLadder(http, manual_queue_left=0)
-            result = await ladder.find("site.com")
+            result = await ladder.find("site-sample.com")
 
         assert result.status is ContactStatus.FORM_ONLY
         assert ladder.counters.manual_queued == 0
@@ -539,7 +539,7 @@ class TestOutcomes:
 
         async with _client(site) as http:
             ladder = ContactLadder(http, manual_queue_left=2)
-            result = await ladder.find("site.com")
+            result = await ladder.find("site-sample.com")
 
         assert result.status is ContactStatus.NOT_FOUND
         assert ladder.manual_queue_left == 2
@@ -549,7 +549,7 @@ class TestOutcomes:
 
         async with _client(site) as http:
             ladder = ContactLadder(http)
-            result = await ladder.find("site.com")
+            result = await ladder.find("site-sample.com")
 
         assert result.status is ContactStatus.NOT_FOUND
         assert ladder.counters.not_found == 1
@@ -571,7 +571,7 @@ class TestOutcomes:
         provider = FakeProvider(error=error)
 
         async with _client(site) as http:
-            result = await ContactLadder(http, provider=provider).find("site.com")
+            result = await ContactLadder(http, provider=provider).find("site-sample.com")
 
         assert result.status is status
         assert result.status is not ContactStatus.NOT_FOUND
@@ -595,11 +595,11 @@ class TestOutcomes:
 
         async with _client(site) as http:
             ladder = ContactLadder(http, provider=provider)
-            first = await ladder.find("site.com")
+            first = await ladder.find("site-sample.com")
             second = await ladder.find("other.com")
 
         assert (first.status, second.status) == (ContactStatus.PAID_OFF, ContactStatus.PAID_OFF)
-        assert provider.calls == ["site.com"]
+        assert provider.calls == ["site-sample.com"]
         assert ladder.paid_closed == PaidUnavailable(ContactStatus.PAID_OFF, why)
         assert ladder.counters.provider_refused == 1
 
@@ -612,10 +612,10 @@ class TestOutcomes:
 
         async with _client(site) as http:
             ladder = ContactLadder(http, provider=provider)
-            result = await ladder.find("site.com")
+            result = await ladder.find("site-sample.com")
 
         assert result.status is ContactStatus.NOT_FOUND
-        assert provider.calls == ["site.com"]
+        assert provider.calls == ["site-sample.com"]
         assert ladder.counters.provider_refused == 0
 
     async def test_refusal_is_counted_apart_from_not_finding(self) -> None:
@@ -630,7 +630,7 @@ class TestOutcomes:
 
         async with _client(site) as http:
             ladder = ContactLadder(http, provider=provider)
-            await ladder.find("site.com")
+            await ladder.find("site-sample.com")
 
         assert ladder.counters.provider_entered == 1
         assert ladder.counters.provider_found == 0
@@ -644,23 +644,23 @@ class TestOutcomes:
 
         async with _client(site) as http:
             ladder = ContactLadder(http, provider=None)
-            result = await ladder.find("site.com")
+            result = await ladder.find("site-sample.com")
 
         assert result.status is ContactStatus.NOT_FOUND
         assert ladder.counters.provider_entered == 0
 
     async def test_rejected_addresses_are_counted_with_reasons(self) -> None:
         """Отсев виден: без причин фильтр не настроить."""
-        page = "<html><body><p>noreply@site.com и hello@example.com</p></body></html>"
+        page = "<html><body><p>noreply@site-sample.com и hello@example.com</p></body></html>"
         site = Site({"/": page})
 
         async with _client(site) as http:
             ladder = ContactLadder(http)
-            result = await ladder.find("site.com")
+            result = await ladder.find("site-sample.com")
 
         assert result.status is ContactStatus.NOT_FOUND
         reasons = dict(result.rejected)
-        assert "не принимает ответов" in reasons["noreply@site.com"]
+        assert "не принимает ответов" in reasons["noreply@site-sample.com"]
         assert "домен сервиса" in reasons["hello@example.com"]
         assert ladder.counters.rejected_emails == 2
 
@@ -671,7 +671,7 @@ class TestCounters:
 
         async with _client(site) as http:
             ladder = ContactLadder(http)
-            await ladder.find("site.com")
+            await ladder.find("site-sample.com")
 
         report = ladder.counters.as_report()
         for key in ("mx_checked", "pages_entered", "pages_found", "rdap_entered", "not_found"):

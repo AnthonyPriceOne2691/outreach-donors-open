@@ -105,7 +105,12 @@ async def _load(
     session: AsyncSession, hosts: list[str], moment: datetime, *, kind: str = loads.BULK
 ) -> DonorLoadModel:
     load = await loads.record(
-        session, kind=kind, hosts=hosts, by="человек@site.com", file_name="party.xlsx", crawl=True
+        session,
+        kind=kind,
+        hosts=hosts,
+        by="человек@site-sample.com",
+        file_name="party.xlsx",
+        crawl=True,
     )
     assert load is not None
     load.created_at = moment
@@ -568,8 +573,8 @@ async def test_hosts_of_a_day_are_the_crawls_without_a_load(session: AsyncSessio
 
 @pytest.fixture
 async def token(make_user: MakeUser, sign_in: SignIn) -> str:
-    await make_user("панель@site.com", role=UserRole.OPERATOR)
-    return await sign_in("панель@site.com")
+    await make_user("панель@site-sample.com", role=UserRole.OPERATOR)
+    return await sign_in("панель@site-sample.com")
 
 
 async def test_the_panel_answers_a_viewer_and_refuses_a_stranger(

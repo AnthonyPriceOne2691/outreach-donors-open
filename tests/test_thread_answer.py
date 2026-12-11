@@ -242,8 +242,8 @@ class TestScreen:
         conversation: tuple[MessageModel, ReplyModel],
     ) -> None:
         first, reply = conversation
-        await make_user("смотрит@site.com", role=UserRole.OPERATOR)  # без права send
-        token = await sign_in("смотрит@site.com")
+        await make_user("смотрит@site-sample.com", role=UserRole.OPERATOR)  # без права send
+        token = await sign_in("смотрит@site-sample.com")
 
         refused = await client.post(
             f"/api/threads/{first.thread_id}/answer",
@@ -261,8 +261,8 @@ class TestScreen:
         conversation: tuple[MessageModel, ReplyModel],
     ) -> None:
         first, reply = conversation
-        await make_user("админ@site.com", role=UserRole.ADMIN)
-        token = await sign_in("админ@site.com")
+        await make_user("админ@site-sample.com", role=UserRole.ADMIN)
+        token = await sign_in("админ@site-sample.com")
 
         sent_now = await client.post(
             f"/api/threads/{first.thread_id}/answer",
@@ -284,8 +284,8 @@ class TestScreen:
         conversation: tuple[MessageModel, ReplyModel],
     ) -> None:
         first, _ = conversation
-        await make_user("админ@site.com", role=UserRole.ADMIN)
-        token = await sign_in("админ@site.com")
+        await make_user("админ@site-sample.com", role=UserRole.ADMIN)
+        token = await sign_in("админ@site-sample.com")
 
         missing = await client.post(
             f"/api/threads/{first.thread_id}/answer",

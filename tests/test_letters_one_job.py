@@ -88,8 +88,8 @@ def jobs(monkeypatch: pytest.MonkeyPatch) -> _Jobs:
 
 @pytest.fixture
 async def token(make_user: MakeUser, sign_in: SignIn) -> str:
-    await make_user("админ@site.com", role=UserRole.ADMIN)
-    return await sign_in("админ@site.com")
+    await make_user("админ@site-sample.com", role=UserRole.ADMIN)
+    return await sign_in("админ@site-sample.com")
 
 
 async def _build(client: AsyncClient, token: str, **body: Any) -> Response:

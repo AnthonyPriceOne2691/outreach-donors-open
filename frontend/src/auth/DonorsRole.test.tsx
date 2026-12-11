@@ -325,14 +325,14 @@ describe('роль на экране учёток', () => {
     const user = userEvent.setup();
 
     await user.click(screen.getByRole('button', { name: 'Завести учётку' }));
-    await user.type(await screen.findByLabelText('Почта'), 'новый@site.com');
+    await user.type(await screen.findByLabelText('Почта'), 'новый@site-sample.com');
     await user.click(screen.getByRole('textbox', { name: 'Роль' }));
     await user.click(await screen.findByRole('option', { name: /^Аутрич/ }));
     await user.click(screen.getByRole('button', { name: 'Завести' }));
 
     await screen.findByText('SrSoH3WhmVXhaGxw');
     const posted = recorded.calls.find((call) => call.method === 'POST');
-    expect(posted?.body).toEqual({ email: 'новый@site.com', role: 'donors' });
+    expect(posted?.body).toEqual({ email: 'новый@site-sample.com', role: 'donors' });
   });
 
   it.each([

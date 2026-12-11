@@ -119,15 +119,17 @@ async def unsure(session: AsyncSession) -> ReplyModel:
 
 @pytest.fixture
 async def reviewer_token(make_user: Any, sign_in: Any) -> str:
-    await make_user("оператор@site.com", role=UserRole.OPERATOR)
-    return await sign_in("оператор@site.com")
+    await make_user("оператор@site-sample.com", role=UserRole.OPERATOR)
+    return await sign_in("оператор@site-sample.com")
 
 
 @pytest.fixture
 async def watcher_token(make_user: Any, sign_in: Any) -> str:
     """Учётка, у которой право подтверждать отобрано точечно."""
-    await make_user("зритель@site.com", role=UserRole.OPERATOR, permissions={"prices": False})
-    return await sign_in("зритель@site.com")
+    await make_user(
+        "зритель@site-sample.com", role=UserRole.OPERATOR, permissions={"prices": False}
+    )
+    return await sign_in("зритель@site-sample.com")
 
 
 class TestWhoIsLetIn:
@@ -266,7 +268,7 @@ class TestReviewing:
         reply = await session.get(ReplyModel, unsure.id)
         assert reply is not None
         assert reply.confidence == 0.4
-        assert reply.reviewed_by == "оператор@site.com"
+        assert reply.reviewed_by == "оператор@site-sample.com"
         assert reply.reviewed_at is not None
 
     async def test_confirming_no_price_stores_nothing(

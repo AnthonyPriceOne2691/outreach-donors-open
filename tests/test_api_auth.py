@@ -50,16 +50,17 @@ class TestLogin:
     async def test_login_gives_token_and_card(
         self, client: AsyncClient, make_user: MakeUser
     ) -> None:
-        await make_user("ivan@site.com", role=UserRole.OPERATOR)
+        await make_user("ivan@site-sample.com", role=UserRole.OPERATOR)
 
         response = await client.post(
-            "/api/auth/login", json={"email": "ivan@site.com", "password": "пароль-для-теста"}
+            "/api/auth/login",
+            json={"email": "ivan@site-sample.com", "password": "пароль-для-теста"},
         )
 
         assert response.status_code == 200, response.text
         body = response.json()
         assert body["token"]
-        assert body["user"]["email"] == "ivan@site.com"
+        assert body["user"]["email"] == "ivan@site-sample.com"
         assert body["user"]["role"] == "operator"
         # Права приходят списком действий: интерфейс не повторяет у себя
         # матрицу прав и не разъезжается с ней.
@@ -77,24 +78,25 @@ class TestLogin:
     async def test_email_case_and_spaces_do_not_matter(
         self, client: AsyncClient, make_user: MakeUser
     ) -> None:
-        await make_user("ivan@site.com")
+        await make_user("ivan@site-sample.com")
         response = await client.post(
-            "/api/auth/login", json={"email": "  Ivan@Site.com ", "password": "пароль-для-теста"}
+            "/api/auth/login",
+            json={"email": "  Ivan@Site-sample.com ", "password": "пароль-для-теста"},
         )
         assert response.status_code == 200, response.text
 
     @pytest.mark.parametrize(
         ("email", "password"),
         [
-            ("ivan@site.com", "не тот пароль"),
-            ("никого@site.com", "пароль-для-теста"),
+            ("ivan@site-sample.com", "не тот пароль"),
+            ("никого@site-sample.com", "пароль-для-теста"),
         ],
         ids=["неверный пароль", "нет такой почты"],
     )
     async def test_refusal_is_the_same_for_every_reason(
         self, client: AsyncClient, make_user: MakeUser, email: str, password: str
     ) -> None:
-        await make_user("ivan@site.com")
+        await make_user("ivan@site-sample.com")
 
         response = await client.post("/api/auth/login", json={"email": email, "password": password})
 
@@ -104,10 +106,11 @@ class TestLogin:
     async def test_disabled_user_does_not_get_in(
         self, client: AsyncClient, make_user: MakeUser
     ) -> None:
-        await make_user("уволен@site.com", is_active=False)
+        await make_user("уволен@site-sample.com", is_active=False)
 
         response = await client.post(
-            "/api/auth/login", json={"email": "уволен@site.com", "password": "пароль-для-теста"}
+            "/api/auth/login",
+            json={"email": "уволен@site-sample.com", "password": "пароль-для-теста"},
         )
 
         assert response.status_code == 400
@@ -118,18 +121,21 @@ class TestLogin:
     ) -> None:
         """Главная проверка файла: запись о неудаче делается в той же
         транзакции, которую отказ откатил бы вместе с собой."""
-        await make_user("ivan@site.com")
+        await make_user("ivan@site-sample.com")
 
-        await client.post("/api/auth/login", json={"email": "ivan@site.com", "password": "мимо"})
+        await client.post(
+            "/api/auth/login", json={"email": "ivan@site-sample.com", "password": "мимо"}
+        )
 
         assert AuditAction.LOGIN_FAILED in await _actions(session)
 
     async def test_successful_login_is_written_down(
         self, client: AsyncClient, session: AsyncSession, make_user: MakeUser
     ) -> None:
-        await make_user("ivan@site.com")
+        await make_user("ivan@site-sample.com")
         await client.post(
-            "/api/auth/login", json={"email": "ivan@site.com", "password": "пароль-для-теста"}
+            "/api/auth/login",
+            json={"email": "ivan@site-sample.com", "password": "пароль-для-теста"},
         )
         assert AuditAction.LOGIN in await _actions(session)
 
@@ -156,8 +162,8 @@ class TestLogin:
 
 class TestBruteForce:
     async def test_attempts_run_out(self, client: AsyncClient, make_user: MakeUser) -> None:
-        await make_user("ivan@site.com")
-        payload = {"email": "ivan@site.com", "password": "мимо"}
+        await make_user("ivan@site-sample.com")
+        payload = {"email": "ivan@site-sample.com", "password": "мимо"}
 
         codes = [(await client.post("/api/auth/login", json=payload)).status_code for _ in range(6)]
 
@@ -167,8 +173,8 @@ class TestBruteForce:
     async def test_refusal_says_how_long_to_wait(
         self, client: AsyncClient, make_user: MakeUser
     ) -> None:
-        await make_user("ivan@site.com")
-        payload = {"email": "ivan@site.com", "password": "мимо"}
+        await make_user("ivan@site-sample.com")
+        payload = {"email": "ivan@site-sample.com", "password": "мимо"}
         for _ in range(5):
             await client.post("/api/auth/login", json=payload)
 
@@ -182,17 +188,18 @@ class TestBruteForce:
     ) -> None:
         """Человек, который ошибся раскладкой и потом вошёл, не должен
         упираться в предел на следующей ошибке."""
-        await make_user("ivan@site.com")
+        await make_user("ivan@site-sample.com")
         for _ in range(4):
             await client.post(
-                "/api/auth/login", json={"email": "ivan@site.com", "password": "мимо"}
+                "/api/auth/login", json={"email": "ivan@site-sample.com", "password": "мимо"}
             )
 
         await client.post(
-            "/api/auth/login", json={"email": "ivan@site.com", "password": "пароль-для-теста"}
+            "/api/auth/login",
+            json={"email": "ivan@site-sample.com", "password": "пароль-для-теста"},
         )
         again = await client.post(
-            "/api/auth/login", json={"email": "ivan@site.com", "password": "мимо"}
+            "/api/auth/login", json={"email": "ivan@site-sample.com", "password": "мимо"}
         )
 
         assert again.status_code == 400
@@ -292,7 +299,7 @@ class TestTimingDoesNotTell:
         """Аудит 10.10.2026, №15: bcrypt шёл только для существующей почты, и отказ по
         незнакомой приходил быстрее — время ответа называло, какие учётки есть. Теперь
         пароль сверяется и тогда: с подставным хешем той же цены."""
-        await make_user("ivan@site.com")
+        await make_user("ivan@site-sample.com")
         checked: list[str] = []
 
         def spy(plain: str, password_hash: str | None) -> bool:
@@ -302,10 +309,10 @@ class TestTimingDoesNotTell:
         monkeypatch.setattr("backend.features.access.login.verify_password", spy)
 
         unknown = await client.post(
-            "/api/auth/login", json={"email": "никого@site.com", "password": "мимо"}
+            "/api/auth/login", json={"email": "никого@site-sample.com", "password": "мимо"}
         )
         wrong = await client.post(
-            "/api/auth/login", json={"email": "ivan@site.com", "password": "мимо"}
+            "/api/auth/login", json={"email": "ivan@site-sample.com", "password": "мимо"}
         )
 
         assert unknown.json() == wrong.json()
@@ -333,8 +340,8 @@ class TestOwnPasswordAttempts:
         make_user: MakeUser,
         sign_in: Callable[..., Awaitable[str]],
     ) -> None:
-        await make_user("ivan@site.com")
-        token = await sign_in("ivan@site.com")
+        await make_user("ivan@site-sample.com")
+        token = await sign_in("ivan@site-sample.com")
 
         codes = [
             (
@@ -348,7 +355,7 @@ class TestOwnPasswordAttempts:
         assert right.status_code == 429, "исчерпано — не проверяется и верный"
         assert int(right.headers["Retry-After"]) > 0
         # Пароль не сменён, и вход по нему не задет: у входа свой счёт.
-        await sign_in("ivan@site.com")
+        await sign_in("ivan@site-sample.com")
 
     async def test_a_change_clears_the_count(
         self,
@@ -357,8 +364,8 @@ class TestOwnPasswordAttempts:
         sign_in: Callable[..., Awaitable[str]],
     ) -> None:
         """Ошибся раскладкой и сменил — следующая ошибка не упирается в предел."""
-        await make_user("ivan@site.com")
-        token = await sign_in("ivan@site.com")
+        await make_user("ivan@site-sample.com")
+        token = await sign_in("ivan@site-sample.com")
         for _ in range(4):
             await client.post("/api/auth/password", headers=bearer(token), json=WRONG_OLD)
 
@@ -384,13 +391,13 @@ class TestWhoAmI:
     async def test_me_returns_the_card(
         self, client: AsyncClient, make_user: MakeUser, sign_in: Callable[..., Awaitable[str]]
     ) -> None:
-        await make_user("ivan@site.com", permissions={"send": True})
-        token = await sign_in("ivan@site.com")
+        await make_user("ivan@site-sample.com", permissions={"send": True})
+        token = await sign_in("ivan@site-sample.com")
 
         response = await client.get("/api/auth/me", headers=bearer(token))
 
         assert response.status_code == 200, response.text
-        assert response.json()["email"] == "ivan@site.com"
+        assert response.json()["email"] == "ivan@site-sample.com"
         # Точечное право видно в списке: оператору отправка не положена ролью.
         assert "send" in response.json()["permissions"]
 
@@ -439,15 +446,15 @@ class TestWhoAmI:
     ) -> None:
         """Экран шлёт пропуск заголовком `X-Access-Token`: `Authorization` на /api/ несёт
         общий пароль прокси, браузер шлёт его сам (вариант «А», 11.10.2026)."""
-        await make_user("ivan@site.com")
-        token = await sign_in("ivan@site.com")
+        await make_user("ivan@site-sample.com")
+        token = await sign_in("ivan@site-sample.com")
 
         response = await client.get(
             "/api/auth/me", headers={TOKEN_HEADER: token, "Authorization": "Basic dGVhbTpzZWNyZXQ="}
         )
 
         assert response.status_code == 200, response.text
-        assert response.json()["email"] == "ivan@site.com"
+        assert response.json()["email"] == "ivan@site-sample.com"
 
     async def test_without_a_pass_the_refusal_names_the_header(self, client: AsyncClient) -> None:
         response = await client.get("/api/auth/me")
@@ -501,8 +508,8 @@ class TestWhoAmI:
     ) -> None:
         """Пропуск живёт сутки, а увольнение случается сегодня: права
         берутся из базы на каждом запросе, а не из пропуска."""
-        user = await make_user("ivan@site.com")
-        token = await sign_in("ivan@site.com")
+        user = await make_user("ivan@site-sample.com")
+        token = await sign_in("ivan@site-sample.com")
 
         await AccessRepository(session).update_access(user.id, is_active=False)
         await session.commit()
@@ -518,8 +525,8 @@ class TestOwnPassword:
         make_user: MakeUser,
         sign_in: Callable[..., Awaitable[str]],
     ) -> None:
-        await make_user("ivan@site.com")
-        token = await sign_in("ivan@site.com")
+        await make_user("ivan@site-sample.com")
+        token = await sign_in("ivan@site-sample.com")
 
         changed = await client.post(
             "/api/auth/password",
@@ -529,10 +536,11 @@ class TestOwnPassword:
 
         assert changed.status_code == 200, changed.text
         old = await client.post(
-            "/api/auth/login", json={"email": "ivan@site.com", "password": "пароль-для-теста"}
+            "/api/auth/login",
+            json={"email": "ivan@site-sample.com", "password": "пароль-для-теста"},
         )
         assert old.status_code == 400
-        await sign_in("ivan@site.com", "три слова подряд длиннее")
+        await sign_in("ivan@site-sample.com", "три слова подряд длиннее")
 
     @pytest.mark.parametrize(
         ("body", "expected"),
@@ -567,8 +575,8 @@ class TestOwnPassword:
         body: dict[str, str],
         expected: str,
     ) -> None:
-        await make_user("ivan@site.com")
-        token = await sign_in("ivan@site.com")
+        await make_user("ivan@site-sample.com")
+        token = await sign_in("ivan@site-sample.com")
 
         response = await client.post("/api/auth/password", headers=bearer(token), json=body)
 
@@ -605,8 +613,8 @@ class TestOneTimePasswordGate:
         make_user: MakeUser,
         sign_in: Callable[..., Awaitable[str]],
     ) -> None:
-        await make_user("новый@site.com", role=UserRole.ADMIN, must_change_password=True)
-        token = await sign_in("новый@site.com")
+        await make_user("новый@site-sample.com", role=UserRole.ADMIN, must_change_password=True)
+        token = await sign_in("новый@site-sample.com")
 
         response = await client.get("/api/users", headers=bearer(token))
 
@@ -622,8 +630,8 @@ class TestOneTimePasswordGate:
         """Проверка прода 10.10.2026: после сброса открытый сеанс показывал «Сначала смените
         разовый пароль: POST /api/auth/password» — метод и путь, и никуда не вёл. Теперь —
         словами, а куда вести, экран узнаёт по признаку отказа, не разбирая текст."""
-        await make_user("новый@site.com", role=UserRole.ADMIN, must_change_password=True)
-        token = await sign_in("новый@site.com")
+        await make_user("новый@site-sample.com", role=UserRole.ADMIN, must_change_password=True)
+        token = await sign_in("новый@site-sample.com")
 
         response = await client.get("/api/users", headers=bearer(token))
 
@@ -638,8 +646,8 @@ class TestOneTimePasswordGate:
         make_user: MakeUser,
         sign_in: Callable[..., Awaitable[str]],
     ) -> None:
-        await make_user("новый@site.com", must_change_password=True)
-        token = await sign_in("новый@site.com")
+        await make_user("новый@site-sample.com", must_change_password=True)
+        token = await sign_in("новый@site-sample.com")
 
         assert (await client.get("/api/auth/me", headers=bearer(token))).status_code == 200
         changed = await client.post(
@@ -655,8 +663,8 @@ class TestOneTimePasswordGate:
         make_user: MakeUser,
         sign_in: Callable[..., Awaitable[str]],
     ) -> None:
-        await make_user("новый@site.com", role=UserRole.ADMIN, must_change_password=True)
-        token = await sign_in("новый@site.com")
+        await make_user("новый@site-sample.com", role=UserRole.ADMIN, must_change_password=True)
+        token = await sign_in("новый@site-sample.com")
         changed = await client.post(
             "/api/auth/password",
             headers=bearer(token),
@@ -687,9 +695,9 @@ class TestPassAfterPasswordChange:
     ) -> None:
         """Два сеанса — две вкладки или два устройства; смена в одном закрывает оба
         прежних пропуска, а сменивший работает дальше новым."""
-        await make_user("ivan@site.com")
-        here = await sign_in("ivan@site.com")
-        elsewhere = await sign_in("ivan@site.com")
+        await make_user("ivan@site-sample.com")
+        here = await sign_in("ivan@site-sample.com")
+        elsewhere = await sign_in("ivan@site-sample.com")
 
         changed = await client.post("/api/auth/password", headers=bearer(here), json=RIGHT_OLD)
 
@@ -701,7 +709,7 @@ class TestPassAfterPasswordChange:
             assert refused.headers["X-Access-Refusal"] == "signed-out"
         renewed = await client.get("/api/auth/me", headers=bearer(changed.json()["token"]))
         assert renewed.status_code == 200
-        assert renewed.json()["email"] == "ivan@site.com"
+        assert renewed.json()["email"] == "ivan@site-sample.com"
 
     async def test_pass_without_a_stamp_is_signed_out(
         self, client: AsyncClient, make_user: MakeUser
@@ -743,8 +751,8 @@ class TestBlockedAttemptsAreVisible:
         """Найдено живым прогоном: остановленная счётчиком попытка в журнал
         не попадает, и подбор выглядит прекратившимся ровно в тот момент,
         когда он продолжается. Значит, он обязан быть виден хотя бы в логе."""
-        await make_user("ivan@site.com")
-        payload = {"email": "ivan@site.com", "password": "мимо"}
+        await make_user("ivan@site-sample.com")
+        payload = {"email": "ivan@site-sample.com", "password": "мимо"}
         for _ in range(5):
             await client.post("/api/auth/login", json=payload)
 

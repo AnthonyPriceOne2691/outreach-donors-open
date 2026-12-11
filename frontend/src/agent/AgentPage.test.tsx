@@ -49,7 +49,7 @@ const BLANK: AgentView = { stages: [stage('donors', DONORS), stage('advertisers'
 
 const VERSION = {
   version: 2,
-  created_by: 'ivan@site.com',
+  created_by: 'ivan@site-sample.com',
   created_at: '2026-10-04T10:00:00+00:00',
   settings: { ...DONORS, price_limit_usd: '150.00' },
 };
@@ -182,7 +182,7 @@ describe('агент переписки', () => {
     await openAgent(CONFIGURED);
     const user = userEvent.setup();
 
-    expect(screen.getByText(/Действует версия 2 — ivan@site.com/)).toBeInTheDocument();
+    expect(screen.getByText(/Действует версия 2 — ivan@site-sample.com/)).toBeInTheDocument();
     expect(screen.getByText('пишет черновики')).toBeInTheDocument();
     const save = screen.getByRole('button', { name: /Сохранить новой версией/ });
     expect(save).toBeDisabled();

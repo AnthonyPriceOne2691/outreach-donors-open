@@ -77,7 +77,7 @@ async def scored(
         best_page_url=f"https://{run.host}/post/{target}",
         best_anchor=f"best {target}",
         confirmed=confirmed,
-        decided_by=None if confirmed is None else "человек@site.com",
+        decided_by=None if confirmed is None else "человек@site-sample.com",
         decided_at=None if confirmed is None else SENT_AT,
     )
     session.add(row)
@@ -121,7 +121,7 @@ async def promoted(
         source=source,
         confirmed_by_human=confirmed,
         decided_at=SENT_AT if decided else None,
-        decided_by="человек@site.com" if decided else None,
+        decided_by="человек@site-sample.com" if decided else None,
         contact_status=contact_status,
     )
     session.add(row)

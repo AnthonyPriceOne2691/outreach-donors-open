@@ -546,7 +546,7 @@ class TestAhrefsWall:
     ) -> None:
         await known_key(session, 50_000, key_used=13_000)
         await self._spend(session)
-        await set_ahrefs_cap(session, 15_000, author=await make_user("админ@site.com"))
+        await set_ahrefs_cap(session, 15_000, author=await make_user("админ@site-sample.com"))
 
         view = await overview(session, stages=EVERY_STAGE)
 
@@ -559,7 +559,7 @@ class TestAhrefsWall:
         его лимит, а не наш кап: «на ключе осталось 4 000 из 20 000» было бы неправдой о ключе."""
         await known_key(session, 50_000, key_used=46_000)
         await self._spend(session, 5_000)
-        await set_ahrefs_cap(session, 20_000, author=await make_user("админ@site.com"))
+        await set_ahrefs_cap(session, 20_000, author=await make_user("админ@site-sample.com"))
 
         view = await overview(session, stages=EVERY_STAGE)
 
@@ -622,8 +622,8 @@ class TestAhrefsWall:
 
 @pytest.fixture
 async def operator_token(make_user: MakeUser, sign_in: SignIn) -> str:
-    await make_user("оператор@site.com", role=UserRole.OPERATOR)
-    return await sign_in("оператор@site.com")
+    await make_user("оператор@site-sample.com", role=UserRole.OPERATOR)
+    return await sign_in("оператор@site-sample.com")
 
 
 class TestWhoIsLetIn:
@@ -658,8 +658,8 @@ class TestWhoIsLetIn:
         body: Any,
         permission: str,
     ) -> None:
-        await make_user("без-права@site.com", permissions={permission: False})
-        token = await sign_in("без-права@site.com")
+        await make_user("без-права@site-sample.com", permissions={permission: False})
+        token = await sign_in("без-права@site-sample.com")
 
         response = await client.request(method, path, json=body, headers=bearer(token))
 

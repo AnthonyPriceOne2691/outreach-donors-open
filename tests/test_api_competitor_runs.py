@@ -40,8 +40,8 @@ class _NoAhrefs:
 
 @pytest.fixture
 async def runner(make_user: MakeUser, sign_in: SignIn) -> str:
-    await make_user("конкуренты@site.com", role=UserRole.OPERATOR)
-    return await sign_in("конкуренты@site.com")
+    await make_user("конкуренты@site-sample.com", role=UserRole.OPERATOR)
+    return await sign_in("конкуренты@site-sample.com")
 
 
 @pytest.fixture

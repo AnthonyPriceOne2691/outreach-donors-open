@@ -96,7 +96,7 @@ logger = logging.getLogger(__name__)
 #: Первое письмо цепочки. Добивки — шаги 1 и 2 (`followups.py`).
 FIRST_STEP = 0
 
-#: Приставка номера попытки в ключе письма: `donors:site.com:0:a2`.
+#: Приставка номера попытки в ключе письма: `donors:site-sample.com:0:a2`.
 _ATTEMPT_MARK = ":a"
 
 

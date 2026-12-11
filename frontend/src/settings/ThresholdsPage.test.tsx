@@ -28,7 +28,7 @@ const RULES = { geo_top_n: 5, geo_min_share_percent: 20, metrics_ttl_days: 90 };
 
 const CURRENT = {
   version: 2,
-  created_by: 'ivan@site.com',
+  created_by: 'ivan@site-sample.com',
   created_at: '2026-09-18T10:00:00+00:00',
   min_dr: 20,
   min_org_traffic: 500,
@@ -598,7 +598,7 @@ describe('история версий', () => {
   const HISTORY = [7, 6, 5, 4, 3, 2].map((version) => ({
     ...CURRENT,
     version,
-    created_by: version > 4 ? 'ivan@site.com' : null,
+    created_by: version > 4 ? 'ivan@site-sample.com' : null,
   }));
   const LONG = { ...VIEW, current: HISTORY[0], history: HISTORY };
 
@@ -645,7 +645,7 @@ describe('история версий', () => {
     const who = newest!.lastElementChild!;
 
     expect(who.querySelectorAll('p')).toHaveLength(2);
-    expect(who.querySelector('p')?.innerHTML).toContain('ivan@<wbr>site<wbr>.com');
+    expect(who.querySelector('p')?.innerHTML).toContain('ivan@<wbr>site-sample<wbr>.com');
     expect(who.querySelectorAll('p')[1]).toHaveTextContent(formatDateTime(CURRENT.created_at));
     expect(oldest!.lastElementChild!.querySelectorAll('p')).toHaveLength(1);
   });

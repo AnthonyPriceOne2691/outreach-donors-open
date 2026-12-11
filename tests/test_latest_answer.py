@@ -163,8 +163,8 @@ async def _niche_business(session: AsyncSession) -> DomainModel:
 
 @pytest.fixture
 async def token(make_user: Any, sign_in: Any) -> str:
-    await make_user("оператор@site.com", role=UserRole.OPERATOR)
-    return str(await sign_in("оператор@site.com"))
+    await make_user("оператор@site-sample.com", role=UserRole.OPERATOR)
+    return str(await sign_in("оператор@site-sample.com"))
 
 
 class TestAnswerWithoutAPrice:

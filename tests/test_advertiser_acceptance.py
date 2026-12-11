@@ -183,8 +183,8 @@ def test_the_threshold_of_the_requirement(with_address: int, sent: int, accepted
 
 @pytest.fixture
 async def token(make_user: MakeUser, sign_in: SignIn) -> str:
-    await make_user("приёмка@site.com", role=UserRole.OPERATOR)
-    return await sign_in("приёмка@site.com")
+    await make_user("приёмка@site-sample.com", role=UserRole.OPERATOR)
+    return await sign_in("приёмка@site-sample.com")
 
 
 async def test_the_screen_gets_rows_crawls_and_targets(

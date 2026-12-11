@@ -96,7 +96,9 @@ class TestRelabel:
         await session.execute(
             update(ReplyModel)
             .where(ReplyModel.id == reply_id)
-            .values(reviewed_by="анна@site.com", reviewed_at=datetime(2026, 9, 22, tzinfo=UTC))
+            .values(
+                reviewed_by="анна@site-sample.com", reviewed_at=datetime(2026, 9, 22, tzinfo=UTC)
+            )
         )
         await session.commit()
 
@@ -132,7 +134,10 @@ class TestRelabel:
         self, session: AsyncSession, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         reply = await _stored(session, monkeypatch, OLD_RECEIPT)
-        reply.reviewed_by, reply.reviewed_at = "анна@site.com", datetime(2026, 9, 22, tzinfo=UTC)
+        reply.reviewed_by, reply.reviewed_at = (
+            "анна@site-sample.com",
+            datetime(2026, 9, 22, tzinfo=UTC),
+        )
         await session.commit()
 
         assert await relabel.candidates(session) == []

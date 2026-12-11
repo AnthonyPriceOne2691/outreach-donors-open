@@ -27,8 +27,8 @@ SignIn = Callable[..., Awaitable[str]]
 
 @pytest.fixture
 async def token(make_user: MakeUser, sign_in: SignIn) -> str:
-    await make_user("формы@site.com", role=UserRole.ADMIN)
-    return await sign_in("формы@site.com")
+    await make_user("формы@site-sample.com", role=UserRole.ADMIN)
+    return await sign_in("формы@site-sample.com")
 
 
 async def _with_form(session: AsyncSession, host: str, *, dr: int, traffic: int) -> DonorModel:

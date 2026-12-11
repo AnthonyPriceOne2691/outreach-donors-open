@@ -53,7 +53,7 @@ EMAIL_RE = re.compile(
 # Адрес на домене Юникодом — `info@пекарня-пример.рф`: так его и пишут на странице,
 # а `EMAIL_RE` знает только ASCII, и адрес шёл в отсев «не похож на адрес» (находка
 # продаж 20.10.2026). Своё выражение рядом, а не шире прежнего: зона здесь — только
-# не-ASCII буквами, и потому прежние находки не меняются ни на знак — у «info@site.com.
+# не-ASCII буквами, и потому прежние находки не меняются ни на знак — у «info@site-sample.com.
 # Следующее предложение» латинский адрес по-прежнему снимает `EMAIL_RE`, а склейка
 # с кириллическим словом уходит в отсев отдельной строкой: «латинский адрес склеен со
 # словом после точки» (`quality._RULES`). Локальная часть — ASCII: адрес с ней Юникодом
@@ -113,11 +113,11 @@ _DOT_RE = re.compile(rf"\s*{_DOT_WORDS}\s*", re.IGNORECASE)
 #: Голое «at» — обычное английское слово: «here at TrailNotes.example»,
 #: «2024 At smallbiz.example» давали адреса на домене сайта, и те выигрывали
 #: выбор (ревью e6, 02.10.2026). Адресом оно становится, только если и точка
-#: записана словом — «info at site dot com», —
+#: записана словом — «info at site-sample dot com», —
 _AT_SPELLED_RE = re.compile(rf"\s+at\s+(?=[\w-]+\s*{_DOT_WORDS})", re.IGNORECASE)
-#: — или перед ним «почтовая» роль: «ads at site.com». Не любая ролевая
+#: — или перед ним «почтовая» роль: «ads at site-sample.com». Не любая ролевая
 #: часть: «Get help at», «Head of Sales at», «Social media at» — проза.
-#: И не в обороте «our editor at site.com», «more info at …»: перед ролью
+#: И не в обороте «our editor at site-sample.com», «more info at …»: перед ролью
 #: слово из `_DETERMINERS`.
 _MAIL_ROLES = (
     "info|contact|contacts|editor|editorial|ads|advertise|advertising|advertisement"
@@ -209,7 +209,7 @@ _MAILTO_IN_VALUE = re.compile(r"mailto:\s*/{0,2}([^\s'\"<>?;&]+)", re.IGNORECASE
 
 def _balanced(raw: str) -> str:
     """Без непарной скобки в хвосте. Скобки — часть обфускации «info(at)site(dot)com»,
-    а непарная в конце — конец вызова в скрипте: `open(mailto:info@site.com)`."""
+    а непарная в конце — конец вызова в скрипте: `open(mailto:info@site-sample.com)`."""
     while raw.endswith(")") and raw.count(")") > raw.count("("):
         raw = raw[:-1]
     return raw
@@ -232,7 +232,7 @@ def _from_mailto(tree: HTMLParser, html: str) -> set[str]:
     """`mailto:` в любом атрибуте любого элемента: `<a>`, `<area>` карты-картинки,
     `onclick`, `action` формы, `data-href`.
 
-    Значение бывает процентно-закодировано (`info%40site.com`), записано сущностями
+    Значение бывает процентно-закодировано (`info%40site-sample.com`), записано сущностями
     (`&#64;`) и не одно. Бывает и спрятано тем же приёмом, что текст, — прямо в ссылке
     (`mailto:info[at]site[dot]com`), или со слешами после схемы (`mailto://info@…`):
     синтетика 20.10.2026 нашла, что оба вида шли в отсев «не похож на адрес». В значении
@@ -281,8 +281,8 @@ def repair_glued_domain(domain: str) -> str:
     Список — первое, что приходит в голову, и он ошибается в обе стороны:
     зону, которой в нём нет, он не починит, а живую долгую зону обрежет до
     короткой, потому что `company` начинается на `com`, `network` — на `net`,
-    а `institute` — на `in`. Проверено на рабочей реализации: `site.company`
-    превращалось в `site.com`, `site.international` — в `site.int`. Это хуже
+    а `institute` — на `in`. Проверено на рабочей реализации: `site-sample.company`
+    превращалось в `site-sample.com`, `site.international` — в `site.int`. Это хуже
     отказа доставки: у обрезанного домена бывает живой владелец, и письмо
     уходит не тому, кому писали.
 
@@ -349,7 +349,7 @@ def extract_emails(html: str) -> set[str]:
 
 
 def extract_obfuscated(html: str) -> set[str]:
-    """Адреса, восстановленные из `info [at] site [dot] com`.
+    """Адреса, восстановленные из `info [at] site-sample [dot] com`.
 
     Отдаются отдельно от прямых намеренно. Приём шумный: обычная фраза
     «meet at the dot com» после замены выглядит как `meet@the.com` —

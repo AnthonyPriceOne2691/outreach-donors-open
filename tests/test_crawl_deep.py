@@ -522,8 +522,8 @@ def _routes(monkeypatch: pytest.MonkeyPatch) -> None:
 
 @pytest.fixture
 async def operator(make_user: MakeUser, sign_in: SignIn) -> str:
-    await make_user("оператор@site.com", role=UserRole.OPERATOR)
-    return await sign_in("оператор@site.com")
+    await make_user("оператор@site-sample.com", role=UserRole.OPERATOR)
+    return await sign_in("оператор@site-sample.com")
 
 
 @pytest.mark.usefixtures("_routes")
@@ -574,8 +574,8 @@ async def test_who_may_not_be_crawled_is_refused_in_words(
 async def test_the_viewer_may_not_start_a_deep_crawl(
     client: AsyncClient, make_user: MakeUser, sign_in: SignIn
 ) -> None:
-    await make_user("смотрит@site.com", permissions={"run": False})
-    token = await sign_in("смотрит@site.com")
+    await make_user("смотрит@site-sample.com", permissions={"run": False})
+    token = await sign_in("смотрит@site-sample.com")
 
     answer = await client.post(
         "/api/crawls/deep", json={"hosts": ["deep.example"]}, headers=bearer(token)

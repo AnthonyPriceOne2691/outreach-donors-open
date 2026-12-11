@@ -204,7 +204,7 @@ def same_site(url: str, host: str) -> bool:
     домена нам не нужны, а ходить по ним по просьбе донора тем более.
     То же правило — у ленты (`feeds.py`): агрегатор в ленте донора — не донор."""
     parts = parse_url(url)
-    # Схема — тоже признак чужого: `ftp://site.com/` и опечатка `hhttps://`
+    # Схема — тоже признак чужого: `ftp://site-sample.com/` и опечатка `hhttps://`
     # проходили сюда и отпадали только в очереди обхода (ревью #148).
     if parts is None or parts.scheme not in ("http", "https"):
         return False

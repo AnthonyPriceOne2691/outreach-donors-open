@@ -10,8 +10,8 @@
 
 Запуск (сервер и фронт подняты, учётка заведена командой):
 
-    python scripts/ui_hover.py ivan@site.com "три слова подряд"
-    python scripts/ui_hover.py ivan@site.com "пароль" http://localhost:5174 --path /runs/N/review
+    python scripts/ui_hover.py ivan@site-sample.com "три слова подряд"
+    python scripts/ui_hover.py ivan@site-sample.com "пароль" http://localhost:5174 --path /runs/N/review
 
 Без `--path` обходятся все разделы меню. Код выхода 1, если хоть что-то
 сдвинулось, — и строка на каждый такой элемент. Элемент, который исчез

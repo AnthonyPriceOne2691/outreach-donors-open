@@ -84,7 +84,7 @@ const NO_PORTION: Omit<JudgeApplied, 'applied' | 'left'> = {
 const APPLIED_BATCH: JudgeBatch = {
   id: BATCH,
   band: 'skip',
-  by: 'оператор@site.com',
+  by: 'оператор@site-sample.com',
   started_at: '2026-11-11T09:00:00+00:00',
   applied: 3,
   left: 0,
@@ -360,7 +360,7 @@ describe('партии и откат', () => {
     await waitFor(() =>
       expect(within(dialog).queryByRole('button', { name: /^Откатить партию/ })).toBeNull(),
     );
-    expect(within(dialog).getByText(/^оператор@site\.com · откатана /)).toBeInTheDocument();
+    expect(within(dialog).getByText(/^оператор@site-sample\.com · откатана /)).toBeInTheDocument();
   });
 
   it('откатывать нечего — отказ сервера словами в окне', async () => {

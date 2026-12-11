@@ -34,7 +34,12 @@ const OFF: JudgeNight = {
 const SKIP_ON: JudgeNight = {
   ...OFF,
   bands: [
-    { band: 'skip', enabled: true, set_by: 'оператор@site.com', set_at: '2026-11-04T10:00:00Z' },
+    {
+      band: 'skip',
+      enabled: true,
+      set_by: 'оператор@site-sample.com',
+      set_at: '2026-11-04T10:00:00Z',
+    },
     { band: 'write', enabled: false, set_by: null, set_at: null },
   ],
 };
@@ -186,7 +191,7 @@ describe('автоприменение в окне', () => {
 
     expect(await within(block).findByText(/Судья ставит «не пишем» сам/)).toBeInTheDocument();
     expect(posts(recorded.calls)).toEqual([{ band: 'skip', enabled: true }]);
-    expect(within(block).getByText(/включил оператор@site\.com/)).toBeInTheDocument();
+    expect(within(block).getByText(/включил оператор@site-sample\.com/)).toBeInTheDocument();
   });
 
   it('выключение — одним нажатием', async () => {

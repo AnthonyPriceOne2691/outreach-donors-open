@@ -83,8 +83,8 @@ async def _bought(
 
 @pytest.fixture
 async def token(make_user: MakeUser, sign_in: SignIn) -> str:
-    await make_user("скоринг@site.com", role=UserRole.ADMIN)
-    return await sign_in("скоринг@site.com")
+    await make_user("скоринг@site-sample.com", role=UserRole.ADMIN)
+    return await sign_in("скоринг@site-sample.com")
 
 
 class TestTheSample:

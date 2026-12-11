@@ -78,7 +78,7 @@ def _print_report(report: SearchReport) -> None:
     if free or paid:
         print(
             f"\nБесплатные ступени закрыли {free} доменов, "
-            f"на платную ушло {paid}. Порядок ступеней — okf/contact-ladder.md."
+            f"на платную ушло {paid}. Порядок ступеней — backend/features/contacts/ladder.py."
         )
 
 

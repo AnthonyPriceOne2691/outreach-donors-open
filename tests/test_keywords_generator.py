@@ -173,7 +173,7 @@ class TestBackfill:
 
 class TestReport:
     async def test_report_explains_the_result(self) -> None:
-        client = FakeClient([["хорошая фраза раз", "site:site.com мусор"], [], []])
+        client = FakeClient([["хорошая фраза раз", "site:site-sample.com мусор"], [], []])
         pool = await PoolBuilder(client).build(cap=3, country="Philippines", preset_name="guides")  # type: ignore[arg-type]
 
         report = pool.report

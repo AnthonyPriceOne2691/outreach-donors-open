@@ -292,8 +292,8 @@ class TestSwitch:
         sign_in: SignIn,
         monkeypatch: pytest.MonkeyPatch,
     ) -> None:
-        await make_user("админ@site.com", role=UserRole.ADMIN)
-        token = await sign_in("админ@site.com")
+        await make_user("админ@site-sample.com", role=UserRole.ADMIN)
+        token = await sign_in("админ@site-sample.com")
         path = "/api/agent/settings/donors"
 
         no_stage = await client.post(path, json=BODY, headers=bearer(token))
@@ -316,10 +316,12 @@ class TestSwitch:
     ) -> None:
         monkeypatch.setattr(outreach_cfg, "AGENT_AUTOPILOT", True)
         donors_with(monkeypatch, autopilot=True)
-        await make_user("оператор@site.com", role=UserRole.OPERATOR)  # settings есть, send нет
-        await make_user("админ@site.com", role=UserRole.ADMIN)
-        operator = await sign_in("оператор@site.com")
-        admin = await sign_in("админ@site.com")
+        await make_user(
+            "оператор@site-sample.com", role=UserRole.OPERATOR
+        )  # settings есть, send нет
+        await make_user("админ@site-sample.com", role=UserRole.ADMIN)
+        operator = await sign_in("оператор@site-sample.com")
+        admin = await sign_in("админ@site-sample.com")
         path = "/api/agent/settings/donors"
 
         refused = await client.post(path, json=BODY, headers=bearer(operator))
@@ -341,8 +343,8 @@ class TestSwitch:
         allowed: None,
         monkeypatch: pytest.MonkeyPatch,
     ) -> None:
-        await make_user("админ@site.com", role=UserRole.ADMIN)
-        admin = bearer(await sign_in("админ@site.com"))
+        await make_user("админ@site-sample.com", role=UserRole.ADMIN)
+        admin = bearer(await sign_in("админ@site-sample.com"))
         path = "/api/agent/settings/donors"
         await client.post(path, json={**BODY, "max_turns": 3}, headers=admin)
 
@@ -357,8 +359,8 @@ class TestSwitch:
     async def test_sent_mode_or_turns_change_only_themselves(
         self, client: AsyncClient, make_user: MakeUser, sign_in: SignIn, allowed: None
     ) -> None:
-        await make_user("админ@site.com", role=UserRole.ADMIN)
-        admin = bearer(await sign_in("админ@site.com"))
+        await make_user("админ@site-sample.com", role=UserRole.ADMIN)
+        admin = bearer(await sign_in("админ@site-sample.com"))
         path = "/api/agent/settings/donors"
         await client.post(path, json={**BODY, "max_turns": 3}, headers=admin)
 
@@ -373,10 +375,12 @@ class TestSwitch:
     async def test_send_right_is_checked_on_the_mode_that_will_stand(
         self, client: AsyncClient, make_user: MakeUser, sign_in: SignIn, allowed: None
     ) -> None:
-        await make_user("админ@site.com", role=UserRole.ADMIN)
-        admin = bearer(await sign_in("админ@site.com"))
-        await make_user("оператор@site.com", role=UserRole.OPERATOR)  # settings есть, send нет
-        operator = bearer(await sign_in("оператор@site.com"))
+        await make_user("админ@site-sample.com", role=UserRole.ADMIN)
+        admin = bearer(await sign_in("админ@site-sample.com"))
+        await make_user(
+            "оператор@site-sample.com", role=UserRole.OPERATOR
+        )  # settings есть, send нет
+        operator = bearer(await sign_in("оператор@site-sample.com"))
         path = "/api/agent/settings/donors"
         await client.post(path, json=BODY, headers=admin)
 

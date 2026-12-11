@@ -129,7 +129,7 @@ class TestTwoRequestsOneLetter:
         letter_id = await _one_letter(committed)
         async with committed() as session:
             user = await AccessRepository(session).create(
-                email="гонка@site.com", password=PASSWORD, role=UserRole.ADMIN
+                email="гонка@site-sample.com", password=PASSWORD, role=UserRole.ADMIN
             )
             # Новой учётке положено сменить разовый пароль, и до смены
             # её не пускают никуда — так же снимает и фикстура `make_user`.
@@ -152,7 +152,7 @@ class TestTwoRequestsOneLetter:
         app.dependency_overrides[deps.db_session] = per_request
         async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
             login = await client.post(
-                "/api/auth/login", json={"email": "гонка@site.com", "password": PASSWORD}
+                "/api/auth/login", json={"email": "гонка@site-sample.com", "password": PASSWORD}
             )
             assert login.status_code == 200, login.text
             headers = bearer(login.json()["token"])

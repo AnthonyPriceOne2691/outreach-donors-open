@@ -42,7 +42,7 @@ __all__ = ["admin_token"]  # фикстура входа админа — отс
 
 ADV_TAG = "email-adv-check"
 REVISION = "4c1d0a7e9b35_lead_kommo.py"
-BY = "человек@site.com"
+BY = "человек@site-sample.com"
 LATER = NOW + timedelta(seconds=sales_cfg.HANDOFF_RETRY_SEC + 60)
 
 
@@ -99,7 +99,7 @@ async def test_one_row_per_thread(session: AsyncSession, monkeypatch: pytest.Mon
     row = await _row(session, monkeypatch)
     reply = await session.get(ReplyModel, row.reply_id)
     assert reply is not None
-    again = await lead_kommo.start(session, reply, by="другой@site.com", now=NOW)
+    again = await lead_kommo.start(session, reply, by="другой@site-sample.com", now=NOW)
     assert again is not None
     assert again.id == row.id
     assert again.started_by == BY
@@ -320,7 +320,7 @@ async def test_gateway_missing_means_refusal(
     assert len(alerts) == 1
     # Поиска и примечаний у такого клиента нет (`can`), но и они — отказ словами настройки.
     with pytest.raises(KommoRefusedError, match="SALES_KOMMO_GATEWAY_URL"):
-        await client.find_contact("человек@site.com")
+        await client.find_contact("человек@site-sample.com")
     with pytest.raises(KommoRefusedError, match="SALES_KOMMO_GATEWAY_URL"):
         await client.add_note(1, "примечание")
 
@@ -383,7 +383,7 @@ class TestButtons:
         row = await session.scalar(select(LeadKommoModel))
         assert row is not None
         assert kommo_queue == [row.id]
-        assert row.started_by == "админ@site.com"
+        assert row.started_by == "админ@site-sample.com"
         view = await client.get(f"/api/threads/{row.thread_id}", headers=bearer(admin_token))
         assert view.status_code == 200, view.text
         assert view.json()["lead_kommo"]["words"] == "запись ждёт задачи"

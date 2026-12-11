@@ -149,7 +149,7 @@ class TestThePass:
         self, session: AsyncSession, filled_legal: None, make_user: MakeUser
     ) -> None:
         await _queue(session, 1)
-        user = await make_user("запустил@site.com", role=UserRole.ADMIN)
+        user = await make_user("запустил@site-sample.com", role=UserRole.ADMIN)
         mode = await _started(session, by=user.id)
 
         await autosend.run(session, NullTransport(), mode, now=_now())
@@ -177,7 +177,7 @@ class TestTheMode:
         self, session: AsyncSession, filled_legal: None, make_user: MakeUser
     ) -> None:
         await _queue(session, 2)
-        user = await make_user("запустил@site.com", role=UserRole.ADMIN)
+        user = await make_user("запустил@site-sample.com", role=UserRole.ADMIN)
         mode = await _started(session, by=user.id)
         await autosend.run(session, NullTransport(), mode, now=_now())
         await session.commit()
@@ -189,14 +189,14 @@ class TestTheMode:
 
         assert (running.available, running.started_by, running.sent) == (
             True,
-            "запустил@site.com",
+            "запустил@site-sample.com",
             1,
         )
         assert running.mode is not None
         assert running.mode.state is not None
         assert stopped.mode is not None
         assert (stopped.stopped_by, stopped.mode.stop_reason) == (
-            "запустил@site.com",
+            "запустил@site-sample.com",
             autosend.BY_HUMAN,
         )
 

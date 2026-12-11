@@ -37,7 +37,7 @@ def _mx_is_fine(monkeypatch: pytest.MonkeyPatch) -> None:
 JS_PAGE = """
 <html><body>
   <div id="app"></div>
-  <footer><a href="mailto:ads@site.com">напишите нам</a></footer>
+  <footer><a href="mailto:ads@site-sample.com">напишите нам</a></footer>
 </body></html>
 """
 EMPTY = "<html><body>адреса нет</body></html>"
@@ -76,7 +76,7 @@ class OpenSite:
     def __call__(self, request: httpx.Request) -> httpx.Response:
         return httpx.Response(
             200,
-            text='<html><body><a href="mailto:info@site.com">почта</a></body></html>',
+            text='<html><body><a href="mailto:info@site-sample.com">почта</a></body></html>',
             headers={"content-type": "text/html"},
         )
 
@@ -88,34 +88,34 @@ def _client(handler: object) -> httpx.AsyncClient:
 class TestWhenItRuns:
     async def test_browser_takes_a_site_that_closed_the_door(self) -> None:
         site = ClosedSite()
-        renderer = FakeRenderer({"https://site.com/": JS_PAGE})
+        renderer = FakeRenderer({"https://site-sample.com/": JS_PAGE})
 
         async with _client(site) as http:
             ladder = ContactLadder(http, renderer=renderer)
-            result = await ladder.find("site.com")
+            result = await ladder.find("site-sample.com")
 
         assert result.status is ContactStatus.FOUND
         assert result.contact is not None
-        assert result.contact.email == "ads@site.com"
+        assert result.contact.email == "ads@site-sample.com"
         assert ladder.counters.browser_found == 1
 
     async def test_browser_does_not_look_at_what_is_already_found(self) -> None:
         """Ступень дорогая: домен, с которого адрес снят, она не видит."""
-        renderer = FakeRenderer({"https://site.com/": JS_PAGE})
+        renderer = FakeRenderer({"https://site-sample.com/": JS_PAGE})
 
         async with _client(OpenSite()) as http:
             ladder = ContactLadder(http, renderer=renderer)
-            result = await ladder.find("site.com")
+            result = await ladder.find("site-sample.com")
 
         assert result.contact is not None
-        assert result.contact.email == "info@site.com"
+        assert result.contact.email == "info@site-sample.com"
         assert renderer.opened == []
         assert ladder.counters.browser_entered == 0
 
     async def test_without_a_renderer_the_step_is_absent(self) -> None:
         async with _client(ClosedSite()) as http:
             ladder = ContactLadder(http, renderer=None)
-            result = await ladder.find("site.com")
+            result = await ladder.find("site-sample.com")
 
         assert result.status is ContactStatus.NOT_FOUND
         assert ladder.counters.browser_entered == 0
@@ -129,11 +129,11 @@ class TestWhenItRuns:
             def __call__(self, request: httpx.Request) -> httpx.Response:
                 return httpx.Response(200, text=EMPTY, headers={"content-type": "text/html"})
 
-        renderer = FakeRenderer({"https://site.com/": JS_PAGE})
+        renderer = FakeRenderer({"https://site-sample.com/": JS_PAGE})
 
         async with _client(OpenButEmpty()) as http:
             ladder = ContactLadder(http, renderer=renderer)
-            result = await ladder.find("site.com")
+            result = await ladder.find("site-sample.com")
 
         assert result.status is ContactStatus.NOT_FOUND
         assert renderer.opened == []
@@ -144,7 +144,7 @@ class TestWhenItRuns:
         renderer = FakeRenderer({})
 
         async with _client(ClosedSite()) as http:
-            await ContactLadder(http, renderer=renderer).find("site.com")
+            await ContactLadder(http, renderer=renderer).find("site-sample.com")
 
         assert len(renderer.opened) <= browser_step.MAX_BROWSER_PAGES
 
@@ -157,7 +157,7 @@ class TestWhenItFails:
 
         async with _client(ClosedSite()) as http:
             ladder = ContactLadder(http, renderer=renderer)
-            result = await ladder.find("site.com")
+            result = await ladder.find("site-sample.com")
 
         assert result.status is ContactStatus.NOT_FOUND
         assert ladder.counters.browser_entered == 1
@@ -181,7 +181,7 @@ class TestWhenItFails:
 
 class TestUrls:
     async def test_short_list_of_the_most_likely_pages(self) -> None:
-        urls = browser_step.browser_urls("site.com")
-        assert urls[0] == "https://site.com/"
+        urls = browser_step.browser_urls("site-sample.com")
+        assert urls[0] == "https://site-sample.com/"
         assert len(urls) <= browser_step.MAX_BROWSER_PAGES
-        assert all(url.startswith("https://site.com/") for url in urls)
+        assert all(url.startswith("https://site-sample.com/") for url in urls)
