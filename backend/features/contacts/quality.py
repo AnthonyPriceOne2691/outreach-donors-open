@@ -57,7 +57,7 @@ PUBLISHING_PLATFORM_DOMAINS = frozenset({"substack.com"})
 # Правило по форме, а не по доменам: юрфирм много, форма одна.
 LEGAL_CONTACT_LOCAL = re.compile(r"^(?:eu|uk)representative(?:$|[._-])|(?:^|[._-])dsa(?:$|[._-])")
 
-# Хвост слова, слипшийся с зоной строчными: `info@site.comif` из «.com if you…».
+# Хвост слова, слипшийся с зоной строчными: `info@site-sample.comif` из «.com if you…».
 # Чинить такое нельзя (`extract.repair_glued_domain` объясняет почему), но и
 # зоны вида «com/net/org + 1–3 буквы» не бывает: ближайшие живые — `.comcast`,
 # `.network`, `.organic` — длиннее на четыре. Отказ спасает от отбивки, которая
@@ -187,7 +187,7 @@ class Candidate:
     page_url: str | None = None
     # Уверенность платного сервиса, 0–100. У своих ступеней её нет.
     confidence: int | None = None
-    #: Восстановлен из обфускации («info [at] site [dot] com»), а не записан
+    #: Восстановлен из обфускации («info [at] site-sample [dot] com»), а не записан
     #: прямо. Такой адрес бывает обычной фразой, сложившейся в правдоподобный
     #: адрес, и прямой адрес побеждает его всегда (`best`).
     guessed: bool = False
@@ -259,7 +259,7 @@ _RULES: tuple[tuple[Callable[[str, str, str], bool], str], ...] = (
     (lambda _v, _l, domain: domain.endswith(FILE_EXTENSIONS), "хвост имени файла"),
     (lambda _v, _l, domain: domain.startswith(".") or ".." in domain, "домен разобран неверно"),
     (
-        # `info@site.com.Сайт`: латинский адрес слипся с кириллическим словом после точки,
+        # `info@site-sample.com.Сайт`: латинский адрес слипся с кириллическим словом после точки,
         # а зона `.сайт` (`xn--80aswg`) в списке суффиксов есть — правило ниже его пропустило
         # бы. Латинский домен с зоной под зоной Юникодом — склейка: такие зоны держат имена
         # своим письмом (`_glued_idn_word`).
@@ -268,7 +268,7 @@ _RULES: tuple[tuple[Callable[[str, str, str], bool], str], ...] = (
     ),
     (
         # Последним, как самое общее: частные правила выше называют причину
-        # точнее (`logo@site.com.png` — «хвост имени файла», а не «нет зоны»).
+        # точнее (`logo@site-sample.com.png` — «хвост имени файла», а не «нет зоны»).
         # Ловит слово, склеенное с зоной не только у com/net/org (`…@site.ruand`,
         # `…@site.co.idyang`). Граница — вшитый список публичных суффиксов,
         # тот же, что у ключа донора (`donors.host`).
@@ -280,7 +280,7 @@ _RULES: tuple[tuple[Callable[[str, str, str], bool], str], ...] = (
 
 def _glued_idn_word(domain: str) -> bool:
     """Домен — латинский домен с именем и своей зоной и метка Юникодом за ним:
-    `site.com.xn--80aswg`. Одно латинское имя под зоной Юникодом (`site.xn--p1ai`) — не
+    `site-sample.com.xn--80aswg`. Одно латинское имя под зоной Юникодом (`site.xn--p1ai`) — не
     склейка: перед точкой нет своей зоны."""
     head, _, last = domain.rpartition(".")
     if not last.startswith("xn--") or "xn--" in head:
@@ -425,7 +425,7 @@ def best(candidates: list[Candidate], *, site_host: str) -> Candidate | None:
     """Лучший адрес из найденных. Пустой список — законный исход.
 
     Догадка из обфускации идёт только тогда, когда прямого адреса нет вовсе:
-    с весом за домен сайта «here at site.com» выигрывал у настоящего ящика
+    с весом за домен сайта «here at site-sample.com» выигрывал у настоящего ящика
     со страницы контактов (ревью e6, 02.10.2026).
 
     При равном весе — домен, на котором адресов больше: у сайта с нулевым MX

@@ -116,15 +116,15 @@ async def donors(session: AsyncSession) -> list[DonorModel]:
 
 @pytest.fixture
 async def operator_token(make_user: MakeUser, sign_in: SignIn) -> str:
-    await make_user("оператор@site.com", role=UserRole.OPERATOR)
-    return await sign_in("оператор@site.com")
+    await make_user("оператор@site-sample.com", role=UserRole.OPERATOR)
+    return await sign_in("оператор@site-sample.com")
 
 
 @pytest.fixture
 async def viewer_token(make_user: MakeUser, sign_in: SignIn) -> str:
     """Оператор без права на прогон: смотреть базу может, тратить — нет."""
-    await make_user("зритель@site.com", role=UserRole.OPERATOR, permissions={"run": False})
-    return await sign_in("зритель@site.com")
+    await make_user("зритель@site-sample.com", role=UserRole.OPERATOR, permissions={"run": False})
+    return await sign_in("зритель@site-sample.com")
 
 
 class TestWhoIsLetIn:
@@ -208,8 +208,8 @@ class TestCountriesOfTheSource:
         self, client: AsyncClient, make_user: MakeUser, sign_in: SignIn
     ) -> None:
         """Экран «Прогон» — Этап 1: без права «Доноры» списка нет, как и самого экрана."""
-        await make_user("этап-два@site.com", role=UserRole.ADVERTISERS)
-        token = await sign_in("этап-два@site.com")
+        await make_user("этап-два@site-sample.com", role=UserRole.ADVERTISERS)
+        token = await sign_in("этап-два@site-sample.com")
 
         response = await client.get("/api/runs/countries", headers=bearer(token))
 
@@ -652,7 +652,7 @@ class TestThresholdsOfTheScreen:
     ) -> None:
         await ThresholdsRepository(session).save(
             Thresholds(min_dr=77, min_org_traffic=7_007, min_refdomains=707, min_keywords=770),
-            author="оператор@site.com",
+            author="оператор@site-sample.com",
         )
         await session.commit()
 

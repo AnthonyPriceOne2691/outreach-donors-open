@@ -212,9 +212,9 @@ class TestSearchAfterYes:
         queue: FakeQueue,
     ) -> None:
         advertiser_id = await _niche_business(session)
-        await make_user("админ@site.com", role=UserRole.ADMIN)
+        await make_user("админ@site-sample.com", role=UserRole.ADMIN)
 
-        await _decide(client, await sign_in("админ@site.com"), advertiser_id, write=True)
+        await _decide(client, await sign_in("админ@site-sample.com"), advertiser_id, write=True)
 
         assert queue.calls == [(CONTACTS_JOB, (1000, False, False, None, "advertisers"))]
 
@@ -227,9 +227,9 @@ class TestSearchAfterYes:
         queue: FakeQueue,
     ) -> None:
         advertiser_id = await _niche_business(session)
-        await make_user("админ@site.com", role=UserRole.ADMIN)
+        await make_user("админ@site-sample.com", role=UserRole.ADMIN)
 
-        await _decide(client, await sign_in("админ@site.com"), advertiser_id, write=False)
+        await _decide(client, await sign_in("админ@site-sample.com"), advertiser_id, write=False)
 
         assert queue.calls == []
 
@@ -242,9 +242,9 @@ class TestSearchAfterYes:
         queue: FakeQueue,
     ) -> None:
         advertiser_id = await _niche_business(session)
-        await make_user("ревьюер@site.com", permissions={"run": False})
+        await make_user("ревьюер@site-sample.com", permissions={"run": False})
 
-        await _decide(client, await sign_in("ревьюер@site.com"), advertiser_id, write=True)
+        await _decide(client, await sign_in("ревьюер@site-sample.com"), advertiser_id, write=True)
 
         assert queue.calls == []
 
@@ -260,9 +260,9 @@ class TestSearchAfterYes:
         monkeypatch.setattr(f"{ROUTES}.contacts_job_id", lambda **_k: "job-идёт")
         monkeypatch.setattr(f"{ROUTES}.job_alive", lambda _job: True)
         advertiser_id = await _niche_business(session)
-        await make_user("админ@site.com", role=UserRole.ADMIN)
+        await make_user("админ@site-sample.com", role=UserRole.ADMIN)
 
-        await _decide(client, await sign_in("админ@site.com"), advertiser_id, write=True)
+        await _decide(client, await sign_in("админ@site-sample.com"), advertiser_id, write=True)
 
         assert queue.calls == []  # решённого возьмёт добор идущей задачи
 
@@ -285,9 +285,9 @@ class TestSearchAfterYes:
             )
         )
         await session.commit()
-        await make_user("админ@site.com", role=UserRole.ADMIN)
+        await make_user("админ@site-sample.com", role=UserRole.ADMIN)
 
-        await _decide(client, await sign_in("админ@site.com"), advertiser_id, write=True)
+        await _decide(client, await sign_in("админ@site-sample.com"), advertiser_id, write=True)
 
         assert queue.calls == []
 
@@ -324,8 +324,8 @@ async def test_letters_tabs_count_their_own_waiting(
     linked = await _domain(session, "linked.example.com")
     session.add(AdvertiserModel(domain_id=linked.id, source=niche.LINKS))
     await session.commit()
-    await make_user("админ@site.com", role=UserRole.ADMIN)
-    token = await sign_in("админ@site.com")
+    await make_user("админ@site-sample.com", role=UserRole.ADMIN)
+    token = await sign_in("админ@site-sample.com")
 
     counted: dict[str | None, int] = {}
     for audience in ("niche", "links", None):

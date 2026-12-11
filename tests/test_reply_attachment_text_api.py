@@ -64,8 +64,8 @@ async def files(session: AsyncSession) -> dict[str, int]:
 
 @pytest.fixture
 async def viewer(make_user: Any, sign_in: Any) -> dict[str, str]:
-    await make_user("зритель@site.com", role=UserRole.OPERATOR)
-    return bearer(await sign_in("зритель@site.com"))
+    await make_user("зритель@site-sample.com", role=UserRole.OPERATOR)
+    return bearer(await sign_in("зритель@site-sample.com"))
 
 
 def _path(reply_id: int, attachment_id: int) -> str:
@@ -85,8 +85,10 @@ class TestWhoGetsTheText:
     async def test_pointed_refusal_of_view_closes_it(
         self, client: AsyncClient, files: dict[str, int], make_user: Any, sign_in: Any
     ) -> None:
-        await make_user("слепой@site.com", role=UserRole.OPERATOR, permissions={"view": False})
-        token = await sign_in("слепой@site.com")
+        await make_user(
+            "слепой@site-sample.com", role=UserRole.OPERATOR, permissions={"view": False}
+        )
+        token = await sign_in("слепой@site-sample.com")
 
         response = await client.get(_path(files["first"], files["book"]), headers=bearer(token))
 

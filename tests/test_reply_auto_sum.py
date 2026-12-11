@@ -189,7 +189,7 @@ async def test_price_confirmed_by_a_human_ends_the_wait(session: AsyncSession) -
 
     await repository.confirm(
         reply,
-        by="оператор@site.com",
+        by="оператор@site-sample.com",
         price_white=Decimal("150"),
         price_grey=None,
         currency="USD",
@@ -252,8 +252,8 @@ async def test_screen_gives_the_reason(
     sent = await _sent(session)
     await Inbox(session, now=NOW).accept(_auto_reply(sent, PRICED))
     await session.commit()
-    await make_user("оператор@site.com", role=UserRole.OPERATOR)
-    token = await sign_in("оператор@site.com")
+    await make_user("оператор@site-sample.com", role=UserRole.OPERATOR)
+    token = await sign_in("оператор@site-sample.com")
 
     response = await client.get(f"/api/threads/{sent.thread_id}", headers=bearer(token))
 

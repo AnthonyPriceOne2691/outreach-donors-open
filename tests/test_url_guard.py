@@ -64,7 +64,9 @@ class TestSingleUrl:
         with pytest.raises(UnsafeUrlError):
             assert_safe_url(url)
 
-    @pytest.mark.parametrize("url", ["file:///etc/passwd", "ftp://site.com/x", "gopher://site.com"])
+    @pytest.mark.parametrize(
+        "url", ["file:///etc/passwd", "ftp://site-sample.com/x", "gopher://site-sample.com"]
+    )
     async def test_foreign_schemes_are_refused(self, url: str) -> None:
         with pytest.raises(UnsafeUrlError, match="схема"):
             assert_safe_url(url)
@@ -148,13 +150,13 @@ class TestResponseSize:
 
     async def test_normal_answer_is_untouched(self) -> None:
         def handler(_request: httpx.Request) -> httpx.Response:
-            return httpx.Response(200, text="адрес: ads@site.com")
+            return httpx.Response(200, text="адрес: ads@site-sample.com")
 
         transport = GuardedTransport(httpx.MockTransport(handler), max_response_bytes=1000)
         async with httpx.AsyncClient(transport=transport) as client:
             response = await client.get("https://example.com/")
 
-        assert response.text == "адрес: ads@site.com"
+        assert response.text == "адрес: ads@site-sample.com"
 
 
 class _Body(httpx.AsyncByteStream):
@@ -249,7 +251,7 @@ class TestCompressedAnswer:
         assert inflater._zlib.unconsumed_tail
 
     async def test_ordinary_gzip_page_is_read_whole(self) -> None:
-        page = ("<html><body>" + "реклама: ads@site.com " * 5000 + "</body></html>").encode()
+        page = ("<html><body>" + "реклама: ads@site-sample.com " * 5000 + "</body></html>").encode()
         asked: list[str] = []
         transport = GuardedTransport(_compressed(gzip.compress(page), "gzip", asked=asked))
         async with httpx.AsyncClient(transport=transport) as client:
@@ -262,7 +264,7 @@ class TestCompressedAnswer:
 
     @pytest.mark.parametrize("wbits", [zlib.MAX_WBITS, -zlib.MAX_WBITS], ids=["zlib", "raw"])
     async def test_deflate_with_and_without_zlib_wrapper(self, wbits: int) -> None:
-        page = "страница контактов: ads@site.com".encode() * 100
+        page = "страница контактов: ads@site-sample.com".encode() * 100
         packer = zlib.compressobj(6, zlib.DEFLATED, wbits)
         packed = packer.compress(page) + packer.flush()
         transport = GuardedTransport(_compressed(packed, "deflate"))

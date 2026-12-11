@@ -134,7 +134,7 @@ class _Advertisers(DomainSettings):
         cleaned = [value.strip().lower() for value in values]
         bad = [value for value in cleaned if "." not in value or value.startswith(".")]
         if bad:
-            raise ValueError(f"не похоже на домен: {bad} — нужен корень сайта, `site.com`")
+            raise ValueError(f"не похоже на домен: {bad} — нужен корень сайта, `site-sample.com`")
         return cleaned
 
     @field_validator("deny_zones", "deny_documents", "nonprofit_zones")

@@ -86,9 +86,13 @@ function addresses(): HTMLElement {
 
 describe('карточка донора: решение человека и форма', () => {
   it('у донора видно, кто его принял, когда и в каком прогоне', async () => {
-    await openCard({ ...CARD, review_by: 'claude@site.com', review_at: '2026-10-06T10:00:00Z' });
+    await openCard({
+      ...CARD,
+      review_by: 'claude@site-sample.com',
+      review_at: '2026-10-06T10:00:00Z',
+    });
 
-    const line = screen.getByText(/Донор: принят claude@site\.com 06\.10\.2026/);
+    const line = screen.getByText(/Донор: принят claude@site-sample\.com 06\.10\.2026/);
     expect(within(line).getByRole('link', { name: 'в очереди прогона №18' })).toHaveAttribute(
       'href',
       '/runs/18/review',

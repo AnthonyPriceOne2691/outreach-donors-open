@@ -28,7 +28,7 @@ const PAGE: JournalView = {
       created_at: '2026-10-11T09:15:00Z',
       action: 'user_updated',
       author_id: 1,
-      author_email: 'админ@site.com',
+      author_email: 'админ@site-sample.com',
       target: 'user:2',
       details: { role: 'admin', is_active: false, permissions: { send: true, sales: false } },
     },
@@ -37,7 +37,7 @@ const PAGE: JournalView = {
       created_at: '2026-10-11T09:00:00Z',
       action: 'run_started',
       author_id: 2,
-      author_email: 'оператор@site.com',
+      author_email: 'оператор@site-sample.com',
       target: 'run:27',
       details: { ключей: 12, страна: 'us', 'потолок юнитов': 5000, задача: 'abc' },
     },
@@ -55,7 +55,7 @@ const PAGE: JournalView = {
       created_at: '2026-10-10T18:00:00Z',
       action: 'user_updated',
       author_id: 1,
-      author_email: 'админ@site.com',
+      author_email: 'админ@site-sample.com',
       target: 'run:26',
       details: { действие: 'рассмотрение прогона', решение: 'accepted', кандидатов: 3 },
     },
@@ -87,7 +87,7 @@ const LETTERS: JournalView = {
       created_at: '2026-10-11T10:00:00Z',
       action: 'letter_sent',
       author_id: 2,
-      author_email: 'оператор@site.com',
+      author_email: 'оператор@site-sample.com',
       target: 'message:41',
       details: {
         кому: 'editor@ads.example.test',
@@ -156,7 +156,7 @@ describe('журнал действий', () => {
     expect(await screen.findByRole('heading', { name: 'Журнал действий' })).toBeInTheDocument();
     // Правка учётки: роль, учётка и права — словами окна прав, учётка — почтой.
     const access = await rowOf('Доступ учётки изменён');
-    expect(within(access).getByText('учётка оператор@site.com')).toBeInTheDocument();
+    expect(within(access).getByText('учётка оператор@site-sample.com')).toBeInTheDocument();
     // Роль — с заглавной, как все роли (`ROLE_TITLES`).
     expect(within(access).getByText(/Админ/)).toBeInTheDocument();
     expect(within(access).getByText(/отключена/)).toBeInTheDocument();
@@ -369,8 +369,8 @@ describe('подробности: итог одной строкой, остал
     openJournal('/journal', ADMIN, LETTERS);
 
     const sent = await rowOf('письмо №41');
-    const author = within(sent).getByText('оператор@site.com');
-    expect(author.innerHTML).toContain('оператор@<wbr>site<wbr>.com');
+    const author = within(sent).getByText('оператор@site-sample.com');
+    expect(author.innerHTML).toContain('оператор@<wbr>site-sample<wbr>.com');
     const to = within(sent).getByText(/editor@ads/);
     expect(to.innerHTML).toContain('editor@<wbr>ads<wbr>.example<wbr>.test');
   });
@@ -449,7 +449,7 @@ describe('журнал на телефоне — карточками', () => {
           created_at: '2026-10-10T16:00:00Z',
           action: 'login',
           author_id: 1,
-          author_email: 'админ@site.com',
+          author_email: 'админ@site-sample.com',
           target: null,
           details: null,
         },

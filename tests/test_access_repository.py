@@ -28,7 +28,7 @@ def _secret(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr("backend.features.access.tokens.cfg.JWT_SECRET", "x" * 64)
 
 
-async def _admin(session: AsyncSession, email: str = "admin@site.com") -> int:
+async def _admin(session: AsyncSession, email: str = "admin@site-sample.com") -> int:
     user = await AccessRepository(session).create(
         email=email, password=PASSWORD, role=UserRole.ADMIN
     )
@@ -38,25 +38,29 @@ async def _admin(session: AsyncSession, email: str = "admin@site.com") -> int:
 class TestAccounts:
     async def test_created_account_can_log_in(self, session: AsyncSession) -> None:
         await _admin(session)
-        result = await login(session, "admin@site.com", PASSWORD)
+        result = await login(session, "admin@site-sample.com", PASSWORD)
 
-        assert result.email == "admin@site.com"
+        assert result.email == "admin@site-sample.com"
         assert result.role is UserRole.ADMIN
         assert result.must_change_password  # пароль выдан разовый
 
     async def test_email_is_stored_lowercase(self, session: AsyncSession) -> None:
-        """Иначе `Ivan@site.com` и `ivan@site.com` — двое, хотя человек один."""
+        """Иначе `Ivan@site-sample.com` и `ivan@site-sample.com` — двое, хотя человек один."""
         await AccessRepository(session).create(
-            email="  Ivan@Site.COM ", password=PASSWORD, role=UserRole.OPERATOR
+            email="  Ivan@Site-sample.COM ", password=PASSWORD, role=UserRole.OPERATOR
         )
-        result = await login(session, "IVAN@site.com", PASSWORD)
-        assert result.email == "ivan@site.com"
+        result = await login(session, "IVAN@site-sample.com", PASSWORD)
+        assert result.email == "ivan@site-sample.com"
 
     async def test_second_account_with_same_email_refused(self, session: AsyncSession) -> None:
         repository = AccessRepository(session)
-        await repository.create(email="one@site.com", password=PASSWORD, role=UserRole.OPERATOR)
+        await repository.create(
+            email="one@site-sample.com", password=PASSWORD, role=UserRole.OPERATOR
+        )
         with pytest.raises(EmailTakenError):
-            await repository.create(email="ONE@site.com", password=PASSWORD, role=UserRole.OPERATOR)
+            await repository.create(
+                email="ONE@site-sample.com", password=PASSWORD, role=UserRole.OPERATOR
+            )
 
     async def test_password_is_not_stored_as_is(self, session: AsyncSession) -> None:
         user_id = await _admin(session)
@@ -72,9 +76,9 @@ class TestLogin:
         await _admin(session)
 
         with pytest.raises(LoginFailedError) as wrong_password:
-            await login(session, "admin@site.com", "не тот")
+            await login(session, "admin@site-sample.com", "не тот")
         with pytest.raises(LoginFailedError) as no_account:
-            await login(session, "нет-такого@site.com", PASSWORD)
+            await login(session, "нет-такого@site-sample.com", PASSWORD)
 
         assert str(wrong_password.value) == str(no_account.value)
 
@@ -83,11 +87,11 @@ class TestLogin:
         await AccessRepository(session).update_access(user_id, is_active=False)
 
         with pytest.raises(LoginFailedError):
-            await login(session, "admin@site.com", PASSWORD)
+            await login(session, "admin@site-sample.com", PASSWORD)
 
     async def test_login_is_noted(self, session: AsyncSession) -> None:
         user_id = await _admin(session)
-        await login(session, "admin@site.com", PASSWORD)
+        await login(session, "admin@site-sample.com", PASSWORD)
         await session.flush()
 
         user = await AccessRepository(session).by_id(user_id)
@@ -98,7 +102,7 @@ class TestLogin:
 class TestJournal:
     async def test_actions_land_in_the_journal(self, session: AsyncSession) -> None:
         user_id = await _admin(session)
-        await login(session, "admin@site.com", PASSWORD)
+        await login(session, "admin@site-sample.com", PASSWORD)
         await session.flush()
 
         entries = await AccessRepository(session).journal()
@@ -112,24 +116,24 @@ class TestJournal:
         """Иначе подбор пароля выглядит как тишина."""
         await _admin(session)
         with pytest.raises(LoginFailedError):
-            await login(session, "admin@site.com", "не тот")
+            await login(session, "admin@site-sample.com", "не тот")
         await session.flush()
 
         entries = await AccessRepository(session).journal()
         failed = [e for e in entries if e.action is AuditAction.LOGIN_FAILED]
         assert failed
         assert failed[0].details is not None
-        assert failed[0].details["email"] == "admin@site.com"
+        assert failed[0].details["email"] == "admin@site-sample.com"
 
     async def test_unknown_email_is_recorded_without_an_author(self, session: AsyncSession) -> None:
         with pytest.raises(LoginFailedError):
-            await login(session, "чужой@site.com", "любой")
+            await login(session, "чужой@site-sample.com", "любой")
         await session.flush()
 
         entries = await AccessRepository(session).journal()
         assert entries[0].user_id is None
         assert entries[0].details is not None
-        assert entries[0].details["email"] == "чужой@site.com"
+        assert entries[0].details["email"] == "чужой@site-sample.com"
 
     @pytest.mark.parametrize(
         "typed",
@@ -163,7 +167,7 @@ class TestJournal:
     async def test_rights_change_is_recorded_with_its_author(self, session: AsyncSession) -> None:
         admin_id = await _admin(session)
         operator = await AccessRepository(session).create(
-            email="operator@site.com", password=PASSWORD, role=UserRole.OPERATOR
+            email="operator@site-sample.com", password=PASSWORD, role=UserRole.OPERATOR
         )
 
         await AccessRepository(session).update_access(
@@ -183,7 +187,7 @@ class TestRightsFromDatabase:
         сразу, отобрали — перестаёт, не дожидаясь конца суток."""
         repository = AccessRepository(session)
         user = await repository.create(
-            email="sender@site.com", password=PASSWORD, role=UserRole.OPERATOR
+            email="sender@site-sample.com", password=PASSWORD, role=UserRole.OPERATOR
         )
         assert not has_permission(actor_of(user), Permission.SEND)
 

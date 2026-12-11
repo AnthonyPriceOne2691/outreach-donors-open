@@ -111,15 +111,15 @@ def queue(monkeypatch: pytest.MonkeyPatch) -> FakeQueue:
 
 @pytest.fixture
 async def operator_token(make_user: MakeUser, sign_in: SignIn) -> str:
-    await make_user("оператор@site.com", role=UserRole.OPERATOR)
-    return await sign_in("оператор@site.com")
+    await make_user("оператор@site-sample.com", role=UserRole.OPERATOR)
+    return await sign_in("оператор@site-sample.com")
 
 
 @pytest.fixture
 async def viewer_token(make_user: MakeUser, sign_in: SignIn) -> str:
     """Смотреть может, тратить — нет: поиск адресов доходит до платной ступени."""
-    await make_user("зритель@site.com", role=UserRole.OPERATOR, permissions={"run": False})
-    return await sign_in("зритель@site.com")
+    await make_user("зритель@site-sample.com", role=UserRole.OPERATOR, permissions={"run": False})
+    return await sign_in("зритель@site-sample.com")
 
 
 @pytest.fixture
@@ -381,7 +381,7 @@ class TestPromote:
         судья. Теперь — своей строкой, а отметка «прошёл через руки человека» у рекламодателя —
         только решением человека; «куплено» без решения — ни то ни другое."""
         person = await _candidate(session, crawl, "person.example", Verdict.PENDING, confirmed=True)
-        person.decided_by = "оператор@site.com"
+        person.decided_by = "оператор@site-sample.com"
         judged = await _candidate(session, crawl, "judged.example", Verdict.PENDING, confirmed=True)
         judged.decided_by = marker_of("write-20261111-093015-a3f9")
         await _candidate(session, crawl, "bought.example", Verdict.BOUGHT)

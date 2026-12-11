@@ -126,12 +126,12 @@ class TestIdn:
         assert "info@site.example.test" in extract_emails(html)
 
     def test_latin_address_glued_to_a_word_of_an_idn_zone_is_refused(self) -> None:
-        """`info@site.com.Сайт` — склейка: зона `.сайт` есть в списке суффиксов, и без
+        """`info@site-sample.com.Сайт` — склейка: зона `.сайт` есть в списке суффиксов, и без
         отдельного правила адрес прошёл бы (ревью 20.10.2026). Сам латинский адрес остаётся."""
-        found = extract_emails("<p>Пишите: info@site.com.Сайт откроется завтра</p>")
+        found = extract_emails("<p>Пишите: info@site-sample.com.Сайт откроется завтра</p>")
 
-        assert "info@site.com" in found
-        glued = "info@site.com.xn--80aswg"
+        assert "info@site-sample.com" in found
+        glued = "info@site-sample.com.xn--80aswg"
         assert glued in found
         assert rejection_reason(glued) == f"латинский адрес склеен со словом после точки: {glued}"
         assert rejection_reason(f"info@{IDN}") is None

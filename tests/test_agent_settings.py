@@ -85,8 +85,8 @@ class TestScreen:
     async def test_everyone_with_access_sees_both_stages(
         self, client: AsyncClient, make_user: MakeUser, sign_in: SignIn
     ) -> None:
-        await make_user("смотрит@site.com", role=UserRole.OPERATOR)
-        token = await sign_in("смотрит@site.com")
+        await make_user("смотрит@site-sample.com", role=UserRole.OPERATOR)
+        token = await sign_in("смотрит@site-sample.com")
 
         shown = await client.get("/api/agent/settings", headers=bearer(token))
 
@@ -103,8 +103,8 @@ class TestScreen:
         sign_in: SignIn,
         session: AsyncSession,
     ) -> None:
-        await make_user("правит@site.com", role=UserRole.OPERATOR)
-        token = await sign_in("правит@site.com")
+        await make_user("правит@site-sample.com", role=UserRole.OPERATOR)
+        token = await sign_in("правит@site-sample.com")
 
         saved = await client.post("/api/agent/settings/donors", json=BODY, headers=bearer(token))
         shown = await client.get("/api/agent/settings", headers=bearer(token))
@@ -112,7 +112,7 @@ class TestScreen:
         assert saved.status_code == 200, saved.text
         version = saved.json()
         assert version["version"] == 1
-        assert version["created_by"] == "правит@site.com"
+        assert version["created_by"] == "правит@site-sample.com"
         assert version["settings"]["goal"] == "Узнать цену статьи со ссылкой"
         assert version["settings"]["points"] == ["Спросить цену", "Попросить скидку"]
         assert Decimal(version["settings"]["price_limit_usd"]) == Decimal("150")
@@ -129,8 +129,10 @@ class TestScreen:
     async def test_save_needs_the_settings_right(
         self, client: AsyncClient, make_user: MakeUser, sign_in: SignIn
     ) -> None:
-        await make_user("смотрит@site.com", role=UserRole.OPERATOR, permissions={"settings": False})
-        token = await sign_in("смотрит@site.com")
+        await make_user(
+            "смотрит@site-sample.com", role=UserRole.OPERATOR, permissions={"settings": False}
+        )
+        token = await sign_in("смотрит@site-sample.com")
 
         refused = await client.post("/api/agent/settings/donors", json=BODY, headers=bearer(token))
 
@@ -152,8 +154,8 @@ class TestScreen:
         sign_in: SignIn,
         change: dict[str, object],
     ) -> None:
-        await make_user("админ@site.com", role=UserRole.ADMIN)
-        token = await sign_in("админ@site.com")
+        await make_user("админ@site-sample.com", role=UserRole.ADMIN)
+        token = await sign_in("админ@site-sample.com")
 
         refused = await client.post(
             "/api/agent/settings/donors", json={**BODY, **change}, headers=bearer(token)

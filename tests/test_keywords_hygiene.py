@@ -87,7 +87,7 @@ class TestClean:
     def test_rejected_are_returned_with_reasons(self) -> None:
         """Отсеянные нужны: по ним видно, что выдаёт модель на этом рынке,
         и только так настраивается промпт."""
-        good, rejected = clean(["хорошая фраза", "site:site.com плохая"])
+        good, rejected = clean(["хорошая фраза", "site:site-sample.com плохая"])
 
         assert good == ["хорошая фраза"]
         assert "оператор" in next(iter(rejected.values()))

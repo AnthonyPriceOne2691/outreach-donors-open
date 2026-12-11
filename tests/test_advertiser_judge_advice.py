@@ -54,12 +54,12 @@ async def test_the_queue_shows_the_advice_only_under_a_decision(
 ) -> None:
     run = await crawled(session, DONOR)
     decided = await scored(session, run, "decided.example.test", verdict=Verdict.PENDING)
-    decided.confirmed, decided.decided_by = False, "оператор@site.com"
+    decided.confirmed, decided.decided_by = False, "оператор@site-sample.com"
     await scored(session, run, "open.example.test", verdict=Verdict.PENDING)
     session.add_all([_judgement("decided.example.test"), _judgement("open.example.test")])
     await session.commit()
-    await make_user("совет@site.com", role=UserRole.OPERATOR)
-    token = await sign_in("совет@site.com")
+    await make_user("совет@site-sample.com", role=UserRole.OPERATOR)
+    token = await sign_in("совет@site-sample.com")
 
     answer = await client.get(
         "/api/advertisers", params={"include_decided": "true"}, headers=bearer(token)

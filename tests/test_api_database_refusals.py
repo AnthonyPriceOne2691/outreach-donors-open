@@ -39,8 +39,8 @@ HOST = "twin.example.test"
 @pytest.fixture
 async def token(make_user: MakeUser, sign_in: SignIn) -> str:
     """Смотрит, ищет адреса и пишет ответы: маршруты ниже под разными правами."""
-    await make_user("оператор@site.com", role=UserRole.OPERATOR, permissions={"send": True})
-    return await sign_in("оператор@site.com")
+    await make_user("оператор@site-sample.com", role=UserRole.OPERATOR, permissions={"send": True})
+    return await sign_in("оператор@site-sample.com")
 
 
 class TestNumbersBeyondTheColumn:

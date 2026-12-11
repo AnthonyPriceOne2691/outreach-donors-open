@@ -155,8 +155,8 @@ async def test_the_panel_hears_the_slow_ceiling_from_the_server(
 
     monkeypatch.setattr(routes, "_workers", none)
     monkeypatch.setattr(crawl_cfg, "MAX_SECONDS_SLOW", 7_200.0)
-    await make_user("смотрит@site.com", permissions={"run": False})
-    token = await sign_in("смотрит@site.com")
+    await make_user("смотрит@site-sample.com", permissions={"run": False})
+    token = await sign_in("смотрит@site-sample.com")
 
     body = (
         await client.get("/api/crawls/targets", headers={"Authorization": f"Bearer {token}"})

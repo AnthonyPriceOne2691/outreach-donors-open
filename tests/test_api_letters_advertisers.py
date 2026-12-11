@@ -54,8 +54,8 @@ def queue(monkeypatch: pytest.MonkeyPatch) -> FakeQueue:
 
 @pytest.fixture
 async def admin_token(make_user: MakeUser, sign_in: SignIn) -> str:
-    await make_user("админ@site.com", role=UserRole.ADMIN)
-    return await sign_in("админ@site.com")
+    await make_user("админ@site-sample.com", role=UserRole.ADMIN)
+    return await sign_in("админ@site-sample.com")
 
 
 def _offer_letter(**changes: str) -> dict[str, Any]:
@@ -325,7 +325,7 @@ class TestTheLeadInDialogs:
 
         taken = await client.post(f"/api/replies/{got.reply_id}/lead", headers=bearer(admin_token))
         assert taken.status_code == 200, taken.text
-        assert taken.json()["reviewed_by"] == "админ@site.com"
+        assert taken.json()["reviewed_by"] == "админ@site-sample.com"
 
         after = (
             await client.get(f"/api/threads/{letter.thread_id}", headers=bearer(admin_token))

@@ -73,7 +73,7 @@ class TestTelegram:
         assert _values(html, MessengerKind.TELEGRAM) == set()
 
     def test_share_button_is_not_a_contact(self) -> None:
-        html = '<a href="https://t.me/share/url?url=https://site.com/post">поделиться</a>'
+        html = '<a href="https://t.me/share/url?url=https://site-sample.com/post">поделиться</a>'
         assert _values(html, MessengerKind.TELEGRAM) == set()
 
     def test_short_nick_is_not_taken(self) -> None:
@@ -161,7 +161,7 @@ class TestGuesses:
 
     def test_email_local_part_is_not_a_nick(self) -> None:
         """Главный ложный источник догадки: собака внутри адреса."""
-        html = "<p>Почта: info@acmeads.example, ещё editor@site.com</p>"
+        html = "<p>Почта: info@acmeads.example, ещё editor@site-sample.com</p>"
         assert _guessed(html, MessengerKind.TELEGRAM) == set()
 
     @pytest.mark.parametrize(
@@ -235,7 +235,7 @@ class TestEmptyAndOrdinaryPages:
           <a href="skype:acme.ads?call">Skype</a>
           <a href="https://wa.me/79161234567">WhatsApp</a>
           <a href="tel:+79161234567">Телефон</a>
-          <a href="mailto:ads@site.com">Почта</a>
+          <a href="mailto:ads@site-sample.com">Почта</a>
         </footer>
         """
         assert extract_handles(html) == {

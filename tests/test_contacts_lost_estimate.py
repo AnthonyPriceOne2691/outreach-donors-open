@@ -46,11 +46,11 @@ class TestTheClient:
     )
     async def test_a_search_lost_after_delivery_is_its_own_kind(self, trouble: Exception) -> None:
         with pytest.raises(ProviderLostError, match="запрос мог дойти"):
-            await _hunter(trouble).find_emails("site.com")
+            await _hunter(trouble).find_emails("site-sample.com")
 
     async def test_no_connection_is_a_plain_failure(self) -> None:
         with pytest.raises(ProviderError) as caught:
-            await _hunter(httpx.ConnectError("нет связи")).find_emails("site.com")
+            await _hunter(httpx.ConnectError("нет связи")).find_emails("site-sample.com")
 
         assert not isinstance(caught.value, ProviderLostError)
 
@@ -75,7 +75,7 @@ async def test_the_step_counts_a_lost_search_as_paid() -> None:
     counters = StepCounters()
     step = ProviderStep(_LostSearch(), counters)
 
-    status = await step.run("site.com", SimpleNamespace(route=None, last_try=True))  # type: ignore[arg-type]
+    status = await step.run("site-sample.com", SimpleNamespace(route=None, last_try=True))  # type: ignore[arg-type]
 
     assert status is ContactStatus.ERROR
     assert (counters.provider_entered, counters.provider_refused, counters.provider_lost) == (

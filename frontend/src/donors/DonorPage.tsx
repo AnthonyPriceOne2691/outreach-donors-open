@@ -92,7 +92,7 @@ function NoSuchDonor({ back, said }: { back: string; said: string }) {
   );
 }
 
-/** Кто и когда решил: «принят claude@site.com 06.10.2026». */
+/** Кто и когда решил: «принят claude@site-sample.com 06.10.2026». */
 function decidedBy(donor: DonorFullCard): string {
   const who = donor.review_by ? ` ${donor.review_by}` : '';
   const day = donor.review_at ? ` ${when(donor.review_at)}` : '';

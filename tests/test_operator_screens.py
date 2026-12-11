@@ -58,8 +58,8 @@ class FakeQueue:
 
 @pytest.fixture
 async def admin_token(make_user: MakeUser, sign_in: SignIn) -> str:
-    await make_user("админ@site.com", role=UserRole.ADMIN)
-    return await sign_in("админ@site.com")
+    await make_user("админ@site-sample.com", role=UserRole.ADMIN)
+    return await sign_in("админ@site-sample.com")
 
 
 @pytest.fixture
@@ -131,8 +131,8 @@ class TestContactsFromTheScreen:
         queue: FakeQueue,
     ) -> None:
         """Лестница доходит до платной ступени — это трата, как прогон."""
-        await make_user("гость@site.com", role=UserRole.OPERATOR, permissions={"run": False})
-        token = await sign_in("гость@site.com")
+        await make_user("гость@site-sample.com", role=UserRole.OPERATOR, permissions={"run": False})
+        token = await sign_in("гость@site-sample.com")
 
         response = await client.post("/api/contacts", json={}, headers=bearer(token))
 

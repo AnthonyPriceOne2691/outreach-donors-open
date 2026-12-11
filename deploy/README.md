@@ -54,7 +54,7 @@ docker compose -f docker-compose.yml -f docker-compose.prod.yml pull
 docker compose -f docker-compose.yml -f docker-compose.prod.yml up -d
 
 # 4. Первый админ
-docker compose exec api outreach user-add --email ivan@site.com --role admin
+docker compose exec api outreach user-add --email ivan@site-sample.com --role admin
 
 # 5. Прокси хоста, пароль на оболочку и сертификат
 sudo htpasswd -c /etc/nginx/outreach.htpasswd команда

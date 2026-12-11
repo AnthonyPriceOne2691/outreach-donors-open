@@ -28,7 +28,7 @@ from sqlalchemy import select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 from tests.conftest import make_donor
 
-CONTACT_PAGE = '<html><body><a href="mailto:info@site.com">почта</a></body></html>'
+CONTACT_PAGE = '<html><body><a href="mailto:info@site-sample.com">почта</a></body></html>'
 
 
 class Paid:
@@ -57,11 +57,11 @@ def paid() -> Paid:
 
 @pytest.fixture
 def web(monkeypatch: pytest.MonkeyPatch, paid: Paid) -> dict[str, str]:
-    """Сайт site.com: путь → страница; остальное 404. Сеть, MX и платная — подменены."""
+    """Сайт site-sample.com: путь → страница; остальное 404. Сеть, MX и платная — подменены."""
     pages: dict[str, str] = {"/": "<html><body>адреса нет</body></html>"}
 
     def site(request: httpx.Request) -> httpx.Response:
-        body = pages.get(request.url.path) if request.url.host == "site.com" else None
+        body = pages.get(request.url.path) if request.url.host == "site-sample.com" else None
         if body is None:
             return httpx.Response(404, text="нет", request=request)
         return httpx.Response(200, html=body, request=request)
@@ -82,10 +82,12 @@ def web(monkeypatch: pytest.MonkeyPatch, paid: Paid) -> dict[str, str]:
     return pages
 
 
-async def _false_address(session: AsyncSession, host: str = "site.com") -> DomainModel:
+async def _false_address(session: AsyncSession, host: str = "site-sample.com") -> DomainModel:
     """Донор с ложным адресом, найденным лестницей."""
     domain = await make_donor(session, host)
-    session.add(ContactModel(domain_id=domain.id, email="here@site.com", source=ContactSource.PAGE))
+    session.add(
+        ContactModel(domain_id=domain.id, email="here@site-sample.com", source=ContactSource.PAGE)
+    )
     await session.execute(
         update(DonorModel)
         .where(DonorModel.domain_id == domain.id)
@@ -117,15 +119,15 @@ class TestShowAndWrite:
         web["/contact/"] = CONTACT_PAGE
         domain = await _false_address(session)
 
-        queue = await _refind(session, "https://www.site.com/", write=False)
+        queue = await _refind(session, "https://www.site-sample.com/", write=False)
 
-        found = queue.domains["site.com"]
-        assert found.before == ["here@site.com"]
+        found = queue.domains["site-sample.com"]
+        assert found.before == ["here@site-sample.com"]
         assert found.result is not None
         assert found.result.contact is not None
-        assert found.result.contact.email == "info@site.com"
-        assert found.removed == ["here@site.com"]
-        assert await _addresses(session, domain) == ["here@site.com"]
+        assert found.result.contact.email == "info@site-sample.com"
+        assert found.removed == ["here@site-sample.com"]
+        assert await _addresses(session, domain) == ["here@site-sample.com"]
         assert paid.calls == []
 
     async def test_write_replaces_the_false_address(
@@ -134,9 +136,9 @@ class TestShowAndWrite:
         web["/contact/"] = CONTACT_PAGE
         domain = await _false_address(session)
 
-        await _refind(session, "site.com", write=True)
+        await _refind(session, "site-sample.com", write=True)
 
-        assert await _addresses(session, domain) == ["info@site.com"]
+        assert await _addresses(session, domain) == ["info@site-sample.com"]
 
     async def test_write_pays_like_the_general_search(
         self, session: AsyncSession, web: dict[str, str], paid: Paid
@@ -145,9 +147,9 @@ class TestShowAndWrite:
         ложный адрес снимается, исход — «адреса нет»."""
         domain = await _false_address(session)
 
-        await _refind(session, "site.com", write=True)
+        await _refind(session, "site-sample.com", write=True)
 
-        assert paid.calls == ["site.com"]
+        assert paid.calls == ["site-sample.com"]
         assert await _addresses(session, domain) == []
         donor = (
             await session.execute(select(DonorModel).where(DonorModel.domain_id == domain.id))
@@ -167,10 +169,10 @@ class TestWhatStays:
             .values(last_contacted_at=datetime.now(UTC))
         )
 
-        queue = await _refind(session, "site.com", write=True)
+        queue = await _refind(session, "site-sample.com", write=True)
 
-        assert queue.domains["site.com"].kept[0][0] == "here@site.com"
-        assert await _addresses(session, domain) == ["here@site.com", "info@site.com"]
+        assert queue.domains["site-sample.com"].kept[0][0] == "here@site-sample.com"
+        assert await _addresses(session, domain) == ["here@site-sample.com", "info@site-sample.com"]
 
     async def test_letters_to_a_kept_address_are_named(
         self, session: AsyncSession, web: dict[str, str]
@@ -199,10 +201,10 @@ class TestWhatStays:
             )
         await session.flush()
 
-        queue = await _refind(session, "site.com", write=False)
+        queue = await _refind(session, "site-sample.com", write=False)
 
-        (kept,) = queue.domains["site.com"].kept
-        assert kept[0] == "here@site.com"
+        (kept,) = queue.domains["site-sample.com"].kept
+        assert kept[0] == "here@site-sample.com"
         assert "В очереди писем: 1, ушло: 1." in kept[1]
         assert "остановить на экране «Письма»" in kept[1]
 
@@ -212,14 +214,19 @@ class TestWhatStays:
         """Вписанный руками адрес лучше всего, что найдёт лестница, — как в общем поиске."""
         domain = await _false_address(session)
         session.add(
-            ContactModel(domain_id=domain.id, email="owner@site.com", source=ContactSource.MANUAL)
+            ContactModel(
+                domain_id=domain.id, email="owner@site-sample.com", source=ContactSource.MANUAL
+            )
         )
         await session.flush()
 
-        queue = await _refind(session, "site.com", write=True)
+        queue = await _refind(session, "site-sample.com", write=True)
 
-        assert queue.domains["site.com"].skipped.startswith("адрес вписан человеком")
-        assert await _addresses(session, domain) == ["here@site.com", "owner@site.com"]
+        assert queue.domains["site-sample.com"].skipped.startswith("адрес вписан человеком")
+        assert await _addresses(session, domain) == [
+            "here@site-sample.com",
+            "owner@site-sample.com",
+        ]
 
     async def test_quota_is_not_an_answer(
         self, session: AsyncSession, web: dict[str, str], paid: Paid
@@ -228,10 +235,10 @@ class TestWhatStays:
         paid.error = ProviderQuotaError("квота кончилась")
         domain = await _false_address(session)
 
-        queue = await _refind(session, "site.com", write=True)
+        queue = await _refind(session, "site-sample.com", write=True)
 
-        assert queue.domains["site.com"].removed == []
-        assert await _addresses(session, domain) == ["here@site.com"]
+        assert queue.domains["site-sample.com"].removed == []
+        assert await _addresses(session, domain) == ["here@site-sample.com"]
 
     async def test_unknown_and_foreign_domains_are_named(
         self, session: AsyncSession, web: dict[str, str]
@@ -248,11 +255,15 @@ class TestWhatStays:
 
 class TestTheCommand:
     def test_a_domain_is_printed_before_and_after(self, capsys: pytest.CaptureFixture[str]) -> None:
-        found = Refound(host="site.com", before=["here@site.com"], removed=["here@site.com"])
-        found.kept.append(("old@site.com", "По этому адресу уже есть письма"))
+        found = Refound(
+            host="site-sample.com",
+            before=["here@site-sample.com"],
+            removed=["here@site-sample.com"],
+        )
+        found.kept.append(("old@site-sample.com", "По этому адресу уже есть письма"))
         contact_refind._print_domain(found, write=False)
         said = capsys.readouterr().out
-        assert "было:      here@site.com" in said
+        assert "было:      here@site-sample.com" in said
         assert "поиск не дошёл до домена" in said
 
     async def test_show_says_it_wrote_nothing(
@@ -276,16 +287,21 @@ class TestTheCommand:
         self, capsys: pytest.CaptureFixture[str]
     ) -> None:
         contact = Candidate(
-            "info@site.com", ContactSource.PAGE, page_url="https://site.com/contact/"
+            "info@site-sample.com", ContactSource.PAGE, page_url="https://site-sample.com/contact/"
         )
-        result = LadderResult(host="site.com", status=ContactStatus.FOUND, contact=contact)
+        result = LadderResult(host="site-sample.com", status=ContactStatus.FOUND, contact=contact)
         found = Refound(
-            host="site.com", before=["here@site.com"], result=result, removed=["here@site.com"]
+            host="site-sample.com",
+            before=["here@site-sample.com"],
+            result=result,
+            removed=["here@site-sample.com"],
         )
         contact_refind._print_domain(found, write=True)
         said = capsys.readouterr().out
-        assert "станет:    info@site.com (страница: https://site.com/contact/)" in said
-        assert "снят:   here@site.com" in said
+        assert (
+            "станет:    info@site-sample.com (страница: https://site-sample.com/contact/)" in said
+        )
+        assert "снят:   here@site-sample.com" in said
 
     async def test_write_says_what_was_written(
         self, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
@@ -296,7 +312,7 @@ class TestTheCommand:
 
         monkeypatch.setattr(contact_refind, "search_contacts", search)
         monkeypatch.setattr(contact_refind, "check_storage", lambda: None)
-        args = argparse.Namespace(hosts=["site.com"], yes=True, browser=False)
+        args = argparse.Namespace(hosts=["site-sample.com"], yes=True, browser=False)
 
         assert await contact_refind.cmd_contacts_refind(args) == 0
 
@@ -307,7 +323,7 @@ class TestLastTry:
     async def test_the_queue_knows_the_last_try(self, session: AsyncSession) -> None:
         """Очередь команды — очередь общего поиска: последний шанс сайту
         ответить она называет так же (`attempts.last_tries`)."""
-        domain = await make_donor(session, "site.com")
+        domain = await make_donor(session, "site-sample.com")
         await session.execute(
             update(DonorModel)
             .where(DonorModel.domain_id == domain.id)
@@ -317,5 +333,5 @@ class TestLastTry:
                 contact_attempted_at=datetime.now(UTC),
             )
         )
-        queue = NamedDomains(session, ["site.com"], write=False)
-        assert await queue.last_tries(["site.com"]) == {"site.com"}
+        queue = NamedDomains(session, ["site-sample.com"], write=False)
+        assert await queue.last_tries(["site-sample.com"]) == {"site-sample.com"}

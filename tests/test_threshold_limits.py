@@ -32,8 +32,8 @@ EVERY = {**LIMITS, **RULE_LIMITS}
 
 @pytest.fixture
 async def token(make_user: MakeUser, sign_in: SignIn) -> str:
-    await make_user("пороги@site.com", role=UserRole.ADMIN)
-    return await sign_in("пороги@site.com")
+    await make_user("пороги@site-sample.com", role=UserRole.ADMIN)
+    return await sign_in("пороги@site-sample.com")
 
 
 class TestLimitsAreOnePlace:

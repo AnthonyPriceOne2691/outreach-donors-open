@@ -138,8 +138,8 @@ async def test_the_route_gives_the_file_to_a_viewer(
 ) -> None:
     await session.commit()
     assert (await client.get("/api/advertisers/pending/export")).status_code == 403
-    await make_user("спорные@site.com", role=UserRole.OPERATOR)
-    token = await sign_in("спорные@site.com")
+    await make_user("спорные@site-sample.com", role=UserRole.OPERATOR)
+    token = await sign_in("спорные@site-sample.com")
 
     answer = await client.get("/api/advertisers/pending/export", headers=bearer(token))
 

@@ -59,8 +59,8 @@ async def _drafted(
 
 
 async def _admin(make_user: MakeUser, sign_in: SignIn) -> str:
-    await make_user("админ@site.com", role=UserRole.ADMIN)
-    return await sign_in("админ@site.com")
+    await make_user("админ@site-sample.com", role=UserRole.ADMIN)
+    return await sign_in("админ@site-sample.com")
 
 
 @pytest.mark.usefixtures("no_caps")
@@ -92,7 +92,7 @@ class TestDecisions:
         assert rejected.status_code == 200, rejected.text
         shown = rejected.json()
         assert (shown["status"], shown["reject_reason"]) == ("rejected", "тон не тот")
-        assert shown["decided_by"] == "админ@site.com"
+        assert shown["decided_by"] == "админ@site-sample.com"
         assert (again.status_code, send.status_code) == (409, 409)
         audit = await session.scalar(
             select(AuditLogModel).where(AuditLogModel.action == AuditAction.AGENT_DRAFT_DECIDED)
@@ -185,7 +185,7 @@ class TestDecisions:
         assert (draft.status, draft.edited, draft.decided_by) == (
             DraftStatus.SENT,
             False,
-            "админ@site.com",
+            "админ@site-sample.com",
         )
 
     async def test_answer_from_the_thread_closes_the_draft(
@@ -256,8 +256,8 @@ class TestDecisions:
     ) -> None:
         donors_with(monkeypatch, brief=briefed(Brief(meta={"situation": "asks_price"})))
         draft = await _drafted(session, conversation[1].id, _DOUBT)
-        await make_user("смотрит@site.com", role=UserRole.OPERATOR)
-        token = await sign_in("смотрит@site.com")
+        await make_user("смотрит@site-sample.com", role=UserRole.OPERATOR)
+        token = await sign_in("смотрит@site-sample.com")
 
         waiting = await client.get("/api/agent/drafts", headers=bearer(token))
         ready = await client.get("/api/agent/drafts?status=drafted", headers=bearer(token))

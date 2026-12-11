@@ -43,47 +43,47 @@ class TestLoginAttempts:
     def test_limit_is_reached_and_then_refuses(self) -> None:
         counter = LoginAttempts(limit=3)
         for _ in range(3):
-            counter.failed("email:ivan@site.com", now=NOW)
+            counter.failed("email:ivan@site-sample.com", now=NOW)
 
         with pytest.raises(TooManyAttemptsError, match="Повторите через"):
-            counter.check("email:ivan@site.com", now=NOW)
+            counter.check("email:ivan@site-sample.com", now=NOW)
 
     def test_window_moves(self) -> None:
         """Окно скользящее: минуту спустя старые попытки не считаются."""
         counter = LoginAttempts(limit=3)
         for _ in range(3):
-            counter.failed("email:ivan@site.com", now=NOW)
+            counter.failed("email:ivan@site-sample.com", now=NOW)
 
-        counter.check("email:ivan@site.com", now=NOW + timedelta(minutes=1, seconds=1))
+        counter.check("email:ivan@site-sample.com", now=NOW + timedelta(minutes=1, seconds=1))
 
     def test_keys_do_not_mix(self) -> None:
         counter = LoginAttempts(limit=2)
-        counter.failed("email:ivan@site.com", "addr:1.2.3.4", now=NOW)
-        counter.failed("email:ivan@site.com", "addr:1.2.3.4", now=NOW)
+        counter.failed("email:ivan@site-sample.com", "addr:1.2.3.4", now=NOW)
+        counter.failed("email:ivan@site-sample.com", "addr:1.2.3.4", now=NOW)
 
         # Перебор по чужой почте с того же адреса ловится адресом,
         # хотя у этой почты попыток ещё не было.
         with pytest.raises(TooManyAttemptsError):
-            counter.check("email:другой@site.com", "addr:1.2.3.4", now=NOW)
+            counter.check("email:другой@site-sample.com", "addr:1.2.3.4", now=NOW)
 
     def test_success_clears_the_count(self) -> None:
         counter = LoginAttempts(limit=2)
-        counter.failed("email:ivan@site.com", now=NOW)
-        counter.succeeded("email:ivan@site.com")
-        counter.failed("email:ivan@site.com", now=NOW)
+        counter.failed("email:ivan@site-sample.com", now=NOW)
+        counter.succeeded("email:ivan@site-sample.com")
+        counter.failed("email:ivan@site-sample.com", now=NOW)
 
-        counter.check("email:ivan@site.com", now=NOW)
+        counter.check("email:ivan@site-sample.com", now=NOW)
 
     def test_old_records_do_not_pile_up(self) -> None:
         """Счётчик живёт столько же, сколько процесс: без уборки словарь
         растёт на каждую новую почту и не уменьшается никогда."""
         counter = LoginAttempts(limit=5)
         for i in range(100):
-            counter.failed(f"email:{i}@site.com", now=NOW)
+            counter.failed(f"email:{i}@site-sample.com", now=NOW)
 
         later = NOW + timedelta(minutes=2)
         for i in range(100):
-            counter.check(f"email:{i}@site.com", now=later)
+            counter.check(f"email:{i}@site-sample.com", now=later)
 
         assert counter.tracked == 0
 
@@ -114,7 +114,7 @@ class TestAdministration:
         admin = await _admin(session)
 
         user, password = await create_user(
-            session, email="новичок@site.com", role=UserRole.OPERATOR, author=actor_of(admin)
+            session, email="новичок@site-sample.com", role=UserRole.OPERATOR, author=actor_of(admin)
         )
 
         assert verify_password(password, user.password_hash)
@@ -123,10 +123,10 @@ class TestAdministration:
     async def test_one_time_passwords_differ(self, session: AsyncSession) -> None:
         admin = await _admin(session)
         _, first = await create_user(
-            session, email="первый@site.com", role=UserRole.OPERATOR, author=actor_of(admin)
+            session, email="первый@site-sample.com", role=UserRole.OPERATOR, author=actor_of(admin)
         )
         _, second = await create_user(
-            session, email="второй@site.com", role=UserRole.OPERATOR, author=actor_of(admin)
+            session, email="второй@site-sample.com", role=UserRole.OPERATOR, author=actor_of(admin)
         )
         assert first != second
 
@@ -154,7 +154,7 @@ class TestAdministration:
         """Отключённый админ выглядит как запасной, но войти не может —
         и если считать его, сервис останется без единого действующего."""
         admin = await _admin(session)
-        second = await make_user("запасной@site.com", role=UserRole.ADMIN)
+        second = await make_user("запасной@site-sample.com", role=UserRole.ADMIN)
         await update_access(session, user_id=second.id, author=actor_of(admin), is_active=False)
 
         with pytest.raises(LastAdminError):
@@ -166,7 +166,7 @@ class TestAdministration:
         self, session: AsyncSession, make_user: MakeUser
     ) -> None:
         admin = await _admin(session)
-        operator = await make_user("оператор@site.com", role=UserRole.OPERATOR)
+        operator = await make_user("оператор@site-sample.com", role=UserRole.OPERATOR)
 
         await update_access(session, user_id=operator.id, author=actor_of(admin), is_active=False)
 
@@ -177,7 +177,7 @@ class TestAdministration:
         self, session: AsyncSession, make_user: MakeUser
     ) -> None:
         admin = await _admin(session)
-        await make_user("второй@site.com", role=UserRole.ADMIN)
+        await make_user("второй@site-sample.com", role=UserRole.ADMIN)
 
         with pytest.raises(SelfLockoutError, match="самого себя"):
             await update_access(
@@ -202,7 +202,7 @@ class TestAdministration:
     ) -> None:
         """Отобрать право у другого админа можно: управлять учётками остаётся кому."""
         admin = await _admin(session)
-        second = await make_user("второй@site.com", role=UserRole.ADMIN)
+        second = await make_user("второй@site-sample.com", role=UserRole.ADMIN)
 
         await update_access(
             session, user_id=second.id, author=actor_of(admin), permissions={"users": False}
@@ -227,7 +227,7 @@ class TestAdministration:
         Счёт по роли видел двоих и пропускал — раздел запирался (аудит 10.10.2026)."""
         admin = await _admin(session)
         hollow = await make_user(
-            "без-права@site.com", role=UserRole.ADMIN, permissions={"users": False}
+            "без-права@site-sample.com", role=UserRole.ADMIN, permissions={"users": False}
         )
 
         with pytest.raises(LastAdminError, match="заводить учётки"):
@@ -242,7 +242,7 @@ class TestAdministration:
         """И в обратную сторону: оператору с `{"users": true}` раздел открыт — он
         запасной, и разжаловать единственного админа по роли при нём можно."""
         admin = await _admin(session)
-        keeper = await make_user("хранитель@site.com", permissions={"users": True})
+        keeper = await make_user("хранитель@site-sample.com", permissions={"users": True})
 
         await update_access(
             session, user_id=admin.id, author=actor_of(keeper), role=UserRole.OPERATOR
@@ -254,7 +254,7 @@ class TestAdministration:
     async def test_own_password_change_clears_the_one_time_flag(
         self, session: AsyncSession, make_user: MakeUser, jwt_secret: None
     ) -> None:
-        user = await make_user("ivan@site.com", must_change_password=True)
+        user = await make_user("ivan@site-sample.com", must_change_password=True)
         before = user.password_hash
 
         token = await change_own_password(
@@ -371,7 +371,7 @@ class TestAdminConfirmation:
 async def _admin(session: AsyncSession) -> UserModel:
     repository = AccessRepository(session)
     user = await repository.create(
-        email="админ@site.com", password="пароль-для-теста", role=UserRole.ADMIN
+        email="админ@site-sample.com", password="пароль-для-теста", role=UserRole.ADMIN
     )
     await session.commit()
     return user

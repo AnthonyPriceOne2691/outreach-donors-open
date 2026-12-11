@@ -110,14 +110,14 @@ async def letter(session: AsyncSession, filled_legal: None) -> MessageModel:
 
 @pytest.fixture
 async def admin_token(make_user: MakeUser, sign_in: SignIn) -> str:
-    await make_user("админ@site.com", role=UserRole.ADMIN)
-    return await sign_in("админ@site.com")
+    await make_user("админ@site-sample.com", role=UserRole.ADMIN)
+    return await sign_in("админ@site-sample.com")
 
 
 @pytest.fixture
 async def operator_token(make_user: MakeUser, sign_in: SignIn) -> str:
-    await make_user("оператор@site.com", role=UserRole.OPERATOR)
-    return await sign_in("оператор@site.com")
+    await make_user("оператор@site-sample.com", role=UserRole.OPERATOR)
+    return await sign_in("оператор@site-sample.com")
 
 
 def _path(path: str, letter: MessageModel) -> str:
@@ -169,8 +169,10 @@ class TestWhoIsLetIn:
         letter: MessageModel,
     ) -> None:
         """Точечное право поверх роли — то, ради чего оно и заведено."""
-        await make_user("правка@site.com", role=UserRole.OPERATOR, permissions={"send": True})
-        token = await sign_in("правка@site.com")
+        await make_user(
+            "правка@site-sample.com", role=UserRole.OPERATOR, permissions={"send": True}
+        )
+        token = await sign_in("правка@site-sample.com")
 
         response = await client.post(f"/api/letters/{letter.id}/skip", headers=bearer(token))
 

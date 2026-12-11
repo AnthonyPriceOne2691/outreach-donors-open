@@ -284,8 +284,8 @@ class TestScreen:
         box = await make_sender(session, "a@mail.example.test")
         session.add(_row("mail.example.test", stage=Stage.DONORS, daily_limit=30))
         await _sent_letters(session, box, count=2)
-        await make_user("админ@site.com", role=UserRole.ADMIN)  # type: ignore[operator]
-        token = await sign_in("админ@site.com")  # type: ignore[operator]
+        await make_user("админ@site-sample.com", role=UserRole.ADMIN)  # type: ignore[operator]
+        token = await sign_in("админ@site-sample.com")  # type: ignore[operator]
 
         response = await client.get("/api/senders", headers=bearer(token))
 
@@ -312,8 +312,8 @@ class TestScreen:
         «не прочитана», а не «0 из 0». У прочитанных имени нет."""
         monkeypatch.setitem(cfg.DIRECTION_LIMITS, "sales", 0)
         monkeypatch.setattr(cfg, "UNREAD_LIMITS", frozenset({"OUTREACH_SALES_DAILY_LIMIT"}))
-        await make_user("админ@site.com", role=UserRole.ADMIN)  # type: ignore[operator]
-        token = await sign_in("админ@site.com")  # type: ignore[operator]
+        await make_user("админ@site-sample.com", role=UserRole.ADMIN)  # type: ignore[operator]
+        token = await sign_in("админ@site-sample.com")  # type: ignore[operator]
 
         response = await client.get("/api/senders", headers=bearer(token))
 

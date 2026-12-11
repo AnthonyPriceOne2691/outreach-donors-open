@@ -176,7 +176,7 @@ class TestHand:
         self, session: AsyncSession, monkeypatch: pytest.MonkeyPatch, auto: list[int]
     ) -> None:
         first, second = await _answers(session, monkeypatch, QUESTION, INTERESTED)
-        first.reviewed_by, first.reviewed_at = "анна@site.com", NOW
+        first.reviewed_by, first.reviewed_at = "анна@site-sample.com", NOW
         first.model_parse = {"stage": "advertisers"}  # прочитан раньше: проход берёт только второй
         await session.commit()
 
@@ -239,6 +239,6 @@ class TestHumanOverModel:
 
         assert taken.status_code == 200, taken.text
         await session.refresh(reply)
-        assert reply.reviewed_by == "анна@site.com"  # решение человека — поверх модели
+        assert reply.reviewed_by == "анна@site-sample.com"  # решение человека — поверх модели
         count = await session.scalar(select(func.count()).select_from(LeadKommoModel))
         assert count == 1

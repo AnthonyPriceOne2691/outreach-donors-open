@@ -47,7 +47,7 @@ function crawl(overrides: Partial<CrawlRow>): CrawlRow {
     articles: 300,
     links: null,
     resumes: 0,
-    requested_by: 'claude@site.com',
+    requested_by: 'claude@site-sample.com',
     created_at: '2026-10-06T15:00:00Z',
     finished_at: null,
     reason: null,

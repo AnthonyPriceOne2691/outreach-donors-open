@@ -61,7 +61,7 @@ class Site:
         self.default = default
 
     def __call__(self, request: httpx.Request) -> httpx.Response:
-        if request.url.host not in ("site.com", "www.site.com"):
+        if request.url.host not in ("site-sample.com", "www.site-sample.com"):
             return httpx.Response(404, request=request)  # RDAP и прочие чужие хосты
         reply = self.pages.get(request.url.path, self.default)
         if reply == DOWN:
@@ -94,13 +94,13 @@ async def _find(site: Site, paid: Paid, *, last_try: bool = False) -> LadderResu
     async with httpx.AsyncClient(transport=httpx.MockTransport(site)) as http:
         watch(http)
         ladder = ContactLadder(http, provider=paid, silence=current_silence)
-        with traced("site.com"):
-            return await ladder.find("site.com", last_try=last_try)
+        with traced("site-sample.com"):
+            return await ladder.find("site-sample.com", last_try=last_try)
 
 
 class TestTheLadderHearsSilence:
     async def test_silent_site_is_no_answer_and_not_paid_for(self) -> None:
-        paid = Paid(("editor@site.com",))
+        paid = Paid(("editor@site-sample.com",))
         result = await _find(Site(default=DOWN), paid)
         assert result.status is ContactStatus.NO_ANSWER
         assert result.reason == "нет ответа: обрыв или таймаут"
@@ -109,9 +109,9 @@ class TestTheLadderHearsSilence:
     async def test_the_last_try_pays_even_for_silence(self) -> None:
         """Платному сервису живой сайт не нужен, а «не ответил» часто значит,
         что сайт молча режет адрес нашего сервера."""
-        paid = Paid(("editor@site.com",))
+        paid = Paid(("editor@site-sample.com",))
         result = await _find(Site(default=SLOW), paid, last_try=True)
-        assert paid.calls == ["site.com"]
+        assert paid.calls == ["site-sample.com"]
         assert result.status is ContactStatus.FOUND
 
     @pytest.mark.parametrize("code", [429, 500, 503])
@@ -128,7 +128,7 @@ class TestTheLadderHearsSilence:
         paid = Paid()
         result = await _find(Site(default=code), paid)
         assert result.status is ContactStatus.NOT_FOUND
-        assert paid.calls == ["site.com"]
+        assert paid.calls == ["site-sample.com"]
 
     async def test_walk_cut_on_the_contact_page_is_silence(self) -> None:
         """Адрес лежит на странице контактов: платить за худший, пока лучший
@@ -143,21 +143,21 @@ class TestTheLadderHearsSilence:
         paid = Paid()
         result = await _find(Site({"/": HOME, "/privacy/": SLOW}), paid)
         assert result.status is ContactStatus.NOT_FOUND
-        assert paid.calls == ["site.com"]
+        assert paid.calls == ["site-sample.com"]
 
     async def test_open_site_without_contacts_is_an_answer(self) -> None:
         paid = Paid()
         result = await _find(Site({"/": NOTHING}), paid)
         assert result.status is ContactStatus.NOT_FOUND
-        assert paid.calls == ["site.com"]
+        assert paid.calls == ["site-sample.com"]
 
     async def test_without_the_hook_the_ladder_is_as_before(self) -> None:
         """Прогон по файлу крючка не даёт: там своё правило повтора."""
         paid = Paid()
         async with httpx.AsyncClient(transport=httpx.MockTransport(Site(default=DOWN))) as http:
-            result = await ContactLadder(http, provider=paid).find("site.com")
+            result = await ContactLadder(http, provider=paid).find("site-sample.com")
         assert result.status is ContactStatus.NOT_FOUND
-        assert paid.calls == ["site.com"]
+        assert paid.calls == ["site-sample.com"]
 
 
 class TestTheTraceMidPass:
@@ -166,16 +166,16 @@ class TestTheTraceMidPass:
     следующим запросом или при закрытии следа: последний ещё «ждёт»."""
 
     async def test_a_lone_request_without_a_reply_is_silence(self) -> None:
-        trace = SiteTrace.of("site.com")
-        trace.sent(httpx.URL("https://site.com/"))
+        trace = SiteTrace.of("site-sample.com")
+        trace.sent(httpx.URL("https://site-sample.com/"))
         assert trace.silence() == "нет ответа: обрыв или таймаут"
 
     async def test_a_contact_page_without_a_reply_is_silence(self) -> None:
-        trace = SiteTrace.of("site.com")
-        trace.sent(httpx.URL("https://site.com/"))
-        home = httpx.Request("GET", "https://site.com/")
+        trace = SiteTrace.of("site-sample.com")
+        trace.sent(httpx.URL("https://site-sample.com/"))
+        home = httpx.Request("GET", "https://site-sample.com/")
         trace.received(httpx.Response(200, html=NOTHING, request=home))
-        trace.sent(httpx.URL("https://site.com/contact/"))
+        trace.sent(httpx.URL("https://site-sample.com/contact/"))
         assert trace.silence() == "обход оборван на /contact/ — нет ответа: обрыв или таймаут"
 
 
@@ -197,7 +197,7 @@ class TestTheWholePass:
             "backend.features.contacts.search.guarded_client",
             lambda **_kw: httpx.AsyncClient(transport=httpx.MockTransport(site)),
         )
-        domain = await make_donor(session, "site.com")
+        domain = await make_donor(session, "site-sample.com")
 
         async def back_in_time(days: int) -> None:
             await session.execute(
@@ -213,8 +213,8 @@ class TestTheWholePass:
 
         assert [report.walked for report in reports] == [1, 1, 1, 1]
         assert [report.counters["no_answer"] for report in reports] == [1, 1, 1, 1]
-        assert paid.calls == ["site.com"], "платили не только в последний проход"
-        status, tries, reason = await _state(session, "site.com")
+        assert paid.calls == ["site-sample.com"], "платили не только в последний проход"
+        status, tries, reason = await _state(session, "site-sample.com")
         assert (status, tries) == (ContactStatus.NOT_FOUND, 0)
         assert reason is not None
         assert reason.startswith("сдались после 4 проходов без ответа")

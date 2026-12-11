@@ -249,8 +249,8 @@ async def test_offer_is_recomputed_for_a_queued_letter(session: AsyncSession) ->
 class TestScreen:
     @pytest.fixture
     async def token(self, make_user: MakeUser, sign_in: SignIn) -> str:
-        await make_user("админ@site.com", role=UserRole.ADMIN)
-        return await sign_in("админ@site.com")
+        await make_user("админ@site-sample.com", role=UserRole.ADMIN)
+        return await sign_in("админ@site-sample.com")
 
     async def _queued(self, session: AsyncSession) -> int:
         await priced_donor(session, DONOR)
@@ -640,8 +640,8 @@ class _Jobs:
 class TestTheButtonOfTheNicheTab:
     @pytest.fixture
     async def admin(self, make_user: MakeUser, sign_in: SignIn) -> tuple[UserModel, str]:
-        user = await make_user("админ@site.com", role=UserRole.ADMIN)
-        return user, await sign_in("админ@site.com")
+        user = await make_user("админ@site-sample.com", role=UserRole.ADMIN)
+        return user, await sign_in("админ@site-sample.com")
 
     async def test_each_tab_counts_and_sends_its_own_letters(
         self,

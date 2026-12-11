@@ -54,7 +54,7 @@ async function openUsers(routes: Record<string, unknown> = {}) {
     ...(routes as Record<string, never>),
   });
   renderWith(<AppRoutes />, '/users');
-  await screen.findByText('оператор@site.com');
+  await screen.findByText('оператор@site-sample.com');
   return recorded;
 }
 
@@ -62,13 +62,16 @@ describe('учётки', () => {
   it('показывает, кто не сменил разовый пароль', async () => {
     await openUsers();
 
-    const row = screen.getByText('новичок@site.com').closest('tr');
+    const row = screen.getByText('новичок@site-sample.com').closest('tr');
     expect(within(row as HTMLElement).getByText('не сменил разовый пароль')).toBeInTheDocument();
   });
 
   it('заводит учётку и показывает разовый пароль один раз', async () => {
     const issued = {
-      user: card({ ...OPERATOR, id: 9, email: 'новый@site.com' }, { must_change_password: true }),
+      user: card(
+        { ...OPERATOR, id: 9, email: 'новый@site-sample.com' },
+        { must_change_password: true },
+      ),
       password: 'SrSoH3WhmVXhaGxw',
       note: 'Пароль показан один раз. При входе система потребует его сменить.',
     };
@@ -76,13 +79,13 @@ describe('учётки', () => {
     const user = userEvent.setup();
 
     await user.click(screen.getByRole('button', { name: 'Завести учётку' }));
-    await user.type(await screen.findByLabelText('Почта'), 'новый@site.com');
+    await user.type(await screen.findByLabelText('Почта'), 'новый@site-sample.com');
     await user.click(screen.getByRole('button', { name: 'Завести' }));
 
     expect(await screen.findByText('SrSoH3WhmVXhaGxw')).toBeInTheDocument();
     expect(screen.getByText(/показан один раз/)).toBeInTheDocument();
     expect(recorded.calls.find((call) => call.method === 'POST')?.body).toEqual({
-      email: 'новый@site.com',
+      email: 'новый@site-sample.com',
       role: 'operator',
     });
 
@@ -102,7 +105,7 @@ describe('учётки', () => {
     });
     const user = userEvent.setup();
 
-    await user.click(screen.getByLabelText('Учётка оператор@site.com включена'));
+    await user.click(screen.getByLabelText('Учётка оператор@site-sample.com включена'));
     // Отключение — с подтверждением, и в нём сказано, что будет (аудит 09.10.2026).
     const ask = await screen.findByRole('dialog', { name: /^Отключить/, hidden: true });
     expect(within(ask).getByText(/перестанет пускать сразу/)).toBeInTheDocument();
@@ -120,12 +123,12 @@ describe('учётки', () => {
     const recorded = await openUsers();
     const user = userEvent.setup();
 
-    await user.click(screen.getByLabelText('Учётка оператор@site.com включена'));
+    await user.click(screen.getByLabelText('Учётка оператор@site-sample.com включена'));
     const ask = await screen.findByRole('dialog', { name: /^Отключить/, hidden: true });
     await user.click(within(ask).getByRole('button', { name: 'Отмена', hidden: true }));
 
     expect(patches(recorded.calls)).toHaveLength(0);
-    expect(screen.getByLabelText('Учётка оператор@site.com включена')).toBeChecked();
+    expect(screen.getByLabelText('Учётка оператор@site-sample.com включена')).toBeChecked();
   });
 
   it('неверный пароль админа — окно остаётся, отказ словами, правки нет', async () => {
@@ -139,14 +142,14 @@ describe('учётки', () => {
     });
     const user = userEvent.setup();
 
-    await user.click(screen.getByLabelText('Учётка оператор@site.com включена'));
+    await user.click(screen.getByLabelText('Учётка оператор@site-sample.com включена'));
     const ask = await confirmWith(user, /^Отключить/, 'Отключить');
 
     expect(await within(ask).findByText(refused)).toBeInTheDocument();
     // Сеанс цел: это не «входа нет», и окно ждёт пароль заново — набранный стёрт.
     expect(within(ask).getByLabelText('Ваш пароль')).toHaveValue('');
     expect(patches(recorded.calls)).toHaveLength(1);
-    expect(screen.getByLabelText('Учётка оператор@site.com включена')).toBeChecked();
+    expect(screen.getByLabelText('Учётка оператор@site-sample.com включена')).toBeChecked();
     expect(screen.queryByText('Вход для сотрудников')).not.toBeInTheDocument();
   });
 
@@ -154,7 +157,7 @@ describe('учётки', () => {
     const recorded = await openUsers();
     const user = userEvent.setup();
 
-    await user.click(screen.getByLabelText('Учётка оператор@site.com включена'));
+    await user.click(screen.getByLabelText('Учётка оператор@site-sample.com включена'));
     const ask = await screen.findByRole('dialog', { name: /^Отключить/, hidden: true });
     await user.click(within(ask).getByRole('button', { name: 'Отключить', hidden: true }));
 
@@ -170,7 +173,7 @@ describe('учётки', () => {
     });
     const user = userEvent.setup();
 
-    await user.click(screen.getByLabelText('Учётка оператор@site.com включена'));
+    await user.click(screen.getByLabelText('Учётка оператор@site-sample.com включена'));
     await confirmWith(user, /^Включить/, 'Включить');
 
     await waitFor(() => expect(patches(recorded.calls)).toHaveLength(1));
@@ -181,7 +184,7 @@ describe('учётки', () => {
     await openUsers();
     const user = userEvent.setup();
 
-    const row = screen.getByText('оператор@site.com').closest('tr');
+    const row = screen.getByText('оператор@site-sample.com').closest('tr');
     await user.click(within(row as HTMLElement).getByRole('button', { name: /Права/ }));
 
     // Переключатели прав — по роли, а не по подписи: подпись «Продажи» носит и группа меню.
@@ -202,7 +205,7 @@ describe('учётки', () => {
     });
     const user = userEvent.setup();
 
-    await user.click(screen.getByLabelText('Учётка админ@site.com включена'));
+    await user.click(screen.getByLabelText('Учётка админ@site-sample.com включена'));
     await confirmWith(user, /^Отключить/, 'Отключить');
 
     expect(await screen.findByText(/Попросите другого админа/)).toBeInTheDocument();
@@ -214,7 +217,7 @@ describe('учётки', () => {
     });
     const user = userEvent.setup();
 
-    await openRights(user, 'оператор@site.com');
+    await openRights(user, 'оператор@site-sample.com');
     await user.click(await screen.findByLabelText('Отправлять письма'));
     const ask = await screen.findByRole('dialog', { name: /^Изменить права/, hidden: true });
     expect(within(ask).getByText('«Отправлять письма» — выдать отдельно от роли.')).toBeTruthy();
@@ -234,7 +237,7 @@ describe('учётки', () => {
     const user = userEvent.setup();
 
     // Пункты есть у выбора роли каждой строки: берём список того, что открыли.
-    const field = screen.getByRole('textbox', { name: 'Роль оператор@site.com' });
+    const field = screen.getByRole('textbox', { name: 'Роль оператор@site-sample.com' });
     await user.click(field);
     const list = within(
       document.getElementById(field.getAttribute('aria-controls') ?? '') as HTMLElement,
@@ -261,7 +264,7 @@ describe('учётки', () => {
     });
     const user = userEvent.setup();
 
-    const row = screen.getByText('оператор@site.com').closest('tr');
+    const row = screen.getByText('оператор@site-sample.com').closest('tr');
     await user.click(within(row as HTMLElement).getByRole('button', { name: 'Сбросить пароль' }));
     const ask = await screen.findByRole('dialog', { name: /^Сбросить пароль/, hidden: true });
     expect(within(ask).getByText(/новый разовый покажется один раз/)).toBeInTheDocument();
@@ -281,7 +284,7 @@ describe('учётки', () => {
     await openUsers({ 'GET /api/users': { body: [card(ADMIN), off, card(NEWCOMER)] } });
     const user = userEvent.setup();
 
-    const row = screen.getByText('оператор@site.com').closest('tr') as HTMLElement;
+    const row = screen.getByText('оператор@site-sample.com').closest('tr') as HTMLElement;
     expect(within(row).queryByRole('button', { name: 'Права (0)' })).not.toBeInTheDocument();
     await user.click(within(row).getByRole('button', { name: 'Права не действуют' }));
 
@@ -295,7 +298,7 @@ describe('учётки', () => {
 
     // Своя почта есть и в шапке («Вошли как»): строка — та, что в таблице.
     const own = screen
-      .getAllByText('админ@site.com')
+      .getAllByText('админ@site-sample.com')
       .map((text) => text.closest('tr'))
       .find((found) => found !== null) as HTMLElement;
     expect(within(own).getByRole('link', { name: 'Сменить пароль' })).toHaveAttribute(
@@ -303,7 +306,7 @@ describe('учётки', () => {
       '/password',
     );
     expect(within(own).queryByRole('button', { name: 'Сбросить пароль' })).not.toBeInTheDocument();
-    const other = screen.getByText('оператор@site.com').closest('tr') as HTMLElement;
+    const other = screen.getByText('оператор@site-sample.com').closest('tr') as HTMLElement;
     expect(within(other).getByRole('button', { name: 'Сбросить пароль' })).toBeInTheDocument();
   });
 
@@ -319,7 +322,7 @@ describe('учётки', () => {
     });
     const user = userEvent.setup();
 
-    await openRights(user, 'админ@site.com');
+    await openRights(user, 'админ@site-sample.com');
     await user.click(await screen.findByLabelText('Заводить учётки'));
     await confirmWith(user, /^Изменить права/, 'Изменить');
 
@@ -328,7 +331,7 @@ describe('учётки', () => {
       { permissions: { users: false }, current_password: MINE },
     ]);
     await user.click(screen.getByRole('button', { name: 'Отмена', hidden: true }));
-    await openRights(user, 'админ@site.com');
+    await openRights(user, 'админ@site-sample.com');
     expect(await screen.findByLabelText('Заводить учётки')).toBeChecked();
   });
 
@@ -352,11 +355,11 @@ describe('учётки', () => {
     const user = userEvent.setup();
 
     // Вторая правка собирается из ответа на первую, а не из списка до неё (QA 10.10.2026).
-    await openRights(user, 'оператор@site.com');
+    await openRights(user, 'оператор@site-sample.com');
     await user.click(await screen.findByLabelText('Домены рассылки'));
     await confirmWith(user, /^Изменить права/, 'Изменить');
     await waitFor(() => expect(patches(recorded.calls)).toHaveLength(1));
-    await openRights(user, 'оператор@site.com');
+    await openRights(user, 'оператор@site-sample.com');
     await user.click(await screen.findByLabelText('Заводить учётки'));
     await confirmWith(user, /^Изменить права/, 'Изменить');
 

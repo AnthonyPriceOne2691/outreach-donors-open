@@ -81,8 +81,8 @@ def examples_pool() -> ExamplesPool:
 
 @pytest.fixture
 async def admin_token(make_user: MakeUser, sign_in: SignIn) -> str:
-    await make_user("админ@site.com", role=UserRole.ADMIN)
-    return await sign_in("админ@site.com")
+    await make_user("админ@site-sample.com", role=UserRole.ADMIN)
+    return await sign_in("админ@site-sample.com")
 
 
 @pytest.fixture

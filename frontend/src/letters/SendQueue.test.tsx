@@ -338,7 +338,7 @@ const RUNNING = {
   ...AUTOSEND,
   running: true,
   since: '2026-10-29T07:05:00Z',
-  started_by: 'отправитель@site.com',
+  started_by: 'отправитель@site-sample.com',
   sent: 3,
   state: 'ушло 1. ящики на паузе между письмами — ближайший освободится в 07:20 UTC',
   passed_at: '2026-10-29T07:10:00Z',
@@ -439,7 +439,9 @@ describe('очередь уходит сама', () => {
     const user = userEvent.setup();
 
     expect(
-      await screen.findByText(/^Очередь уходит сама с .* · включил отправитель@site.com · ушло 3$/),
+      await screen.findByText(
+        /^Очередь уходит сама с .* · включил отправитель@site-sample.com · ушло 3$/,
+      ),
     ).toBeInTheDocument();
     // Время в словах прохода — по часам смотрящего, как момент прохода перед ними, и без «UTC»:
     // строка в двух поясах читалась так, будто ящик освободился раньше прохода (12.11.2026).

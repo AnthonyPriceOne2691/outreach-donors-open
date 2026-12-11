@@ -31,13 +31,13 @@ class TestNotForLetters:
     @pytest.mark.parametrize(
         "email",
         [
-            "data-protection@site.com",
-            "data.protection@site.com",
+            "data-protection@site-sample.com",
+            "data.protection@site-sample.com",
             "datenschutz@zeitung.de",
             "protecciondedatos@versicherung.es",
-            "copyright@site.com",
-            "opt-out@site.com",
-            "d.p.o@site.com",
+            "copyright@site-sample.com",
+            "opt-out@site-sample.com",
+            "d.p.o@site-sample.com",
         ],
     )
     def test_legal_departments_on_any_domain(self, email: str) -> None:
@@ -51,21 +51,21 @@ class TestNotForLetters:
             "unknown@email.com",
             "beispiel@email.com",
             "max.mustermann@firma.de",
-            "first_name@site.com",
+            "first_name@site-sample.com",
         ],
     )
     def test_samples_from_the_page(self, email: str) -> None:
         assert rejection_reason(email) is not None
 
     def test_bare_email_is_still_a_sample(self) -> None:
-        assert rejection_reason("email@site.com") is not None
+        assert rejection_reason("email@site-sample.com") is not None
 
     @pytest.mark.parametrize(
         "email",
         [
-            "editor@site.com",
+            "editor@site-sample.com",
             "anna.mueller@zeitung.de",
-            "dpo-team-lead@site.com",
+            "dpo-team-lead@site-sample.com",
             "e-mail@firma.de",
             "e.mail@firma.de",
         ],
@@ -78,39 +78,43 @@ class TestNotForLetters:
 
 
 def _legal(email: str, kind: PageKind = PageKind.LEGAL) -> Candidate:
-    return Candidate(email, ContactSource.PAGE, kind, page_url="https://site.com/privacy/")
+    return Candidate(email, ContactSource.PAGE, kind, page_url="https://site-sample.com/privacy/")
 
 
 class TestLegalPages:
     def test_foreign_address_on_a_legal_page_is_not_the_editor(self) -> None:
-        assert foreign_on_legal_page(_legal("office@dataagency-sample.hr"), site_host="site.com")
+        assert foreign_on_legal_page(
+            _legal("office@dataagency-sample.hr"), site_host="site-sample.com"
+        )
 
-    @pytest.mark.parametrize("email", ["owner@site.com", "owner@mail.site.com", "owner@gmail.com"])
+    @pytest.mark.parametrize(
+        "email", ["owner@site-sample.com", "owner@mail.site-sample.com", "owner@gmail.com"]
+    )
     def test_own_domain_and_free_mail_stay(self, email: str) -> None:
         """У маленьких сайтов в политике стоит ящик владельца — на своём домене
         или на бесплатной почте."""
-        assert foreign_on_legal_page(_legal(email), site_host="site.com") is None
+        assert foreign_on_legal_page(_legal(email), site_host="site-sample.com") is None
 
     def test_operator_on_the_about_page_stays(self) -> None:
         """Impressum и «о нас» — не такие: там сторонний адрес — обычно
         оператор сайта, материнская компания."""
         about = _legal("info@verlag.example.de", kind=PageKind.ABOUT)
-        assert foreign_on_legal_page(about, site_host="site.com") is None
+        assert foreign_on_legal_page(about, site_host="site-sample.com") is None
 
     def test_paid_step_addresses_are_not_judged_by_page(self) -> None:
         paid = Candidate("info@other.example.org", ContactSource.PROVIDER, PageKind.LEGAL)
-        assert foreign_on_legal_page(paid, site_host="site.com") is None
+        assert foreign_on_legal_page(paid, site_host="site-sample.com") is None
 
 
 class TestCookiePages:
     @pytest.mark.parametrize("path", ["/cookie-policy/", "/cookies/", "/cookie-notice"])
     def test_cookie_page_is_a_legal_page(self, path: str) -> None:
         """Без «legal» в пути страница о cookie считалась главной (ревью #144)."""
-        assert kind_of(f"https://site.com{path}") is PageKind.LEGAL
+        assert kind_of(f"https://site-sample.com{path}") is PageKind.LEGAL
 
     def test_cookie_page_is_not_guessed(self) -> None:
         """Узнаётся, но обход за ней не ходит: адресов редакции там нет."""
-        assert not [url for url, _ in slug_urls("https://site.com") if "cookie" in url]
+        assert not [url for url, _ in slug_urls("https://site-sample.com") if "cookie" in url]
 
 
 class Site:
@@ -118,7 +122,7 @@ class Site:
         self.pages = pages
 
     def __call__(self, request: httpx.Request) -> httpx.Response:
-        body = self.pages.get(request.url.path) if request.url.host == "site.com" else None
+        body = self.pages.get(request.url.path) if request.url.host == "site-sample.com" else None
         if body is None:
             return httpx.Response(404, text="нет", request=request)
         return httpx.Response(200, html=body, request=request)
@@ -137,7 +141,7 @@ class TestTheLadder:
     async def test_regulator_from_the_privacy_page_is_not_a_contact(self) -> None:
         site = Site({"/": HOME, "/privacy-policy/": _page("office@dataagency-sample.hr")})
         async with httpx.AsyncClient(transport=httpx.MockTransport(site)) as http:
-            result = await ContactLadder(http).find("site.com")
+            result = await ContactLadder(http).find("site-sample.com")
         assert result.status is ContactStatus.NOT_FOUND
         assert [email for email, _ in result.rejected] == ["office@dataagency-sample.hr"]
         assert "регулятор или юрист" in result.rejected[0][1]
@@ -145,7 +149,7 @@ class TestTheLadder:
     async def test_owner_mailbox_from_the_privacy_page_is_found(self) -> None:
         site = Site({"/": HOME, "/privacy-policy/": _page("owner@gmail.com")})
         async with httpx.AsyncClient(transport=httpx.MockTransport(site)) as http:
-            result = await ContactLadder(http).find("site.com")
+            result = await ContactLadder(http).find("site-sample.com")
         assert result.contact is not None
         assert result.contact.email == "owner@gmail.com"
 
@@ -160,7 +164,7 @@ class TestTheLadder:
             }
         )
         async with httpx.AsyncClient(transport=httpx.MockTransport(site)) as http:
-            result = await ContactLadder(http).find("site.com")
+            result = await ContactLadder(http).find("site-sample.com")
         assert result.contact is not None
         assert result.contact.email == "hello@studio-partners-sample.net"
         assert result.rejected == ()

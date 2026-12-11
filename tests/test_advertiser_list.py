@@ -38,8 +38,8 @@ SignIn = Callable[..., Awaitable[str]]
 
 @pytest.fixture
 async def token(make_user: MakeUser, sign_in: SignIn) -> str:
-    await make_user("список@site.com", role=UserRole.OPERATOR)
-    return await sign_in("список@site.com")
+    await make_user("список@site-sample.com", role=UserRole.OPERATOR)
+    return await sign_in("список@site-sample.com")
 
 
 async def _states(session: AsyncSession) -> dict[str, tuple[AddressState, OfferState]]:
@@ -312,8 +312,8 @@ class TestApi:
     async def test_only_with_the_right_to_look(
         self, client: AsyncClient, make_user: MakeUser, sign_in: SignIn
     ) -> None:
-        await make_user("без-просмотра@site.com", permissions={"view": False})
-        blind = await sign_in("без-просмотра@site.com")
+        await make_user("без-просмотра@site-sample.com", permissions={"view": False})
+        blind = await sign_in("без-просмотра@site-sample.com")
 
         for path in (
             "/api/advertisers/list",

@@ -46,7 +46,7 @@ def _named_target(url: str) -> str | None:
 
 
 def _shown_site(breadcrumb: object) -> str | None:
-    """Корень сайта из видимого адреса позиции: `https://www.site.com › blog` → `https://www.site.com/`.
+    """Корень сайта из видимого адреса позиции: `https://www.site-sample.com › blog` → `https://www.site-sample.com/`.
 
     Видимый адрес называет сайт, но не страницу: хвост у него приукрашен, собирать из него ссылку
     нельзя. Этого хватает: метрики и письма — про домен, а заголовок и описание позиция принесла

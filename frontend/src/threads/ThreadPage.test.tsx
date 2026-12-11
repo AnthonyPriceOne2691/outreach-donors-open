@@ -113,7 +113,7 @@ describe('карточка переписки', () => {
       {},
       {
         'PATCH /api/replies/7': {
-          body: { id: 7, reviewed_by: 'админ@site.com', stored_price: true },
+          body: { id: 7, reviewed_by: 'админ@site-sample.com', stored_price: true },
         },
       },
     );
@@ -135,7 +135,7 @@ describe('карточка переписки', () => {
       {},
       {
         'PATCH /api/replies/7': {
-          body: { id: 7, reviewed_by: 'админ@site.com', stored_price: false },
+          body: { id: 7, reviewed_by: 'админ@site-sample.com', stored_price: false },
         },
       },
     );
@@ -155,7 +155,12 @@ describe('карточка переписки', () => {
       {},
       {
         'PATCH /api/replies/7': {
-          body: { id: 7, reviewed_by: 'админ@site.com', stored_price: false, seller_answer: null },
+          body: {
+            id: 7,
+            reviewed_by: 'админ@site-sample.com',
+            stored_price: false,
+            seller_answer: null,
+          },
         },
       },
     );
@@ -205,7 +210,7 @@ describe('карточка переписки', () => {
         'PATCH /api/replies/7': {
           body: {
             id: 7,
-            reviewed_by: 'админ@site.com',
+            reviewed_by: 'админ@site-sample.com',
             stored_price: false,
             seller_answer: 'declines',
           },
@@ -324,10 +329,10 @@ describe('карточка переписки', () => {
 
   it('подтверждённый разбор называет, кто его подтвердил', async () => {
     await openThread({
-      incoming: [{ ...UNSURE, needs_review: false, reviewed_by: 'оператор@site.com' }],
+      incoming: [{ ...UNSURE, needs_review: false, reviewed_by: 'оператор@site-sample.com' }],
     });
 
-    expect(screen.getByText('подтвердил оператор@site.com')).toBeInTheDocument();
+    expect(screen.getByText('подтвердил оператор@site-sample.com')).toBeInTheDocument();
     expect(screen.queryByText('Цену подтверждает человек')).not.toBeInTheDocument();
   });
 
@@ -500,7 +505,7 @@ describe('ответ рекламодателя', () => {
       'POST /api/replies/21/lead': {
         body: {
           id: 21,
-          reviewed_by: 'админ@site.com',
+          reviewed_by: 'админ@site-sample.com',
           reviewed_at: '2026-09-24T16:00:00Z',
           handoff: 'queued',
         },

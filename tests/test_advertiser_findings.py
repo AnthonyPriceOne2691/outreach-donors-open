@@ -254,8 +254,8 @@ async def test_a_donor_crawled_without_candidates_found_nothing(session: AsyncSe
 
 @pytest.fixture
 async def token(make_user: MakeUser, sign_in: SignIn) -> str:
-    await make_user("находки@site.com", role=UserRole.OPERATOR)
-    return await sign_in("находки@site.com")
+    await make_user("находки@site-sample.com", role=UserRole.OPERATOR)
+    return await sign_in("находки@site-sample.com")
 
 
 async def test_the_screen_gets_findings_of_each_donor_and_together(

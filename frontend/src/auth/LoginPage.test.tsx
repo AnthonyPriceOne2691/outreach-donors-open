@@ -26,12 +26,12 @@ describe('вход', () => {
     const recorded = serve({ 'POST /api/auth/login': { body: signedIn(ADMIN) }, ...HOME_ROUTES });
     renderWith(<AppRoutes />, '/login');
 
-    await enter('админ@site.com', 'пароль-для-теста');
+    await enter('админ@site-sample.com', 'пароль-для-теста');
 
     expect(await screen.findByText(/Вошли как/)).toBeInTheDocument();
     expect(localStorage.getItem(TOKEN_KEY)).toBe(signedIn(ADMIN).token);
     expect(recorded.calls[0]?.body).toEqual({
-      email: 'админ@site.com',
+      email: 'админ@site-sample.com',
       password: 'пароль-для-теста',
     });
   });
@@ -42,7 +42,7 @@ describe('вход', () => {
     });
     renderWith(<AppRoutes />, '/login');
 
-    await enter('админ@site.com', 'мимо');
+    await enter('админ@site-sample.com', 'мимо');
 
     expect(await screen.findByText('Неверная почта или пароль')).toBeInTheDocument();
     expect(localStorage.getItem(TOKEN_KEY)).toBeNull();
@@ -58,7 +58,7 @@ describe('вход', () => {
     });
     renderWith(<AppRoutes />, '/login');
 
-    await enter('админ@site.com', 'мимо');
+    await enter('админ@site-sample.com', 'мимо');
 
     expect(await screen.findByText('Подождите')).toBeInTheDocument();
     expect(screen.getByText(/Повторите через 59/)).toBeInTheDocument();
@@ -70,7 +70,7 @@ describe('вход', () => {
     });
     renderWith(<AppRoutes />, '/login');
 
-    await enter('админ@site.com', 'мимо');
+    await enter('админ@site-sample.com', 'мимо');
 
     expect(await screen.findByText('Неверная почта или пароль')).toBeInTheDocument();
     expect(screen.queryByText('Сеанс закончился')).not.toBeInTheDocument();
@@ -80,7 +80,7 @@ describe('вход', () => {
     serve({ 'POST /api/auth/login': { body: signedIn(NEWCOMER) } });
     renderWith(<AppRoutes />, '/login');
 
-    await enter('новичок@site.com', 'разовый');
+    await enter('новичок@site-sample.com', 'разовый');
 
     await waitFor(() => {
       expect(screen.getByText('Смена пароля')).toBeInTheDocument();
@@ -132,7 +132,7 @@ describe('вход после оборванного сеанса', () => {
   it('выход кнопкой — без объяснений: человек вышел сам', async () => {
     serve({ 'POST /api/auth/login': { body: signedIn(ADMIN) }, ...HOME_ROUTES });
     renderWith(<AppRoutes />, '/login');
-    await enter('админ@site.com', 'пароль-для-теста');
+    await enter('админ@site-sample.com', 'пароль-для-теста');
 
     await userEvent.setup().click(await screen.findByRole('button', { name: 'Выйти' }));
 

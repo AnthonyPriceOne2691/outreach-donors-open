@@ -11,7 +11,7 @@
 2. адрес на зоне в punycode (`.рф` = `xn--p1ai`) со страницы снимался обрубком
    `…@site.xn`: первая ветвь выражения зоны удовлетворялась на «xn»;
 3. адрес, склеенный с текстом, проходил проверку, если зона не из
-   `com|net|org`: `iklan@site.comuntuk`, `info@site.ruand` — такой зоны нет;
+   `com|net|org`: `iklan@site-sample.comuntuk`, `info@site.ruand` — такой зоны нет;
 4. ссылка, узнанная только по тексту («Support for Ukraine grows»), при
    адресе-статье получала вид «главная» и шла раньше угаданных слагов —
    восемь таких ссылок съедали бюджет, и до `/contact/` обход не доходил;
@@ -68,21 +68,21 @@ class TestJsonEscapesInScripts:
     def test_escaped_markup_does_not_leak_into_the_address(self) -> None:
         html = (
             '<html><body><script>window.__DATA__ = {"body": '
-            '"\\u003cp\\u003eWrite to \\u003ca href=\\"mailto:privacy@site.com\\"'
-            '\\u003eprivacy@site.com\\u003c/a\\u003e"};</script></body></html>'
+            '"\\u003cp\\u003eWrite to \\u003ca href=\\"mailto:privacy@site-sample.com\\"'
+            '\\u003eprivacy@site-sample.com\\u003c/a\\u003e"};</script></body></html>'
         )
-        assert extract_emails(html) == {"privacy@site.com"}
+        assert extract_emails(html) == {"privacy@site-sample.com"}
 
     def test_escaped_at_sign_is_an_address(self) -> None:
-        html = '<html><body><script>{"mail": "info\\u0040site.com"}</script></body></html>'
-        assert extract_emails(html) == {"info@site.com"}
+        html = '<html><body><script>{"mail": "info\\u0040site-sample.com"}</script></body></html>'
+        assert extract_emails(html) == {"info@site-sample.com"}
 
     def test_hex_escape_is_decoded_too(self) -> None:
-        html = "<html><body><script>var m = 'ads\\x40site.com';</script></body></html>"
-        assert extract_emails(html) == {"ads@site.com"}
+        html = "<html><body><script>var m = 'ads\\x40site-sample.com';</script></body></html>"
+        assert extract_emails(html) == {"ads@site-sample.com"}
 
     @pytest.mark.parametrize(
-        "email", ["u003eprivacy@site.com", "u002f995b2433a7014c708e4dcc@site.com"]
+        "email", ["u003eprivacy@site-sample.com", "u002f995b2433a7014c708e4dcc@site-sample.com"]
     )
     def test_escape_fragment_already_in_the_base_is_rejected(self, email: str) -> None:
         """Сохранённые раньше обрывки отсеиваются при сборке письма."""
@@ -90,7 +90,7 @@ class TestJsonEscapesInScripts:
         assert reason is not None
         assert "экранирован" in reason
 
-    @pytest.mark.parametrize("email", ["u0012345@university.edu", "u0099aa@site.com"])
+    @pytest.mark.parametrize("email", ["u0012345@university.edu", "u0099aa@site-sample.com"])
     def test_real_id_that_starts_like_an_escape_is_accepted(self, email: str) -> None:
         """Ревью #122: `u0012345` — живой идентификатор, а не обрывок `\\u00XX`.
 
@@ -119,7 +119,7 @@ class TestPunycodeZone:
 
     def test_ordinary_zone_still_stops_before_glued_digits(self) -> None:
         """Обратная сторона: хвост, слипшийся с обычной зоной, по-прежнему не берётся."""
-        assert extract_emails("<p>info@site.com2024</p>") == {"info@site.com"}
+        assert extract_emails("<p>info@site-sample.com2024</p>") == {"info@site-sample.com"}
 
 
 class TestZoneMustExist:
@@ -128,11 +128,11 @@ class TestZoneMustExist:
     @pytest.mark.parametrize(
         "email",
         [
-            "iklan@site.comuntuk",
+            "iklan@site-sample.comuntuk",
             "redaksi@site.co.idyang",
-            "contacto@site.compara",
+            "contacto@site-sample.compara",
             "info@site.ruand",
-            "info@site.complease",
+            "info@site-sample.complease",
         ],
     )
     def test_word_glued_to_the_zone_is_rejected(self, email: str) -> None:
@@ -141,7 +141,7 @@ class TestZoneMustExist:
     @pytest.mark.parametrize(
         "email",
         [
-            "info@site.com",
+            "info@site-sample.com",
             "info@site.co.uk",
             "redaksi@site.co.id",
             "hello@startup.ai",
@@ -177,16 +177,16 @@ class TestTextOnlyLinksDoNotEatTheBudget:
             {
                 "/": _page(headlines),
                 **articles,
-                "/contact/": _page('<a href="mailto:info@site.com">write</a>'),
+                "/contact/": _page('<a href="mailto:info@site-sample.com">write</a>'),
             }
         )
 
         async with httpx.AsyncClient(transport=httpx.MockTransport(site)) as http:
-            result = await ContactLadder(http).find("site.com")
+            result = await ContactLadder(http).find("site-sample.com")
 
         assert result.status is ContactStatus.FOUND
         assert result.contact is not None
-        assert result.contact.email == "info@site.com"
+        assert result.contact.email == "info@site-sample.com"
         fetched_articles = [p for p in site.requested if p.startswith("/news/")]
         assert len(fetched_articles) <= 2
 

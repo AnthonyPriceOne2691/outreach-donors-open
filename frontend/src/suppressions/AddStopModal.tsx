@@ -115,7 +115,7 @@ export function AddStopModal({ pending, onClose, onSubmit }: Props) {
           </Text>
           <TextInput
             label="Домен или адрес"
-            placeholder="site.com или editor@site.com"
+            placeholder="site-sample.com или editor@site-sample.com"
             value={target}
             onChange={(event) => setTarget(event.currentTarget.value)}
             data-autofocus

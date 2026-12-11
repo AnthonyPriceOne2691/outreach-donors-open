@@ -329,7 +329,7 @@ function AddressModal({
         <Text size="sm">{about}</Text>
         <TextInput
           label="Адрес почты"
-          placeholder="editor@site.com"
+          placeholder="editor@site-sample.com"
           value={email}
           onChange={(event) => onEmail(event.currentTarget.value)}
         />

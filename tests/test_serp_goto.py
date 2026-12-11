@@ -41,12 +41,12 @@ class TestRedirectIsRead:
     @pytest.mark.parametrize(
         ("breadcrumb", "site"),
         [
-            ("https://www.site.com › blog › post", "https://www.site.com/"),
-            ("https://www.site.com > Advisor > Retirement", "https://www.site.com/"),
+            ("https://www.site-sample.com › blog › post", "https://www.site-sample.com/"),
+            ("https://www.site-sample.com > Advisor > Retirement", "https://www.site-sample.com/"),
             ("https://site.co.uk", "https://site.co.uk/"),
-            ("http://site.com › a", "http://site.com/"),
-            ("site.com › a", "https://site.com/"),
-            ("  https://SITE.com:8080 › a ", "https://site.com/"),
+            ("http://site-sample.com › a", "http://site-sample.com/"),
+            ("site-sample.com › a", "https://site-sample.com/"),
+            ("  https://SITE-SAMPLE.com:8080 › a ", "https://site-sample.com/"),
         ],
     )
     def test_site_comes_from_the_shown_address(self, breadcrumb: str, site: str) -> None:
@@ -56,7 +56,7 @@ class TestRedirectIsRead:
     def test_position_keeps_its_text(self) -> None:
         """Заголовок и описание уже оплачены и настоящие: судья читает их, а не редирект."""
         [row] = organic_results(
-            [organic(3, GOTO, breadcrumb="https://site.com › a", title="Write for us")], 10
+            [organic(3, GOTO, breadcrumb="https://site-sample.com › a", title="Write for us")], 10
         )
         assert (row.position, row.title, row.description) == (3, "Write for us", "Описание")
 
@@ -69,14 +69,14 @@ class TestRedirectIsRead:
         ],
     )
     def test_any_google_address_of_the_redirect(self, url: str) -> None:
-        [row] = organic_results([organic(1, url, breadcrumb="https://site.com")], 10)
-        assert row.url == "https://site.com/"
+        [row] = organic_results([organic(1, url, breadcrumb="https://site-sample.com")], 10)
+        assert row.url == "https://site-sample.com/"
 
     def test_old_wrapper_names_the_page_itself(self) -> None:
         """Обёртка `url?q=` называет страницу целиком: это лучше видимого адреса."""
-        wrapped = "https://www.google.com/url?q=https%3A%2F%2Fsite.com%2Fwrite-for-us&sa=U"
+        wrapped = "https://www.google.com/url?q=https%3A%2F%2Fsite-sample.com%2Fwrite-for-us&sa=U"
         [row] = organic_results([organic(1, wrapped, breadcrumb="https://other.com")], 10)
-        assert row.url == "https://site.com/write-for-us"
+        assert row.url == "https://site-sample.com/write-for-us"
 
 
 class TestNoSiteToRead:
@@ -102,7 +102,7 @@ class TestNoSiteToRead:
 
     def test_not_a_string_breadcrumb(self) -> None:
         item = organic(1, GOTO)
-        item["breadcrumb"] = ["https://site.com"]
+        item["breadcrumb"] = ["https://site-sample.com"]
         assert organic_results([item], 10) == []
 
 
@@ -110,7 +110,7 @@ class TestOrdinaryPositions:
     @pytest.mark.parametrize(
         "url",
         [
-            "https://site.com/write-for-us",
+            "https://site-sample.com/write-for-us",
             # Настоящие страницы Google не редирект: снять их — дело гейта, а не разбора.
             "https://support.google.com/answer/1",
             "https://www.google.com/goto-the-store",

@@ -37,8 +37,8 @@ def _refusal(words: str) -> str:
 
 @pytest.fixture
 async def runner(make_user: MakeUser, sign_in: SignIn) -> str:
-    await make_user("запуск@site.com", role=UserRole.OPERATOR)
-    return await sign_in("запуск@site.com")
+    await make_user("запуск@site-sample.com", role=UserRole.OPERATOR)
+    return await sign_in("запуск@site-sample.com")
 
 
 @pytest.fixture

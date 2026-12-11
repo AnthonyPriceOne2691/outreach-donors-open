@@ -27,27 +27,29 @@ class TestOneBadCellCostsOneLine:
         """До правки `urlsplit` бросал «Invalid IPv6 URL» на весь файл."""
         source = write(
             tmp_path / "list.csv",
-            "host\nsite.com\nbrand-new-site.com [old]\nshop.de[2]\nshop.de\n",
+            "host\nsite-sample.com\nbrand-new-site.com [old]\nshop.de[2]\nshop.de\n",
         )
-        assert file_sweep.read_hosts(source) == ["site.com", "brand-new-site.com", "shop.de"]
+        assert file_sweep.read_hosts(source) == ["site-sample.com", "brand-new-site.com", "shop.de"]
 
     def test_unreadable_cell_is_counted_and_named(self, tmp_path: Path) -> None:
-        source = write(tmp_path / "list.csv", "host;dr\nsite.com;4\nshop.de[2];5\nn/a;6\n;7\n")
+        source = write(
+            tmp_path / "list.csv", "host;dr\nsite-sample.com;4\nshop.de[2];5\nn/a;6\n;7\n"
+        )
         listed = file_sweep.read_list(source)
-        assert listed.hosts == ["site.com"]
+        assert listed.hosts == ["site-sample.com"]
         assert listed.unreadable == [(3, "shop.de[2]"), (4, "n/a")]
         assert listed.empty == 1
 
     def test_cell_with_a_note_after_the_domain(self) -> None:
         assert file_sweep.host_from_cell("brand-new-site.com (new)") == "brand-new-site.com"
-        assert file_sweep.host_from_cell("site.com[old]") == ""
+        assert file_sweep.host_from_cell("site-sample.com[old]") == ""
         assert file_sweep.host_from_cell("Сайт магазина") == ""
 
     async def test_command_walks_the_rest_and_names_the_line(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
     ) -> None:
-        install(monkeypatch, Web({"site.com": {"/": page("пусто")}}))
-        source = write(tmp_path / "list.csv", "host\nsite.com\nshop.de[2]\n")
+        install(monkeypatch, Web({"site-sample.com": {"/": page("пусто")}}))
+        source = write(tmp_path / "list.csv", "host\nsite-sample.com\nshop.de[2]\n")
 
         assert await cmd_contacts_file(cli_args(source)) == EXIT_OK
 
@@ -59,15 +61,15 @@ class TestOneBadCellCostsOneLine:
 class TestDelimiter:
     def test_tab_typed_in_the_shell(self, tmp_path: Path) -> None:
         """`--delimiter '\\t'` из оболочки приезжает двумя знаками — это табуляция."""
-        source = write(tmp_path / "list.tsv", "host\tdr\nsite.com\t40\n")
-        assert file_sweep.read_hosts(source, delimiter="\\t") == ["site.com"]
+        source = write(tmp_path / "list.tsv", "host\tdr\nsite-sample.com\t40\n")
+        assert file_sweep.read_hosts(source, delimiter="\\t") == ["site-sample.com"]
 
     def test_tab_is_guessed_without_a_hint(self, tmp_path: Path) -> None:
-        source = write(tmp_path / "list.tsv", "host\tdr\nsite.com\t40\n")
-        assert file_sweep.read_hosts(source) == ["site.com"]
+        source = write(tmp_path / "list.tsv", "host\tdr\nsite-sample.com\t40\n")
+        assert file_sweep.read_hosts(source) == ["site-sample.com"]
 
     def test_impossible_delimiter_is_said_in_words(self, tmp_path: Path) -> None:
-        source = write(tmp_path / "list.csv", "host\nsite.com\n")
+        source = write(tmp_path / "list.csv", "host\nsite-sample.com\n")
         with pytest.raises(ValueError, match="разделител"):
             file_sweep.read_hosts(source, delimiter=";;")
 
@@ -75,8 +77,8 @@ class TestDelimiter:
 class TestCellForms:
     def test_link_with_an_address_in_its_query(self, tmp_path: Path) -> None:
         """`//` внутри параметра не делает ячейку адресом со схемой."""
-        source = write(tmp_path / "list.csv", "url\nsite.com/go?url=https://shop.de/\n")
-        assert file_sweep.read_hosts(source) == ["site.com"]
+        source = write(tmp_path / "list.csv", "url\nsite-sample.com/go?url=https://shop.de/\n")
+        assert file_sweep.read_hosts(source) == ["site-sample.com"]
 
     def test_international_name_is_a_domain(self, tmp_path: Path) -> None:
         """Имя письменностью — домен, и в базу он идёт в ASCII, как его пишет выдача (19.11.2026)."""
@@ -88,9 +90,9 @@ class TestHeader:
     def test_own_donor_export_is_accepted(self, tmp_path: Path) -> None:
         """Выгрузка доноров самого сервиса: колонка домена там называется «домен»."""
         header = ";".join(title for title, _ in COLUMNS)
-        cells = ";".join(["site.com", *([""] * (len(COLUMNS) - 1))])
+        cells = ";".join(["site-sample.com", *([""] * (len(COLUMNS) - 1))])
         source = write(tmp_path / "donors.csv", f"{header}\n{cells}\n", encoding="utf-8-sig")
-        assert file_sweep.read_hosts(source) == ["site.com"]
+        assert file_sweep.read_hosts(source) == ["site-sample.com"]
 
     def test_list_without_a_header(self, tmp_path: Path) -> None:
         source = write(tmp_path / "list.txt", "first-site.com\nsecond-site.com\n")
@@ -106,15 +108,15 @@ class TestHeader:
         ]
 
     def test_headerless_file_with_several_columns(self, tmp_path: Path) -> None:
-        source = write(tmp_path / "list.csv", "Магазин;shop.de;12\nСайт;site.com;40\n")
-        assert file_sweep.read_hosts(source) == ["shop.de", "site.com"]
+        source = write(tmp_path / "list.csv", "Магазин;shop.de;12\nСайт;site-sample.com;40\n")
+        assert file_sweep.read_hosts(source) == ["shop.de", "site-sample.com"]
 
 
 class TestEncoding:
     def test_file_not_in_utf8_says_what_to_do(self, tmp_path: Path) -> None:
         """Excel на русской Windows сохраняет «CSV» в cp1251 — ошибка говорит, что делать."""
         source = tmp_path / "list.csv"
-        source.write_bytes("домен;заметка\nsite.com;старый\n".encode("cp1251"))
+        source.write_bytes("домен;заметка\nsite-sample.com;старый\n".encode("cp1251"))
         with pytest.raises(ValueError, match="CSV UTF-8"):
             file_sweep.read_hosts(source)
 

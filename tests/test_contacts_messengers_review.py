@@ -46,7 +46,7 @@ class TestExplicitMeansDeclared:
             # Минифицированный скрипт: ключ объекта и тернарный оператор.
             "<script>var n={skype:t.skype};x=n?skype:t.skype</script>",
             # Слово, которое кончается на схему: номер брони — не телефон.
-            '<a href="https://site.com/booking/hotel:7654321">бронь</a>',
+            '<a href="https://site-sample.com/booking/hotel:7654321">бронь</a>',
         ],
     )
     def test_code_around_a_scheme_is_not_a_channel(self, html: str) -> None:
@@ -103,8 +103,8 @@ class TestExplicitMeansDeclared:
         assert _values(html, MessengerKind.TELEGRAM) == set()
 
     def test_skype_login_is_not_cut_from_an_address(self) -> None:
-        """`skype:acmeads@site.com` — не логин `acmeads`, а адрес целиком."""
-        html = '<a href="skype:acmeads@site.com?chat">Skype</a>'
+        """`skype:acmeads@site-sample.com` — не логин `acmeads`, а адрес целиком."""
+        html = '<a href="skype:acmeads@site-sample.com?chat">Skype</a>'
         assert _values(html, MessengerKind.SKYPE) == set()
 
     def test_page_with_icons_and_pixel_only_has_no_channel(self) -> None:
@@ -254,7 +254,7 @@ class TestGuessIsANick:
             # Дефис без пробела — составное слово, а не подпись канала.
             ("<p>Telegram-chat acmeads</p>", MessengerKind.TELEGRAM),
             # Логин не обрезается на собаке: это адрес, а не имя в Skype.
-            ("<p>Skype: acmeads@site.com</p>", MessengerKind.SKYPE),
+            ("<p>Skype: acmeads@site-sample.com</p>", MessengerKind.SKYPE),
         ],
     )
     def test_word_next_to_a_messenger_is_not_a_nick(self, html: str, kind: MessengerKind) -> None:

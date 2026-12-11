@@ -141,8 +141,8 @@ class TestSendButton:
         """Транспорт письма отказал — отказ, но транспорт, собранный под запрос, закрыт."""
         transport = RefusingTransport()
         monkeypatch.setattr(transport_factory, "build_transport", lambda *_, **__: transport)
-        await make_user("отправка@site.com", role=UserRole.ADMIN)
-        token = await sign_in("отправка@site.com")
+        await make_user("отправка@site-sample.com", role=UserRole.ADMIN)
+        token = await sign_in("отправка@site-sample.com")
         letter = await _queued(session)
         await session.commit()
 

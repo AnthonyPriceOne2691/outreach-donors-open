@@ -134,15 +134,17 @@ class TestPending:
 
 class TestSave:
     async def test_address_and_outcome_are_stored(self, session: AsyncSession) -> None:
-        domain_id = await _donor(session, "site.com")
-        saved = await ContactRepository(session).save([_found("site.com", "ads@site.com")], now=NOW)
+        domain_id = await _donor(session, "site-sample.com")
+        saved = await ContactRepository(session).save(
+            [_found("site-sample.com", "ads@site-sample.com")], now=NOW
+        )
         await session.flush()
 
         assert saved == 1
         contact = (
             await session.execute(select(ContactModel).where(ContactModel.domain_id == domain_id))
         ).scalar_one()
-        assert contact.email == "ads@site.com"
+        assert contact.email == "ads@site-sample.com"
         assert contact.source is ContactSource.PAGE
 
         donor = (
@@ -170,11 +172,11 @@ class TestSave:
         assert donor.contact_attempted_at is not None
 
     async def test_second_run_does_not_duplicate_the_address(self, session: AsyncSession) -> None:
-        domain_id = await _donor(session, "site.com")
+        domain_id = await _donor(session, "site-sample.com")
         repository = ContactRepository(session)
 
-        await repository.save([_found("site.com", "ads@site.com")], now=NOW)
-        await repository.save([_found("site.com", "ads@site.com")], now=NOW)
+        await repository.save([_found("site-sample.com", "ads@site-sample.com")], now=NOW)
+        await repository.save([_found("site-sample.com", "ads@site-sample.com")], now=NOW)
         await session.flush()
 
         rows = (
@@ -187,8 +189,11 @@ class TestSave:
     async def test_unknown_host_does_not_break_the_batch(self, session: AsyncSession) -> None:
         """Домен мог исчезнуть между отбором и сохранением — пачка из-за
         этого падать не должна."""
-        await _donor(session, "site.com")
-        results = [_found("site.com", "a@site.com"), _found("нет-такого.com", "b@x.com")]
+        await _donor(session, "site-sample.com")
+        results = [
+            _found("site-sample.com", "a@site-sample.com"),
+            _found("нет-такого.com", "b@x.com"),
+        ]
 
         saved = await ContactRepository(session).save(results, now=NOW)
         assert saved == 1

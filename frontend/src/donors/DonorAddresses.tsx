@@ -283,7 +283,7 @@ function AddAddress({
     // кнопка обрезалась краем карточки до «Добавить ‹» (снимок 26.09.2026).
     <Group gap="xs" align="flex-start" wrap="wrap" className="addAddress">
       <TextInput
-        placeholder="editor@site.com"
+        placeholder="editor@site-sample.com"
         aria-label="Новый адрес почты"
         value={email}
         error={add.error ? refusalOf(add.error) : undefined}

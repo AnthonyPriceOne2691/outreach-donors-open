@@ -7,7 +7,7 @@ import type { Answer } from './server';
 
 export const ADMIN: Me = {
   id: 1,
-  email: 'админ@site.com',
+  email: 'админ@site-sample.com',
   role: 'admin',
   permissions: [
     'advertisers',
@@ -31,7 +31,7 @@ export const ADMIN: Me = {
 
 export const OPERATOR: Me = {
   id: 2,
-  email: 'оператор@site.com',
+  email: 'оператор@site-sample.com',
   role: 'operator',
   permissions: ['advertisers', 'donors', 'prices', 'run', 'sales', 'settings', 'usage', 'view'],
   must_change_password: false,
@@ -44,7 +44,7 @@ export const OPERATOR: Me = {
 export const DONORS_ONLY: Me = {
   ...OPERATOR,
   id: 4,
-  email: 'доноры@site.com',
+  email: 'доноры@site-sample.com',
   role: 'donors',
   permissions: ['donors', 'prices', 'run', 'settings', 'view'],
 };
@@ -53,7 +53,7 @@ export const DONORS_ONLY: Me = {
 export const ADVERTISERS_ONLY: Me = {
   ...OPERATOR,
   id: 5,
-  email: 'рекламодатели@site.com',
+  email: 'рекламодатели@site-sample.com',
   role: 'advertisers',
   permissions: ['advertisers', 'prices', 'run', 'settings', 'view'],
 };
@@ -61,7 +61,7 @@ export const ADVERTISERS_ONLY: Me = {
 export const NEWCOMER: Me = {
   ...OPERATOR,
   id: 3,
-  email: 'новичок@site.com',
+  email: 'новичок@site-sample.com',
   must_change_password: true,
 };
 

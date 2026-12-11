@@ -77,12 +77,12 @@ async def status_in_base(session: AsyncSession, message: MessageModel) -> Messag
 class TestAddingByHand:
     async def test_domain_goes_in(self, session: AsyncSession, written: MessageModel) -> None:
         row = await stoplist.add(
-            session, HOST, reason=SuppressionReason.SUPPLIER, author="анна@site.com"
+            session, HOST, reason=SuppressionReason.SUPPLIER, author="анна@site-sample.com"
         )
 
         assert row.host == HOST
         assert row.email is None
-        assert row.created_by == "анна@site.com"
+        assert row.created_by == "анна@site-sample.com"
 
     async def test_unknown_domain_is_created(self, session: AsyncSession) -> None:
         """Список поставщиков приходит раньше первого прогона: ждать,

@@ -260,7 +260,7 @@ async def test_human_decision_replaces_the_parse(session: AsyncSession) -> None:
     """Решённый человеком ответ модели не отдаётся: её разбор затёр бы решение."""
     reply = await _accepted(session)
     reply.reviewed_at = NOW
-    reply.reviewed_by = "оператор@site.com"
+    reply.reviewed_by = "оператор@site-sample.com"
 
     assert not await ReplyRepository(session).parse_never_ran(reply)
 
@@ -320,7 +320,7 @@ async def test_parser_does_not_pay_twice_for_one_reply(session: AsyncSession) ->
 async def test_parser_leaves_a_human_decision_alone(session: AsyncSession) -> None:
     reply = await _accepted(session)
     reply.reviewed_at = NOW
-    reply.reviewed_by = "оператор@site.com"
+    reply.reviewed_by = "оператор@site-sample.com"
     reply.price_white = Decimal("120")
     model = CountingExtractor()
 

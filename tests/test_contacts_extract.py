@@ -37,15 +37,15 @@ def _cf_encode(email: str, key: int = 0x2A) -> str:
 
 class TestExtract:
     def test_mailto(self) -> None:
-        html = '<a href="mailto:Editor@Site.com?subject=hi">пишите</a>'
-        assert extract_emails(html) == {"editor@site.com"}
+        html = '<a href="mailto:Editor@Site-sample.com?subject=hi">пишите</a>'
+        assert extract_emails(html) == {"editor@site-sample.com"}
 
     @pytest.mark.parametrize(
         ("href", "email"),
         [
-            ("mailto:info%40site.com", "info@site.com"),
-            ("mailto:ads%40site.com?subject=Hi%20there", "ads@site.com"),
-            ("mailto:info&#64;site.com", "info@site.com"),
+            ("mailto:info%40site-sample.com", "info@site-sample.com"),
+            ("mailto:ads%40site-sample.com?subject=Hi%20there", "ads@site-sample.com"),
+            ("mailto:info&#64;site-sample.com", "info@site-sample.com"),
         ],
     )
     def test_mailto_is_percent_decoded(self, href: str, email: str) -> None:
@@ -54,20 +54,20 @@ class TestExtract:
         assert extract_emails(f'<a href="{href}">mail</a>') == {email}
 
     def test_mailto_two_addresses_in_one_link(self) -> None:
-        html = '<a href="mailto:a@site.com,b@site.com">оба</a>'
-        assert extract_emails(html) == {"a@site.com", "b@site.com"}
+        html = '<a href="mailto:a@site-sample.com,b@site-sample.com">оба</a>'
+        assert extract_emails(html) == {"a@site-sample.com", "b@site-sample.com"}
 
     def test_plain_text(self) -> None:
-        html = "<p>Пишите на ads@site.com по вопросам размещения.</p>"
-        assert extract_emails(html) == {"ads@site.com"}
+        html = "<p>Пишите на ads@site-sample.com по вопросам размещения.</p>"
+        assert extract_emails(html) == {"ads@site-sample.com"}
 
     def test_cloudflare_attribute(self) -> None:
-        html = f'<a href="/cdn-cgi/l/email-protection" data-cfemail="{_cf_encode("ads@site.com")}">почта</a>'
-        assert extract_emails(html) == {"ads@site.com"}
+        html = f'<a href="/cdn-cgi/l/email-protection" data-cfemail="{_cf_encode("ads@site-sample.com")}">почта</a>'
+        assert extract_emails(html) == {"ads@site-sample.com"}
 
     def test_cloudflare_in_href(self) -> None:
-        html = f'<a href="/cdn-cgi/l/email-protection#{_cf_encode("editor@site.com")}">почта</a>'
-        assert extract_emails(html) == {"editor@site.com"}
+        html = f'<a href="/cdn-cgi/l/email-protection#{_cf_encode("editor@site-sample.com")}">почта</a>'
+        assert extract_emails(html) == {"editor@site-sample.com"}
 
     def test_broken_cloudflare_string_is_not_a_crash(self) -> None:
         """Мусорный атрибут — не поломка страницы: адреса просто нет."""
@@ -76,13 +76,13 @@ class TestExtract:
 
     def test_obfuscation_is_not_a_direct_address(self) -> None:
         """Угаданный адрес приходит отдельным списком: доверяют ему не всегда."""
-        html = "<p>write to info [at] site [dot] com</p>"
+        html = "<p>write to info [at] site-sample [dot] com</p>"
         assert extract_emails(html) == set()
-        assert extract_obfuscated(html) == {"info@site.com"}
+        assert extract_obfuscated(html) == {"info@site-sample.com"}
 
     def test_html_entity(self) -> None:
-        html = "<p>info&#64;site.com</p>"
-        assert "info@site.com" in extract_emails(html)
+        html = "<p>info&#64;site-sample.com</p>"
+        assert "info@site-sample.com" in extract_emails(html)
 
     def test_empty_page_is_legal(self) -> None:
         assert extract_emails("") == set()
@@ -94,9 +94,9 @@ class TestExtract:
         фильтр, а правило доверия — оно требует домен сайта."""
         assert extract_obfuscated("<p>meet at the dot com</p>") == {"meet@the.com"}
         assert rejection_reason("meet@the.com") is None
-        assert not trusted_guess("meet@the.com", site_host="site.com")
-        assert trusted_guess("info@site.com", site_host="site.com")
-        assert trusted_guess("mike.blogger@gmail.com", site_host="site.com")
+        assert not trusted_guess("meet@the.com", site_host="site-sample.com")
+        assert trusted_guess("info@site-sample.com", site_host="site-sample.com")
+        assert trusted_guess("mike.blogger@gmail.com", site_host="site-sample.com")
 
 
 class TestBareAt:
@@ -114,7 +114,7 @@ class TestBareAt:
             "All of our content will still be hosted here at Trail-Sample.com",
             "Last Updated: March 05, 2024 At biz-sample.com, it's our goal",
             "Our team at biz-sample.com is dedicated to small owners",
-            "The marketing at site.com grew last year",
+            "The marketing at site-sample.com grew last year",
         ],
     )
     def test_prose_is_not_an_address(self, text: str) -> None:
@@ -123,10 +123,10 @@ class TestBareAt:
     @pytest.mark.parametrize(
         ("text", "email"),
         [
-            ("Email: info at site dot com", "info@site.com"),
-            ("Editor AT Site DOT com", "editor@site.com"),
-            ("Write to ads at site.com for pricing", "ads@site.com"),
-            ("info(at)site.com", "info@site.com"),
+            ("Email: info at site-sample dot com", "info@site-sample.com"),
+            ("Editor AT Site-sample DOT com", "editor@site-sample.com"),
+            ("Write to ads at site-sample.com for pricing", "ads@site-sample.com"),
+            ("info(at)site-sample.com", "info@site-sample.com"),
         ],
     )
     def test_obfuscation_is_still_read(self, text: str, email: str) -> None:
@@ -136,13 +136,13 @@ class TestBareAt:
     @pytest.mark.parametrize(
         "text",
         [
-            "Get help at site.com",
-            "Say hi at site.com",
-            "Head of Sales at site.com",
-            "Digital marketing at site.com",
-            "Social media at site.com",
-            "Find more info at site.com",
-            "Talk to our customer support team at site.com",
+            "Get help at site-sample.com",
+            "Say hi at site-sample.com",
+            "Head of Sales at site-sample.com",
+            "Digital marketing at site-sample.com",
+            "Social media at site-sample.com",
+            "Find more info at site-sample.com",
+            "Talk to our customer support team at site-sample.com",
         ],
     )
     def test_roles_that_are_prose_before_at(self, text: str) -> None:
@@ -177,7 +177,7 @@ class TestBareAt:
         бесплатной почте такой ящик владельцу сайта не принадлежит: догадке
         не верим (ревью e6 #144)."""
         (email,) = extract_obfuscated(f"<p>{text}</p>")
-        assert not trusted_guess(email, site_host="site.com")
+        assert not trusted_guess(email, site_host="site-sample.com")
 
     @pytest.mark.parametrize(
         "text",
@@ -220,9 +220,9 @@ class TestLinearTime:
     ловил возврат квадратичного времени (было 33–38 с и 8,5 с)."""
 
     def test_long_whitespace_run(self) -> None:
-        html = "<div>" + "\n" * 40_000 + "info at site dot com</div>"
+        html = "<div>" + "\n" * 40_000 + "info at site-sample dot com</div>"
         started = time.perf_counter()
-        assert extract_obfuscated(html) == {"info@site.com"}
+        assert extract_obfuscated(html) == {"info@site-sample.com"}
         assert time.perf_counter() - started < 1.0
 
     @pytest.mark.parametrize("token", ["a." * 50_000, "a+" * 50_000, "a-" * 50_000])
@@ -234,9 +234,11 @@ class TestLinearTime:
         assert time.perf_counter() - started < 1.0
 
     def test_long_token_without_an_address(self) -> None:
-        html = f"<body><script>var data = '{'a' * 100_000}';</script><p>ads@site.com</p></body>"
+        html = (
+            f"<body><script>var data = '{'a' * 100_000}';</script><p>ads@site-sample.com</p></body>"
+        )
         started = time.perf_counter()
-        assert extract_emails(html) == {"ads@site.com"}
+        assert extract_emails(html) == {"ads@site-sample.com"}
         assert time.perf_counter() - started < 1.0
 
 
@@ -252,7 +254,7 @@ class TestGluedTail:
         ("html", "expected"),
         [
             ("<p>Пишите на ads@gmail.comJanuary 5, 2024</p>", "ads@gmail.com"),
-            ("<p>ads@site.com2024 год</p>", "ads@site.com"),
+            ("<p>ads@site-sample.com2024 год</p>", "ads@site-sample.com"),
             ("<p>ads@gmail.comЯнварь</p>", "ads@gmail.com"),
         ],
     )
@@ -285,7 +287,9 @@ class TestGluedTail:
         """Единственная зона с цифрами — punycode; по цифре её резать нельзя."""
         assert repair_glued_domain(domain) == domain
 
-    @pytest.mark.parametrize("domain", ["SITE.COM", "Site.Com", "site.com", "site.co.uk"])
+    @pytest.mark.parametrize(
+        "domain", ["SITE-SAMPLE.COM", "Site-sample.Com", "site-sample.com", "site.co.uk"]
+    )
     def test_ordinary_domain_is_untouched(self, domain: str) -> None:
         assert repair_glued_domain(domain) == domain
 
@@ -320,11 +324,11 @@ class TestRejection:
     @pytest.mark.parametrize(
         ("email", "marker"),
         [
-            ("noreply@site.com", "не принимает ответов"),
-            ("your-email@site.com", "заглушка вместо адреса"),
+            ("noreply@site-sample.com", "не принимает ответов"),
+            ("your-email@site-sample.com", "заглушка вместо адреса"),
             ("hello@example.com", "домен сервиса"),
             ("owner@whoisguard.com", "регистратор"),
-            ("logo@site.com.png", "хвост имени файла"),
+            ("logo@site-sample.com.png", "хвост имени файла"),
             ("совсем не адрес", "не похож на адрес"),
         ],
     )
@@ -337,9 +341,9 @@ class TestRejection:
     @pytest.mark.parametrize(
         "email",
         [
-            "info@site.com",
-            "ads@site.com",
-            "vitaly@site.com",
+            "info@site-sample.com",
+            "ads@site-sample.com",
+            "vitaly@site-sample.com",
             "webmaster@gmail.com",
             # Издание о приватности — годный донор: сверяются метки домена,
             # а не подстроки.
@@ -353,14 +357,14 @@ class TestRejection:
         ("email", "marker"),
         [
             ("xxx@xxx.xxx", "заглушка"),
-            ("aaa@site.com", "заглушка"),
+            ("aaa@site-sample.com", "заглушка"),
             ("optout@experian.com", "чужой отдел"),
-            ("unsubscribe@site.com", "чужой отдел"),
-            ("abuse@site.com", "чужой отдел"),
-            ("careers@site.com", "чужой отдел"),
-            ("legal@site.com", "чужой отдел"),
+            ("unsubscribe@site-sample.com", "чужой отдел"),
+            ("abuse@site-sample.com", "чужой отдел"),
+            ("careers@site-sample.com", "чужой отдел"),
+            ("legal@site-sample.com", "чужой отдел"),
             ("online@consumerprivacy.experian.com", "поддоменом"),
-            ("hello@privacy.site.com", "поддоменом"),
+            ("hello@privacy.site-sample.com", "поддоменом"),
         ],
     )
     def test_found_by_the_live_run(self, email: str, marker: str) -> None:
@@ -425,8 +429,8 @@ class TestVendorSubdomains:
         )
 
     def test_hex_looking_but_short_local_part_survives(self) -> None:
-        """Граница: `abc123@site.com` — обычный адрес, а не ключ."""
-        assert rejection_reason("abc123@site.com") is None
+        """Граница: `abc123@site-sample.com` — обычный адрес, а не ключ."""
+        assert rejection_reason("abc123@site-sample.com") is None
 
     def test_own_domain_that_merely_ends_with_a_word_survives(self) -> None:
         """`sample-sentry.io` — не `sentry.io`: границей служит точка, а не подстрока."""
@@ -523,13 +527,13 @@ class TestNotTheSitesMailbox:
             # `ovh` подстрокой в чужом имени — не хостер.
             "info@covhouse-sample.com",
             # Представитель по продажам — тот, кто нам и нужен.
-            "salesrepresentative@site.com",
+            "salesrepresentative@site-sample.com",
             # Долгие живые зоны, которые начинаются на com/net/org.
-            "hello@site.company",
-            "news@site.community",
+            "hello@site-sample.company",
+            "news@site-sample.community",
             "contact@star-sample.network",
             "info@sample-network.com",
-            "editor@site.com.au",
+            "editor@site-sample.com.au",
             "info@clientearth.org",
         ],
     )
@@ -541,27 +545,29 @@ class TestWeight:
     def test_money_page_beats_home(self) -> None:
         """Адрес со страницы «advertise» ведёт к тому, кто называет цену,
         а общий info@ с главной — в поддержку."""
-        ads = Candidate("ads@site.com", ContactSource.PAGE, PageKind.MONEY)
-        info = Candidate("info@site.com", ContactSource.PAGE, PageKind.HOME)
-        assert best([info, ads], site_host="site.com") is ads
+        ads = Candidate("ads@site-sample.com", ContactSource.PAGE, PageKind.MONEY)
+        info = Candidate("info@site-sample.com", ContactSource.PAGE, PageKind.HOME)
+        assert best([info, ads], site_host="site-sample.com") is ads
 
     def test_own_domain_beats_free_mailbox(self) -> None:
-        own = Candidate("editor@site.com", ContactSource.PAGE, PageKind.CONTACT)
+        own = Candidate("editor@site-sample.com", ContactSource.PAGE, PageKind.CONTACT)
         free = Candidate("editor@gmail.com", ContactSource.PAGE, PageKind.CONTACT)
-        assert best([free, own], site_host="site.com") is own
+        assert best([free, own], site_host="site-sample.com") is own
 
     def test_contact_page_beats_about(self) -> None:
-        contact = Candidate("a@site.com", ContactSource.PAGE, PageKind.CONTACT)
-        about = Candidate("b@site.com", ContactSource.PAGE, PageKind.ABOUT)
-        assert best([about, contact], site_host="site.com") is contact
+        contact = Candidate("a@site-sample.com", ContactSource.PAGE, PageKind.CONTACT)
+        about = Candidate("b@site-sample.com", ContactSource.PAGE, PageKind.ABOUT)
+        assert best([about, contact], site_host="site-sample.com") is contact
 
     def test_provider_confidence_counts(self) -> None:
-        sure = Candidate("a@site.com", ContactSource.PROVIDER, confidence=95)
-        unsure = Candidate("b@site.com", ContactSource.PROVIDER, confidence=70)
-        assert weight(sure, site_host="site.com") > weight(unsure, site_host="site.com")
+        sure = Candidate("a@site-sample.com", ContactSource.PROVIDER, confidence=95)
+        unsure = Candidate("b@site-sample.com", ContactSource.PROVIDER, confidence=70)
+        assert weight(sure, site_host="site-sample.com") > weight(
+            unsure, site_host="site-sample.com"
+        )
 
     def test_nothing_found_is_legal(self) -> None:
-        assert best([], site_host="site.com") is None
+        assert best([], site_host="site-sample.com") is None
 
     @pytest.mark.parametrize("domain", ["bk.ru", "web.de", "t-online.de", "ukr.net", "wp.pl"])
     def test_local_free_mail_weighs_as_free_mail(self, domain: str) -> None:
@@ -569,7 +575,9 @@ class TestWeight:
         домена, а не как личный (находка «Продаж», 02.10.2026)."""
         local = Candidate(f"owner@{domain}", ContactSource.PAGE, PageKind.CONTACT)
         gmail = Candidate("owner@gmail.com", ContactSource.PAGE, PageKind.CONTACT)
-        assert weight(local, site_host="site.com") == weight(gmail, site_host="site.com")
+        assert weight(local, site_host="site-sample.com") == weight(
+            gmail, site_host="site-sample.com"
+        )
 
     def test_tie_goes_to_the_domain_with_more_addresses(self) -> None:
         """Сайт с нулевым MX: все кандидаты сторонние, веса равны — раньше
@@ -590,13 +598,13 @@ class TestWeight:
             Candidate(f"{name}@other.example", ContactSource.PAGE, PageKind.CONTACT)
             for name in ("a", "b", "c")
         ]
-        own = Candidate("owner@site.com", ContactSource.PAGE, PageKind.CONTACT)
-        assert best([*crowd, own], site_host="site.com") is own
+        own = Candidate("owner@site-sample.com", ContactSource.PAGE, PageKind.CONTACT)
+        assert best([*crowd, own], site_host="site-sample.com") is own
 
     def test_a_direct_address_beats_any_guess(self) -> None:
         """Догадка из обфускации — только когда прямого адреса нет: с весом
         за домен сайта ролевая догадка обгоняла настоящий ящик со страницы."""
-        guess = Candidate("info@site.com", ContactSource.PAGE, PageKind.MONEY, guessed=True)
+        guess = Candidate("info@site-sample.com", ContactSource.PAGE, PageKind.MONEY, guessed=True)
         direct = Candidate("owner@gmail.com", ContactSource.PAGE, PageKind.HOME)
-        assert best([guess, direct], site_host="site.com") is direct
-        assert best([guess], site_host="site.com") is guess
+        assert best([guess, direct], site_host="site-sample.com") is direct
+        assert best([guess], site_host="site-sample.com") is guess

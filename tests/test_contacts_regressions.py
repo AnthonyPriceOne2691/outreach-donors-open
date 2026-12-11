@@ -93,15 +93,15 @@ class TestArticleIsNotASection:
         "url",
         [
             "https://site.ru/news/kak-zapisatsya-cherez-gosuslugi/",
-            "https://site.com/2024/05/spacex-hands-contract-to-nasa/",
-            "https://site.com.br/noticias/tudo-sobre-o-caso-1/",
+            "https://site-sample.com/2024/05/spacex-hands-contract-to-nasa/",
+            "https://site-sample.com.br/noticias/tudo-sobre-o-caso-1/",
             "https://site.ru/news/novye-pravila-parkovki/",
-            "https://site.com/wordpress-tips/",
+            "https://site-sample.com/wordpress-tips/",
             # Живой прогон 30.09.2026: `press` внутри «чеснокодавки» делал
             # обзор кухонной утвари страницей контактов сайта газеты.
             "https://zeitung-sample.de/ratgeber/test/die-beste-knoblauchpresse/",
             # Формы слова не делают заголовок разделом: шесть слов — статья.
-            "https://site.com/news/guest-post-drama-at-the-oscars/",
+            "https://site-sample.com/news/guest-post-drama-at-the-oscars/",
         ],
     )
     def test_article_is_home_weight(self, url: str) -> None:
@@ -111,14 +111,14 @@ class TestArticleIsNotASection:
         ("url", "kind"),
         [
             ("https://site.ru/kontakty/", PageKind.CONTACT),
-            ("https://site.com/contact-us-2/", PageKind.CONTACT),
-            ("https://site.com/contactus.html", PageKind.CONTACT),
-            ("https://site.com/index.php?page=contact", PageKind.CONTACT),
+            ("https://site-sample.com/contact-us-2/", PageKind.CONTACT),
+            ("https://site-sample.com/contactus.html", PageKind.CONTACT),
+            ("https://site-sample.com/index.php?page=contact", PageKind.CONTACT),
             ("https://site.id/p/hubungi-kami", PageKind.CONTACT),
             ("https://site.de/kontakt-impressum/", PageKind.CONTACT),
             ("https://site.ru/reklama-na-sayte/", PageKind.MONEY),
-            ("https://site.com/advertise-with-us/", PageKind.MONEY),
-            ("https://site.com/meet-the-team/", PageKind.ABOUT),
+            ("https://site-sample.com/advertise-with-us/", PageKind.MONEY),
+            ("https://site-sample.com/meet-the-team/", PageKind.ABOUT),
             # Длинное слово раздела узнаётся внутри слова: `/contacta/` живой
             # прогон 30.09.2026 потерял при точном сравнении, подстрока — нет.
             ("https://reisen.es/contacta/", PageKind.CONTACT),
@@ -130,24 +130,24 @@ class TestArticleIsNotASection:
             # Ревью #120: множественное число в многословном слаге. Для
             # гест-постинга это самые ценные страницы, и первая версия правки
             # их теряла: `posts` не равно `post`.
-            ("https://site.com/guest-posts/", PageKind.MONEY),
-            ("https://site.com/sponsored-posts/", PageKind.MONEY),
-            ("https://site.com/submit-guest-posts/", PageKind.MONEY),
-            ("https://site.com/submit-articles/", PageKind.MONEY),
-            ("https://site.com/mediakit/", PageKind.MONEY),
-            ("https://site.com/mediakits/", PageKind.MONEY),
-            ("https://site.com/guestposts.html", PageKind.MONEY),
-            ("https://site.com/writeforus/", PageKind.MONEY),
+            ("https://site-sample.com/guest-posts/", PageKind.MONEY),
+            ("https://site-sample.com/sponsored-posts/", PageKind.MONEY),
+            ("https://site-sample.com/submit-guest-posts/", PageKind.MONEY),
+            ("https://site-sample.com/submit-articles/", PageKind.MONEY),
+            ("https://site-sample.com/mediakit/", PageKind.MONEY),
+            ("https://site-sample.com/mediakits/", PageKind.MONEY),
+            ("https://site-sample.com/guestposts.html", PageKind.MONEY),
+            ("https://site-sample.com/writeforus/", PageKind.MONEY),
             # Ревью #120: разделы продажи размещения, которых в словаре не было.
-            ("https://site.com/sponsorship/", PageKind.MONEY),
-            ("https://site.com/sponsored-content/", PageKind.MONEY),
-            ("https://site.com/work-with-me/", PageKind.MONEY),
-            ("https://site.com/partner-with-us/", PageKind.MONEY),
-            ("https://site.com/contribute/", PageKind.MONEY),
-            ("https://site.com/become-a-contributor/", PageKind.MONEY),
-            ("https://site.com/guest-blogging/", PageKind.MONEY),
-            ("https://site.com/guest-author/", PageKind.MONEY),
-            ("https://site.com/rate-card/", PageKind.MONEY),
+            ("https://site-sample.com/sponsorship/", PageKind.MONEY),
+            ("https://site-sample.com/sponsored-content/", PageKind.MONEY),
+            ("https://site-sample.com/work-with-me/", PageKind.MONEY),
+            ("https://site-sample.com/partner-with-us/", PageKind.MONEY),
+            ("https://site-sample.com/contribute/", PageKind.MONEY),
+            ("https://site-sample.com/become-a-contributor/", PageKind.MONEY),
+            ("https://site-sample.com/guest-blogging/", PageKind.MONEY),
+            ("https://site-sample.com/guest-author/", PageKind.MONEY),
+            ("https://site-sample.com/rate-card/", PageKind.MONEY),
             # Живой прогон 30.09.2026: немецкое `presse` подстрока узнавала через
             # `press`, сравнение по словам — нет; теперь оно в словаре.
             ("https://site.de/presse/", PageKind.CONTACT),
@@ -235,17 +235,17 @@ class TestHeadlinesDoNotEatTheBudget:
             {
                 "/": _page(headlines, lang="pt-BR"),
                 **pages,
-                "/contato/": _page('<a href="mailto:redacao@site.com.br">escreva</a>'),
+                "/contato/": _page('<a href="mailto:redacao@site-sample.com.br">escreva</a>'),
             }
         )
         provider = CountingProvider()
 
         async with httpx.AsyncClient(transport=httpx.MockTransport(site)) as http:
-            result = await ContactLadder(http, provider=provider).find("site.com.br")
+            result = await ContactLadder(http, provider=provider).find("site-sample.com.br")
 
         assert result.status is ContactStatus.FOUND
         assert result.contact is not None
-        assert result.contact.email == "redacao@site.com.br"
+        assert result.contact.email == "redacao@site-sample.com.br"
         assert provider.calls == []
         assert not any(path.startswith("/noticias/") for path in site.requested)
 
@@ -328,7 +328,7 @@ class TestGuessesStayLinear:
 
 _HANDLES_SITE = {
     "/": _page('<a href="https://t.me/acmeads">Telegram</a> <a href="/contact/">Contact</a>'),
-    "/contact/": _page('<a href="mailto:info@site.com">write</a>'),
+    "/contact/": _page('<a href="mailto:info@site-sample.com">write</a>'),
 }
 
 
@@ -341,13 +341,13 @@ class TestHandlesOnlyWhereRead:
 
     async def test_database_path_does_not_collect_handles(self) -> None:
         async with httpx.AsyncClient(transport=httpx.MockTransport(Site(_HANDLES_SITE))) as http:
-            result = await ContactLadder(http).find("site.com")
+            result = await ContactLadder(http).find("site-sample.com")
 
         assert result.contact is not None
         assert result.handles == ()
 
     async def test_file_sweep_collects_handles(self) -> None:
         async with httpx.AsyncClient(transport=httpx.MockTransport(Site(_HANDLES_SITE))) as http:
-            result = await ContactLadder(http, collect_handles=True).find("site.com")
+            result = await ContactLadder(http, collect_handles=True).find("site-sample.com")
 
         assert {handle.value for handle in result.handles} >= {"acmeads"}

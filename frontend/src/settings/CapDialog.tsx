@@ -20,7 +20,7 @@ import { SaveActions } from '../components/SaveActions';
 import { formatDateTime } from '../format';
 import { notify } from '../notices';
 
-/** Кто и когда сменил лимит: «кап@site.com · 16.10.2026, 14:05»; учётку удалили — только когда. */
+/** Кто и когда сменил лимит: «кап@site-sample.com · 16.10.2026, 14:05»; учётку удалили — только когда. */
 export function changedBy(change: { set_by: string | null; set_at: string }): string {
   const when = formatDateTime(change.set_at);
   return change.set_by === null ? when : `${change.set_by} · ${when}`;

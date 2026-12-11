@@ -26,7 +26,7 @@ const SETUP: TotpSetup = {
   secret: 'JBSWY3DPEHPK3PXPJBSWY3DPEHPK3PXP', // pragma: allowlist secret — пример ключа, не секрет
   uri: 'otpauth://totp/Parsing%20and%20Prices:admin?secret=JBSW',
   issuer: 'Parsing and Prices',
-  account: 'админ@site.com',
+  account: 'админ@site-sample.com',
 };
 
 function secondStep(step: 'code' | 'enroll') {
@@ -57,7 +57,7 @@ function enabled(user: Me): TotpEnabled {
 
 async function enterPassword() {
   const user = userEvent.setup();
-  await user.type(screen.getByLabelText('Почта'), 'админ@site.com');
+  await user.type(screen.getByLabelText('Почта'), 'админ@site-sample.com');
   await user.type(screen.getByLabelText('Пароль'), 'пароль-для-теста');
   await user.click(screen.getByRole('button', { name: 'Войти' }));
   return user;
@@ -240,8 +240,8 @@ describe('кусочки экрана включения', () => {
   });
 
   it('файл кодов называет учётку и как ими пользоваться', () => {
-    const text = codesText(['a', 'b'], 'ivan@site.com');
-    expect(text).toContain('ivan@site.com');
+    const text = codesText(['a', 'b'], 'ivan@site-sample.com');
+    expect(text).toContain('ivan@site-sample.com');
     expect(text).toContain('один раз');
     expect(text.split('\n')).toContain('b');
   });

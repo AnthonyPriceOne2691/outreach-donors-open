@@ -506,8 +506,8 @@ async def test_menu_and_overview_count_what_the_cards_say(session: AsyncSession)
 
 @pytest.fixture
 async def operator_token(make_user: MakeUser, sign_in: SignIn) -> str:
-    await make_user("оператор@site.com", role=UserRole.OPERATOR)
-    return await sign_in("оператор@site.com")
+    await make_user("оператор@site-sample.com", role=UserRole.OPERATOR)
+    return await sign_in("оператор@site-sample.com")
 
 
 async def test_screens_get_the_same_answers(

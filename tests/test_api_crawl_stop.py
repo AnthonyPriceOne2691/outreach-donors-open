@@ -57,8 +57,8 @@ def no_workers(monkeypatch: pytest.MonkeyPatch) -> None:
 async def viewer(
     make_user: Callable[..., Awaitable[UserModel]], sign_in: Callable[..., Awaitable[str]]
 ) -> dict[str, str]:
-    await make_user("смотрит@site.com", permissions={"run": False})
-    return bearer(await sign_in("смотрит@site.com"))
+    await make_user("смотрит@site-sample.com", permissions={"run": False})
+    return bearer(await sign_in("смотрит@site-sample.com"))
 
 
 def finished(stats: dict[str, Any], *, host: str = DONOR) -> CrawlRunModel:

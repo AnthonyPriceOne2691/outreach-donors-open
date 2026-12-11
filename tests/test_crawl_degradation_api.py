@@ -62,8 +62,8 @@ async def test_the_crawl_row_carries_what_the_cascade_lacked(
         ]
     )
     await session.commit()
-    await make_user("смотрит@site.com", permissions={"run": False})
-    headers = bearer(await sign_in("смотрит@site.com"))
+    await make_user("смотрит@site-sample.com", permissions={"run": False})
+    headers = bearer(await sign_in("смотрит@site-sample.com"))
 
     body = (await client.get("/api/crawls", headers=headers)).json()
 

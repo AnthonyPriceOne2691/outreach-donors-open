@@ -90,7 +90,7 @@ describe('автоответ с суммой', () => {
   it('вписанная человеком цена уходит на сервер', async () => {
     const recorded = await openThread(PRICED_AUTO_REPLY, {
       'PATCH /api/replies/8': {
-        body: { id: 8, reviewed_by: 'админ@site.com', stored_price: true },
+        body: { id: 8, reviewed_by: 'админ@site-sample.com', stored_price: true },
       },
     });
     const user = userEvent.setup();
@@ -111,11 +111,11 @@ describe('автоответ с суммой', () => {
       needs_review: false,
       price_white: '150',
       currency: 'USD',
-      reviewed_by: 'оператор@site.com',
+      reviewed_by: 'оператор@site-sample.com',
       reviewed_at: '2026-09-29T11:00:00+00:00',
     });
 
-    expect(screen.getByText('подтвердил оператор@site.com')).toBeInTheDocument();
+    expect(screen.getByText('подтвердил оператор@site-sample.com')).toBeInTheDocument();
     expect(screen.queryByText('Цену подтверждает человек')).not.toBeInTheDocument();
   });
 

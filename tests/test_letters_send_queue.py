@@ -280,8 +280,8 @@ class TestTheRoute:
         sign_in: SignIn,
     ) -> None:
         await _queue(session, 2)
-        user = await make_user("отправитель@site.com", role=UserRole.ADMIN)
-        token = await sign_in("отправитель@site.com")
+        user = await make_user("отправитель@site-sample.com", role=UserRole.ADMIN)
+        token = await sign_in("отправитель@site-sample.com")
 
         response = await client.post(
             "/api/letters/send-queue", json={"stage": "donors"}, headers=bearer(token)
@@ -310,8 +310,8 @@ class TestTheRoute:
         он виден обоим."""
         monkeypatch.setattr(batch, "BATCH_MAX", 3)
         await _queue(session, 5)
-        await make_user("отправитель@site.com", role=UserRole.ADMIN)
-        token = await sign_in("отправитель@site.com")
+        await make_user("отправитель@site-sample.com", role=UserRole.ADMIN)
+        token = await sign_in("отправитель@site-sample.com")
 
         view = (await client.get("/api/letters", headers=bearer(token))).json()
         response = await client.post(
@@ -351,8 +351,8 @@ class TestTheRoute:
             for number in range(shown + 1)
         )
         await session.commit()
-        await make_user("отправитель@site.com", role=UserRole.ADMIN)
-        token = await sign_in("отправитель@site.com")
+        await make_user("отправитель@site-sample.com", role=UserRole.ADMIN)
+        token = await sign_in("отправитель@site-sample.com")
 
         view = (await client.get("/api/letters", headers=bearer(token))).json()
         response = await client.post(
@@ -369,8 +369,8 @@ class TestTheRoute:
         make_user: MakeUser,
         sign_in: SignIn,
     ) -> None:
-        await make_user("отправитель@site.com", role=UserRole.ADMIN)
-        token = await sign_in("отправитель@site.com")
+        await make_user("отправитель@site-sample.com", role=UserRole.ADMIN)
+        token = await sign_in("отправитель@site-sample.com")
 
         response = await client.post(
             "/api/letters/send-queue", json={"stage": "advertisers"}, headers=bearer(token)
@@ -391,8 +391,10 @@ class TestTheRoute:
     ) -> None:
         """Скомпрометированная учётка без права отправки не превращается в рассылку."""
         await _queue(session, 1)
-        await make_user("оператор@site.com", role=UserRole.OPERATOR, permissions={"send": False})
-        token = await sign_in("оператор@site.com")
+        await make_user(
+            "оператор@site-sample.com", role=UserRole.OPERATOR, permissions={"send": False}
+        )
+        token = await sign_in("оператор@site-sample.com")
 
         response = await client.post(
             "/api/letters/send-queue", json={"stage": "donors"}, headers=bearer(token)

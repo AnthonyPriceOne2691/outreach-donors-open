@@ -27,8 +27,8 @@ SignIn = Callable[..., Awaitable[str]]
 
 @pytest.fixture
 async def admin(make_user: MakeUser, sign_in: SignIn) -> str:
-    await make_user("админ@site.com", role=UserRole.ADMIN)
-    return await sign_in("админ@site.com")
+    await make_user("админ@site-sample.com", role=UserRole.ADMIN)
+    return await sign_in("админ@site-sample.com")
 
 
 def _first(response: Any) -> dict[str, Any]:
@@ -145,7 +145,7 @@ async def test_own_text_comes_without_the_english_prefix(
     client: AsyncClient, admin: str, make_user: MakeUser
 ) -> None:
     """Свой текст проверки схемы (`ValueError`) — как написан: без «Value error, »."""
-    target = await make_user("кто-то@site.com")
+    target = await make_user("кто-то@site-sample.com")
 
     response = await client.patch(f"/api/users/{target.id}", json={}, headers=bearer(admin))
 
