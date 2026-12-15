@@ -1,8 +1,9 @@
 """Проход вида ответа рекламодателя — проводка (`replies/reply_kind_pass.py`).
 
 Идёт в процессе разбора (`workers/reaper.py`) своим циклом. Своя у прохода только проводка: база,
-клиент модели и рубильник (`OUTREACH_ADVERTISER_REPLY_KIND`). Ждущих ответов нет — клиент модели
-проход не собирает.
+клиент модели и рубильник (`OUTREACH_ADVERTISER_REPLY_KIND`). Сначала — отказы, которые удержала
+переадресация, а она решилась (`reply_kind_pass.settle`): по снимку, модель не нужна. Ждущих ответов
+нет — клиент модели проход не собирает.
 """
 
 from __future__ import annotations
@@ -29,6 +30,11 @@ async def run_pass() -> None:
     factory = async_sessionmaker(engine, expire_on_commit=False)
     try:
         async with factory() as session:
+            settled = await reply_kind_pass.settle(
+                session, now=datetime.now(UTC), limit=reply_kind_cfg.BATCH
+            )
+            if settled:
+                logger.info("вид ответа: после переадресации в отказ по снимку %s", settled)
             if not await session.scalar(select(exists(reply_kind_pass.waiting().subquery()))):
                 return
         client = ReplyKindClient()

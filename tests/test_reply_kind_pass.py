@@ -4,7 +4,9 @@
 ждущие ответы диалога; снимок вида — у каждого прочитанного, второй раз модель его не читает; отказ не
 ставится, если в диалоге уже решал человек (или отказала модель) или мы уже ответили, а парковка лида
 решением не считается; модель не ответила — спросим снова; потолок расхода — проход встаёт; «Взять в
-работу» снимает отказ модели со всего диалога.
+работу» снимает отказ модели со всего диалога. Сначала переадресация (15.12.2026): пока она ждёт,
+модель ответ не читает; отказ, который она удержала, доводится по снимку, когда она решилась без
+письма, — и только если его не держит ничто другое.
 """
 
 from __future__ import annotations
@@ -13,15 +15,22 @@ import json
 from typing import Any
 
 import pytest
+from backend.config import redirect as redirect_cfg
+from backend.config import reply_kind as reply_kind_cfg
+from backend.config import storage
 from backend.features.core.domain import AuditAction, ReplyDecision
 from backend.features.core.models.access import AuditLogModel
 from backend.features.core.models.outreach import MessageModel, ReplyModel
+from backend.features.core.models.redirect import LeadRedirectModel
 from backend.features.letters.chain import ANSWER_STEP
 from backend.features.replies import lead_refusal, reply_kind_pass
+from backend.features.replies.advertiser_reply import UNSURE
+from backend.features.replies.lead_redirect import State as Redirect
+from backend.workers import reply_kind_jobs
 from httpx import AsyncClient
 from sqlalchemy import select, update
 from sqlalchemy.ext.asyncio import AsyncSession
-from tests.conftest import bearer
+from tests.conftest import TEST_DSN, bearer
 from tests.model_bills import HoldBook
 from tests.test_advertiser_reply import Model
 from tests.test_lead_handoff import hook, queue
@@ -51,6 +60,37 @@ async def _fresh(session: AsyncSession, *replies: ReplyModel) -> list[ReplyModel
     for reply in replies:
         await session.refresh(reply)
     return list(replies)
+
+
+async def _redirect_row(
+    session: AsyncSession, reply: ReplyModel, state: Redirect
+) -> LeadRedirectModel:
+    """Строка переадресации переписки ответа — как её ставит приём (`lead_redirect.note`)."""
+    row = LeadRedirectModel(reply_id=reply.id, thread_id=reply.thread_id, state=state)
+    session.add(row)
+    await session.commit()
+    return row
+
+
+async def _held_by_redirect(
+    session: AsyncSession, monkeypatch: pytest.MonkeyPatch
+) -> tuple[ReplyModel, LeadRedirectModel]:
+    """Уверенный отказ, который удержала переадресация: модель прочла ответ, пока строка «ждёт», —
+    так читала до 15.12.2026, а теперь читает при выключенной переадресации."""
+    monkeypatch.setattr(redirect_cfg, "ENABLED", False)
+    reply = await _refusal(session, monkeypatch)
+    row = await _redirect_row(session, reply, Redirect.PENDING)
+    passed = await _run(session, Model(_by_text))
+    monkeypatch.setattr(redirect_cfg, "ENABLED", True)
+    assert (passed.read, passed.refused, passed.held) == (1, 0, 1)
+    (reply,) = await _fresh(session, reply)
+    assert reply.model_parse is not None
+    assert reply.model_parse["held"] == reply_kind_pass.REDIRECT_WAITS
+    return reply, row
+
+
+async def _settle(session: AsyncSession) -> int:
+    return await reply_kind_pass.settle(session, now=NOW, limit=20)
 
 
 @pytest.mark.usefixtures("filled_legal", "hook")
@@ -192,6 +232,172 @@ class TestPass:
         assert passed.read == 0
         (reply,) = await _fresh(session, reply)
         assert reply.model_parse is None
+
+
+@pytest.mark.usefixtures("filled_legal", "hook")
+class TestRedirectFirst:
+    async def test_the_model_waits_until_the_redirect_is_decided(
+        self, session: AsyncSession, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        monkeypatch.setattr(redirect_cfg, "ENABLED", True)
+        reply = await _refusal(session, monkeypatch)
+        row = await _redirect_row(session, reply, Redirect.PENDING)
+        model = Model(_by_text)
+
+        waited = await _run(session, model)
+
+        assert (waited.read, waited.refused, waited.held) == (0, 0, 0)
+        assert model.seen == []
+        (reply,) = await _fresh(session, reply)
+        assert reply.model_parse is None
+
+        row.state = Redirect.NONE  # не просят писать на другой адрес
+        await session.commit()
+        passed = await _run(session, model)
+
+        assert (passed.read, passed.refused, passed.held) == (1, 1, 0)
+        (reply,) = await _fresh(session, reply)
+        assert (reply.decision, reply.reviewed_by) == (
+            ReplyDecision.REFUSED,
+            lead_refusal.MODEL_BY,
+        )
+
+    async def test_with_the_redirect_off_the_reply_is_read_at_once(
+        self, session: AsyncSession, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """Выключенная переадресация строку «ждёт» не решит: ответ читается сразу, отказ — удержан."""
+        reply, _ = await _held_by_redirect(session, monkeypatch)
+
+        assert reply.reviewed_at is None
+        assert reply.model_parse is not None
+        assert reply.model_parse["refused"] is False
+
+    async def test_a_held_refusal_is_set_once_the_redirect_ends_without_a_letter(
+        self, session: AsyncSession, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        reply, row = await _held_by_redirect(session, monkeypatch)
+        row.state = Redirect.NONE
+        await session.commit()
+
+        assert await _settle(session) == 1
+
+        (reply,) = await _fresh(session, reply)
+        assert (reply.decision, reply.reviewed_by) == (
+            ReplyDecision.REFUSED,
+            lead_refusal.MODEL_BY,
+        )
+        assert reply.model_parse is not None
+        assert (reply.model_parse["refused"], reply.model_parse["held"]) == (True, None)
+        assert reply.model_parse["kind"] == "refusal"  # снимок модели — тот же, без нового вызова
+        assert reply.model_parse["settled_at"] == NOW.isoformat()
+        journal = (
+            await session.scalars(
+                select(AuditLogModel).where(AuditLogModel.action == AuditAction.LEAD_REFUSED)
+            )
+        ).all()
+        assert [(entry.details or {}).get("когда") for entry in journal] == [
+            reply_kind_pass.AFTER_REDIRECT
+        ]
+        assert (journal[0].details or {})["слова ответа"] == REFUSED_WORDS
+        assert await _settle(session) == 0  # второй раз не берётся
+
+    async def test_a_letter_to_the_named_address_keeps_the_refusal_held(
+        self, session: AsyncSession, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        reply, row = await _held_by_redirect(session, monkeypatch)
+        row.state = Redirect.LETTER
+        await session.commit()
+
+        assert await _settle(session) == 0
+
+        (reply,) = await _fresh(session, reply)
+        assert reply.reviewed_at is None
+        assert reply.model_parse is not None
+        assert reply.model_parse["held"] == reply_kind_pass.REDIRECT_WAITS
+
+    async def test_another_hold_goes_to_the_snapshot_and_the_reply_is_not_taken_again(
+        self, session: AsyncSession, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        reply, row = await _held_by_redirect(session, monkeypatch)
+        row.state = Redirect.NONE
+        await session.execute(
+            update(MessageModel)
+            .where(MessageModel.thread_id == reply.thread_id)
+            .values(step=ANSWER_STEP)
+        )
+        await session.commit()
+
+        assert await _settle(session) == 0
+
+        (reply,) = await _fresh(session, reply)
+        assert reply.reviewed_at is None
+        assert reply.model_parse is not None
+        assert reply.model_parse["held"] == "мы уже ответили в переписке"
+        assert list(await session.scalars(reply_kind_pass.settling())) == []
+
+    async def test_an_unsure_snapshot_is_not_refused(
+        self, session: AsyncSession, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        reply = await _refusal(session, monkeypatch)
+        reply.model_parse = {
+            "stage": "advertisers",
+            "kind": "refusal",
+            "quote": REFUSED_WORDS,
+            "confidence": 0.5,
+            "refused": False,
+            "held": reply_kind_pass.REDIRECT_WAITS,
+        }
+        await session.commit()
+
+        assert await _settle(session) == 0
+
+        (reply,) = await _fresh(session, reply)
+        assert reply.reviewed_at is None
+        assert reply.model_parse is not None
+        assert reply.model_parse["held"] == UNSURE
+
+
+@pytest.mark.usefixtures("filled_legal", "hook")
+class TestTheJob:
+    """Проводка (`workers/reply_kind_jobs.py`): своё подключение к базе, клиент модели — по делу."""
+
+    @pytest.fixture(autouse=True)
+    def _wired(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        monkeypatch.setattr(storage, "DSN", TEST_DSN)
+        monkeypatch.setattr(reply_kind_cfg, "ENABLED", True)
+
+    async def test_a_held_refusal_is_settled_without_the_model_client(
+        self, session: AsyncSession, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        reply, row = await _held_by_redirect(session, monkeypatch)
+        row.state = Redirect.NONE
+        await session.commit()
+
+        def no_client() -> None:
+            raise AssertionError("ждущих ответов нет — клиент модели не нужен")
+
+        monkeypatch.setattr(reply_kind_jobs, "ReplyKindClient", no_client)
+
+        await reply_kind_jobs.run_pass()
+
+        (reply,) = await _fresh(session, reply)
+        assert (reply.decision, reply.reviewed_by) == (
+            ReplyDecision.REFUSED,
+            lead_refusal.MODEL_BY,
+        )
+
+    async def test_a_waiting_reply_is_read_by_the_model(
+        self, session: AsyncSession, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        reply = await _refusal(session, monkeypatch)
+        model = Model(_by_text)
+        monkeypatch.setattr(reply_kind_jobs, "ReplyKindClient", model.client)
+
+        await reply_kind_jobs.run_pass()
+
+        assert len(model.seen) == 1
+        (reply,) = await _fresh(session, reply)
+        assert reply.decision == ReplyDecision.REFUSED
 
 
 @pytest.mark.usefixtures("filled_legal", "hook")

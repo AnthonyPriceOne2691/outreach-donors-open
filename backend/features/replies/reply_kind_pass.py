@@ -11,6 +11,15 @@
 в диалоге — решение, как и было, а парковка лида (ему пишет система) — нет, и отказ нового ответа она
 не держит.
 
+**Сначала переадресация, потом вид ответа** (15.12.2026). Ответ, где назван чужой адрес, приём ставит
+на разбор переадресации (`lead_redirect.note`), а решает её свой проход (`redirect_jobs`). Модель
+читала ответ раньше — уверенный отказ держала «переадресация ждёт своего прохода», и он оставался
+висеть, когда переадресация решалась без письма: снимок есть — второй раз ответ не читается. Теперь
+переписку, где переадресация ждёт, модель не читает, пока она не решится (`waiting`); выключена
+переадресация — строку никто не решит, и ответ читается сразу, как прежде. Отказ, который она уже
+удержала, проход доводит по снимку, без нового вызова модели (`settle`): переадресация решилась без
+письма, и ничто другое отказ не держит. Писем доводка не ставит — только отказ.
+
 **Отказ модели — как кнопка, но снимаемый.** Те же поля решения, что у «В отказ» (`lead_refusal.refuse`),
 ранние ждущие ответы диалога — тем же решением (`cover_earlier`), запись в журнал действий. Кто решил —
 `lead_refusal.MODEL_BY`: такой отказ человек снимает «Взять в работу» (`lead_refusal.lift_model_marks`).
@@ -76,6 +85,7 @@ from backend.features.replies import (
     lead_auto,
     lead_decision,
     lead_park,
+    lead_redirect,
     lead_refusal,
 )
 from backend.features.replies.advertiser_reply import UNSURE, Read, ReplyKindClient
@@ -107,6 +117,11 @@ EARLIER = "раньше в переписке ждёт человека друг
 ON_WAY = "в переписке уже идёт письмо лиду: диалог решает человек"
 SECOND_EMPTY = "Второй пустой ответ — ждёт человека"
 NOT_ENGLISH = "первое письмо рассылки не английское: переспрос по-английски не уходит"
+#: Почему отказ модели не ставится: в переписке переадресация ждёт или письмо на названный адрес
+#: заведено (`_held`). По этим словам снимка проход доводит отказ, когда она решится без письма.
+REDIRECT_WAITS = "переадресация ждёт своего прохода"
+#: Отказ доведён по снимку (`settle`) — словами журнала действий.
+AFTER_REDIRECT = "после переадресации: она решилась без письма, отказ — по снимку модели"
 
 
 @dataclass
@@ -124,8 +139,15 @@ class Passed:
     stopped: str | None = None
 
 
-def waiting() -> Any:
-    """Ответы людей в диалогах рекламодателей: модель не читала, человек не решал — старые первыми."""
+def _redirect_in(thread: Any, *states: State) -> Any:
+    """Есть ли в переписке `thread` (номер или колонка ответа) строка переадресации в `states`."""
+    return exists().where(
+        LeadRedirectModel.thread_id == thread, LeadRedirectModel.state.in_(states)
+    )
+
+
+def _advertiser_replies() -> Any:
+    """Ответы людей в диалогах рекламодателей, которые ждут человека."""
     return (
         select(ReplyModel)
         .join(ThreadModel, ThreadModel.id == ReplyModel.thread_id)
@@ -133,8 +155,30 @@ def waiting() -> Any:
         .where(
             CampaignModel.stage == Stage.ADVERTISERS,
             ReplyModel.kind == ReplyKind.HUMAN,
-            ReplyModel.model_parse.is_(None),
             ReplyModel.reviewed_at.is_(None),
+        )
+    )
+
+
+def waiting() -> Any:
+    """Ответы людей в диалогах рекламодателей: модель не читала, человек не решал — старые первыми.
+    Переписку, где переадресация ждёт своего прохода, модель не читает, пока та не решится; при
+    выключенной переадресации строку «ждёт» никто не решит — тогда ответ читается сразу."""
+    statement = _advertiser_replies().where(ReplyModel.model_parse.is_(None))
+    if lead_redirect.enabled():
+        statement = statement.where(~_redirect_in(ReplyModel.thread_id, State.PENDING))
+    return statement.order_by(ReplyModel.id)
+
+
+def settling() -> Any:
+    """Ответы, чей уверенный отказ удержала переадресация (`REDIRECT_WAITS` в снимке), а она
+    решилась без письма: в переписке ни строки «ждёт», ни письма на названный адрес. Человек по
+    ответу не решал — старые первыми."""
+    return (
+        _advertiser_replies()
+        .where(
+            ReplyModel.model_parse["held"].astext == REDIRECT_WAITS,
+            ~_redirect_in(ReplyModel.thread_id, State.PENDING, State.LETTER),
         )
         .order_by(ReplyModel.id)
     )
@@ -151,12 +195,8 @@ async def _held(session: AsyncSession, reply: ReplyModel) -> str | None:
     )
     if await session.scalar(select(answered)):
         return "мы уже ответили в переписке"
-    redirect = exists().where(
-        LeadRedirectModel.thread_id == thread,
-        LeadRedirectModel.state.in_((State.PENDING, State.LETTER)),
-    )
-    if await session.scalar(select(redirect)):
-        return "переадресация ждёт своего прохода"
+    if await session.scalar(select(_redirect_in(thread, State.PENDING, State.LETTER))):
+        return REDIRECT_WAITS
     return None
 
 
@@ -166,27 +206,33 @@ def _text(reply: ReplyModel) -> str:
     return written_by_hand(text) or text
 
 
-async def _refuse(session: AsyncSession, reply: ReplyModel, read: Read, now: datetime) -> bool:
-    """Отказ, как кнопка «В отказ», от имени модели. Ложь — ответ успели решить (`LeadError`)."""
+async def _refuse(
+    session: AsyncSession, reply: ReplyModel, read: Read, now: datetime, *, settled: bool = False
+) -> str | None:
+    """Отказ, как кнопка «В отказ», от имени модели. `None` — поставлен; иначе — почему нет словами
+    (`LeadError`: ответ успели решить). `settled` — отказ доводит `settle` по снимку: так и в журнале."""
     repository = ReplyRepository(session)
     try:
         await lead_refusal.refuse(repository, reply, by=lead_refusal.MODEL_BY, now=now)
     except LeadError as exc:
         logger.info("вид ответа: ответ №%s — отказ не ставлю: %s", reply.id, exc)
-        return False
+        return str(exc)
     await session.flush()
     await lead_refusal.cover_earlier(session, reply)
+    details: dict[str, Any] = {
+        "действие": "лид — в отказ: решила модель",
+        "слова ответа": read.quote,
+        "уверенность": round(read.confidence, 2),
+    }
+    if settled:
+        details["когда"] = AFTER_REDIRECT
     await AccessRepository(session).record(
         AuditAction.LEAD_REFUSED,
         target=f"reply:{reply.id}",
-        details={
-            "действие": "лид — в отказ: решила модель",
-            "слова ответа": read.quote,
-            "уверенность": round(read.confidence, 2),
-        },
+        details=details,
         stage=Stage.ADVERTISERS,
     )
-    return True
+    return None
 
 
 def _gate(
@@ -358,7 +404,7 @@ async def _one(
         return
     passed.read += 1
     held = await _held(session, reply) if read.refuses else None
-    refused = read.refuses and held is None and await _refuse(session, reply, read, now)
+    refused = read.refuses and held is None and await _refuse(session, reply, read, now) is None
     letter, letter_held = await _park(session, reply, read, now)
     handed, hand_held = await _hand(session, reply, read, now)
     passed.held += int(held is not None)
@@ -378,6 +424,32 @@ async def _one(
     }
     await session.commit()
     await lead_auto.queue_after(handed)
+
+
+async def settle(session: AsyncSession, *, now: datetime, limit: int) -> int:
+    """Довести до `limit` отказов, которые удержала переадресация (`settling`): по снимку, без вызова
+    модели, если отказ уверенный и его не держит ничто другое (`_held`) — каждый ответ своей
+    фиксацией. Не поставлен — в снимке новая причина, и ответ больше не берётся. Сколько в отказе."""
+    refused = 0
+    for reply in list(await session.scalars(settling().limit(limit))):
+        parse = dict(reply.model_parse or {})
+        read = Read.of_snapshot(parse)
+        sure = read.kind is advertiser_reply.Kind.REFUSAL and read.sure and read.trouble is None
+        held = await _held(session, reply) if sure else UNSURE
+        if held is None:
+            held = await _refuse(session, reply, read, now, settled=True)
+        parse.update(refused=held is None, held=held)
+        if held is None:
+            parse["settled_at"] = now.isoformat()
+        reply.model_parse = parse
+        await session.commit()
+        refused += int(held is None)
+        logger.info(
+            "вид ответа: ответ №%s — переадресация решилась: %s",
+            reply.id,
+            "отказ по снимку" if held is None else f"отказ не ставлю: {held}",
+        )
+    return refused
 
 
 async def run(
