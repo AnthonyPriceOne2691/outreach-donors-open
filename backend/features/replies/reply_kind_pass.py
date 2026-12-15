@@ -426,24 +426,30 @@ async def _one(
     await lead_auto.queue_after(handed)
 
 
+async def _settled(
+    session: AsyncSession, reply: ReplyModel, read: Read, now: datetime
+) -> str | None:
+    """Отказ по снимку, если он уверенный и его не держит ничто другое (`_held`). `None` — поставлен,
+    иначе — почему нет."""
+    sure = read.kind is advertiser_reply.Kind.REFUSAL and read.sure and read.trouble is None
+    held = await _held(session, reply) if sure else UNSURE
+    return held or await _refuse(session, reply, read, now, settled=True)
+
+
 async def settle(session: AsyncSession, *, now: datetime, limit: int) -> int:
     """Довести до `limit` отказов, которые удержала переадресация (`settling`): по снимку, без вызова
-    модели, если отказ уверенный и его не держит ничто другое (`_held`) — каждый ответ своей
-    фиксацией. Не поставлен — в снимке новая причина, и ответ больше не берётся. Сколько в отказе."""
+    модели, каждый ответ своей фиксацией. Не поставлен — в снимке новая причина, и ответ больше не
+    берётся. Сколько в отказе."""
     refused = 0
     for reply in list(await session.scalars(settling().limit(limit))):
         parse = dict(reply.model_parse or {})
-        read = Read.of_snapshot(parse)
-        sure = read.kind is advertiser_reply.Kind.REFUSAL and read.sure and read.trouble is None
-        held = await _held(session, reply) if sure else UNSURE
-        if held is None:
-            held = await _refuse(session, reply, read, now, settled=True)
+        held = await _settled(session, reply, Read.of_snapshot(parse), now)
         parse.update(refused=held is None, held=held)
         if held is None:
+            refused += 1
             parse["settled_at"] = now.isoformat()
         reply.model_parse = parse
         await session.commit()
-        refused += int(held is None)
         logger.info(
             "вид ответа: ответ №%s — переадресация решилась: %s",
             reply.id,

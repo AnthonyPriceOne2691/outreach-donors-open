@@ -2,7 +2,8 @@
 
 Проверяется: выключенный рубильник — ни базы, ни модели; ждущих ответов нет — клиента модели
 проход не собирает; ждущие есть — проход идёт своей сессией, клиент модели один на проход, итог —
-строкой журнала, движок закрывается. Проход работает в транзакции теста; модель — подставная
+строкой журнала, движок закрывается; отказ, который удержала переадресация, доводится по снимку,
+тоже без клиента модели (15.12.2026). Проход работает в транзакции теста; модель — подставная
 (`tests/test_advertiser_reply.Model`), правила прохода — в `tests/test_reply_kind_pass.py`.
 """
 
@@ -13,14 +14,15 @@ import logging
 import pytest
 from backend.config import reply_kind as reply_kind_cfg
 from backend.features.core.domain import ReplyDecision
-from backend.features.replies import lead_refusal
+from backend.features.replies import lead_refusal, reply_kind_pass
 from backend.features.replies.advertiser_reply import ReplyKindClient
+from backend.features.replies.lead_redirect import State as Redirect
 from backend.workers import reply_kind_jobs
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 from tests.test_advertiser_reply import Model
 from tests.test_lead_handoff import hook
 from tests.test_lead_refusal import _two_answers
-from tests.test_reply_kind_pass import _by_text, _fresh
+from tests.test_reply_kind_pass import _by_text, _fresh, _held_by_redirect
 
 __all__ = ["hook"]  # фикстура — отсюда её видит pytest
 
@@ -112,4 +114,28 @@ async def test_waiting_replies_go_to_the_model_and_the_result_is_logged(
         "вид ответа: прочитано 2, пустых 0, в отказ 1, отказ не поставлен 0, припарковано 0, "
         "в Kommo без человека 0, спросить снова 0" in caplog.text
     )
+    assert engine.disposed is True
+
+
+@pytest.mark.usefixtures("filled_legal", "hook")
+async def test_a_refusal_held_by_a_redirect_is_set_without_the_model_client(
+    engine: _Engine,
+    session: AsyncSession,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """Переадресация решилась без письма, других ждущих ответов нет: отказ ставит доводка."""
+    reply, row = await _held_by_redirect(session, monkeypatch)
+    row.state = Redirect.NONE
+    await session.commit()
+    built = _model(monkeypatch, Model(_by_text))
+
+    with caplog.at_level(logging.INFO, logger=reply_kind_pass.__name__):
+        await reply_kind_jobs.run_pass()
+
+    assert built == []
+    (reply,) = await _fresh(session, reply)
+    assert reply.decision == ReplyDecision.REFUSED
+    assert reply.reviewed_by == lead_refusal.MODEL_BY
+    assert f"ответ №{reply.id} — переадресация решилась: отказ по снимку" in caplog.text
     assert engine.disposed is True

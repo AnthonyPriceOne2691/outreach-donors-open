@@ -30,11 +30,7 @@ async def run_pass() -> None:
     factory = async_sessionmaker(engine, expire_on_commit=False)
     try:
         async with factory() as session:
-            settled = await reply_kind_pass.settle(
-                session, now=datetime.now(UTC), limit=reply_kind_cfg.BATCH
-            )
-            if settled:
-                logger.info("вид ответа: после переадресации в отказ по снимку %s", settled)
+            await reply_kind_pass.settle(session, now=datetime.now(UTC), limit=reply_kind_cfg.BATCH)
             if not await session.scalar(select(exists(reply_kind_pass.waiting().subquery()))):
                 return
         client = ReplyKindClient()

@@ -16,8 +16,6 @@ from typing import Any
 
 import pytest
 from backend.config import redirect as redirect_cfg
-from backend.config import reply_kind as reply_kind_cfg
-from backend.config import storage
 from backend.features.core.domain import AuditAction, ReplyDecision
 from backend.features.core.models.access import AuditLogModel
 from backend.features.core.models.outreach import MessageModel, ReplyModel
@@ -26,11 +24,10 @@ from backend.features.letters.chain import ANSWER_STEP
 from backend.features.replies import lead_refusal, reply_kind_pass
 from backend.features.replies.advertiser_reply import UNSURE
 from backend.features.replies.lead_redirect import State as Redirect
-from backend.workers import reply_kind_jobs
 from httpx import AsyncClient
 from sqlalchemy import select, update
 from sqlalchemy.ext.asyncio import AsyncSession
-from tests.conftest import TEST_DSN, bearer
+from tests.conftest import bearer
 from tests.model_bills import HoldBook
 from tests.test_advertiser_reply import Model
 from tests.test_lead_handoff import hook, queue
@@ -355,49 +352,6 @@ class TestRedirectFirst:
         assert reply.reviewed_at is None
         assert reply.model_parse is not None
         assert reply.model_parse["held"] == UNSURE
-
-
-@pytest.mark.usefixtures("filled_legal", "hook")
-class TestTheJob:
-    """Проводка (`workers/reply_kind_jobs.py`): своё подключение к базе, клиент модели — по делу."""
-
-    @pytest.fixture(autouse=True)
-    def _wired(self, monkeypatch: pytest.MonkeyPatch) -> None:
-        monkeypatch.setattr(storage, "DSN", TEST_DSN)
-        monkeypatch.setattr(reply_kind_cfg, "ENABLED", True)
-
-    async def test_a_held_refusal_is_settled_without_the_model_client(
-        self, session: AsyncSession, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
-        reply, row = await _held_by_redirect(session, monkeypatch)
-        row.state = Redirect.NONE
-        await session.commit()
-
-        def no_client() -> None:
-            raise AssertionError("ждущих ответов нет — клиент модели не нужен")
-
-        monkeypatch.setattr(reply_kind_jobs, "ReplyKindClient", no_client)
-
-        await reply_kind_jobs.run_pass()
-
-        (reply,) = await _fresh(session, reply)
-        assert (reply.decision, reply.reviewed_by) == (
-            ReplyDecision.REFUSED,
-            lead_refusal.MODEL_BY,
-        )
-
-    async def test_a_waiting_reply_is_read_by_the_model(
-        self, session: AsyncSession, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
-        reply = await _refusal(session, monkeypatch)
-        model = Model(_by_text)
-        monkeypatch.setattr(reply_kind_jobs, "ReplyKindClient", model.client)
-
-        await reply_kind_jobs.run_pass()
-
-        assert len(model.seen) == 1
-        (reply,) = await _fresh(session, reply)
-        assert reply.decision == ReplyDecision.REFUSED
 
 
 @pytest.mark.usefixtures("filled_legal", "hook")
