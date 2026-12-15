@@ -413,6 +413,7 @@ $C exec -T api cat /tmp/out.csv > out.csv
 ```bash
 scripts/backup.sh                                   # снять копию и выгрузить её
 scripts/offsite.sh list                             # какие копии лежат в хранилище
+scripts/offsite.sh unseal <скачанная копия>         # расшифровать: спросит закрытый ключ
 scripts/restore.sh backups/2026-09-21-2030          # покажет, что сделает
 scripts/restore.sh backups/2026-09-21-2030 --yes    # выполнит
 ```
@@ -424,6 +425,13 @@ scripts/restore.sh backups/2026-09-21-2030 --yes    # выполнит
 в контейнере закреплённой версии, ставить на машину ничего не нужно.
 **«Выгружено» — это проверено:** после копирования rclone заново читает
 хранилище и сверяет размер и MD5 каждого файла; не сошлось — бэкап упал.
+
+**Наружу уезжает только зашифрованный дамп** (age, с 15.12.2026): в нём база
+контактов и переписки, а ключ хранилища лежит на сервере. На сервере — только
+открытый ключ (`BACKUP_AGE_RECIPIENT`), им можно зашифровать, но не открыть;
+закрытый — у владельца в менеджере паролей. Открытый ключ не задан или `age`
+не установлен — выгрузки нет и приходит тревога: открытая копия не уедет молча.
+Копии на самой машине не зашифрованы: их читает только root, как и базу.
 
 **Любой отказ — тревога в Telegram:** компоуз не ответил, дамп не снялся или
 оказался не архивом pg_dump, хранилище не пустило, копия легла не целиком.
@@ -452,7 +460,7 @@ scripts/restore.sh backups/2026-09-21-2030 --yes    # выполнит
 | Файл | Что | Кто читает |
 |---|---|---|
 | `/srv/outreach-donors/.env` | `ALERT_TELEGRAM_BOT_TOKEN`, `ALERT_TELEGRAM_CHAT_ID` | контейнеры (остановленный прогон) и кроны хоста |
-| `/srv/outreach-donors/.env.ops` | `BACKUP_S3_*` — хранилище | только кроны хоста |
+| `/srv/outreach-donors/.env.ops` | `BACKUP_S3_*` — хранилище, `BACKUP_AGE_RECIPIENT` — открытый ключ копий | только кроны хоста |
 
 Ключи хранилища — не в `.env`: компоуз отдаёт `.env` в контейнеры целиком,
 и ключ от копий оказался бы в сервере, смотрящем в интернет.
@@ -476,6 +484,8 @@ scripts/restore.sh backups/2026-09-21-2030 --yes    # выполнит
      скрывать через **90** дней, удалять скрытое через **1** день.
      Ключ без права удалять (`deleteFiles`) выпускается только из их
      консольной утилиты — по желанию: скрипту это право не нужно.
+   - **Другое S3-совместимое** — тоже годится: `BACKUP_S3_PROVIDER=Other`
+     и `BACKUP_S3_REGION` задать явно, срок хранения — правилом бакета.
 2. **Бот.** В Telegram — @BotFather → `/newbot` → имя → он пришлёт токен
    вида `123456789:AA…`. Написать новому боту что угодно (или добавить его
    в группу и написать там `/start@имя_бота`), затем с сервера:
@@ -494,7 +504,13 @@ scripts/restore.sh backups/2026-09-21-2030 --yes    # выполнит
    # BACKUP_S3_BUCKET=outreach-backups
    # BACKUP_S3_ACCESS_KEY_ID=…
    # BACKUP_S3_SECRET=…
+   # BACKUP_AGE_RECIPIENT=age1…
    ```
+   Ключ шифрования — пара, и делается она **не на сервере**, а у владельца:
+   `age-keygen` напечатает закрытый ключ (`AGE-SECRET-KEY-1…`) и открытый
+   (`age1…`). Закрытый — сразу в менеджер паролей: без него копии не открыть
+   никому. Открытый — в `.env.ops`. На сервере нужен сам `age`:
+   `sudo apt install age`.
    Затем `docker compose -f docker-compose.yml -f docker-compose.prod.yml up -d`:
    `.env` доезжает до контейнеров только пересозданием, `restart` его не видит.
 4. **Кроны** — шаг 6 первой выкатки: `backup.cron` и `healthwatch.cron`
@@ -513,7 +529,7 @@ scripts/restore.sh backups/2026-09-21-2030 --yes    # выполнит
 6. **`.env` и `.env.ops` в бэкап не входят** — их копия у владельца
    (менеджер паролей). Без `OUTREACH_INBOUND_SECRET` не откроется ни одна
    ссылка отписки из уже отправленных писем, без ключей хранилища не
-   достать и сами копии.
+   достать и сами копии, а без закрытого ключа age их не открыть.
 
 ### Восстановление из хранилища
 
@@ -527,6 +543,8 @@ BACKUP_DIR=/srv/backups/outreach-donors KEEP=10 scripts/backup.sh   # по же�
 scripts/offsite.sh list                    # размер дампа, время выгрузки, имя копии
 scripts/offsite.sh fetch 2026-09-27-030000 /srv/backups/outreach-donors-restore
 #   скачает и сверит с хранилищем; не сошлось — копию не предлагает
+scripts/offsite.sh unseal /srv/backups/outreach-donors-restore/2026-09-27-030000
+#   спросит закрытый ключ вслепую и расшифрует дамп рядом; ключ на диск не ложится
 export BEFORE_RESTORE_DIR=/srv/backups/outreach-donors-before-restore
 scripts/restore.sh /srv/backups/outreach-donors-restore/2026-09-27-030000         # покажет, что сделает
 scripts/restore.sh /srv/backups/outreach-donors-restore/2026-09-27-030000 --yes   # выполнит
@@ -551,12 +569,12 @@ docker compose -f docker-compose.yml -f docker-compose.prod.yml ps              
 - **Машины нет совсем:** новая по разделу «Подготовка машины», код
   `git clone`, `.env` и `.env.ops` из копии владельца, стек целиком —
   `docker compose -f docker-compose.yml -f docker-compose.prod.yml up -d`
-  (пустая база с миграциями), затем `fetch` и `restore.sh` как выше:
+  (пустая база с миграциями), затем `fetch`, `unseal` и `restore.sh` как выше:
   он останавливает пишущих, а останавливать и запускать можно только
   то, что уже поднято.
 
-**Проверить копию, не трогая боевую базу** — развернуть её в одноразовый
-postgres рядом и посчитать строки:
+**Проверить копию, не трогая боевую базу** — скачать и расшифровать, как выше,
+затем развернуть её в одноразовый postgres рядом и посчитать строки:
 
 ```bash
 docker run -d --name restore-check -e POSTGRES_USER=outreach \
@@ -569,7 +587,8 @@ until docker exec restore-check pg_isready -h 127.0.0.1 -U outreach -q; do sleep
 docker exec -i restore-check pg_restore -U outreach -d outreach --no-privileges \
   < /srv/backups/outreach-donors-restore/2026-09-27-030000/outreach.dump
 docker exec restore-check psql -U outreach -d outreach -tAc 'select count(*) from domains'
-docker rm -f restore-check
+docker rm -fv restore-check
+rm -r /srv/backups/outreach-donors-restore/2026-09-27-030000   # расшифрованный дамп не оставлять
 ```
 
 **Восстановление проверено** 21.09.2026 на машине разработки: снятая

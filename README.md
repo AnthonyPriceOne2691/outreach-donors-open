@@ -345,6 +345,7 @@ SHA коммита и `main`. Выкатка становится `docker compos
 scripts/backup.sh                                # снять копию и выгрузить её
 scripts/offsite.sh list                          # копии в хранилище
 scripts/offsite.sh fetch <дата> <куда>           # скачать и сверить с хранилищем
+scripts/offsite.sh unseal <куда>/<дата>          # расшифровать: спросит закрытый ключ
 scripts/restore.sh backups/<дата>                # покажет, что сделает
 scripts/restore.sh backups/<дата> --yes          # выполнит
 ```

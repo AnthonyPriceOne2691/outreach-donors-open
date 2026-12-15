@@ -1,9 +1,10 @@
 """Бэкап с копией вне машины: `scripts/backup.sh` и `scripts/offsite.sh`.
 
-Скрипты запускаются настоящим bash с подставными `docker` и `curl`
+Скрипты запускаются настоящим bash с подставными `docker`, `curl` и `age`
 (`tests/ops_fakes.py`). Вопросы теста: что сочтено отказом, что ушло
-в тревогу, где лежит копия после каждого исхода и не утёк ли ключ
-хранилища или токен бота в аргументы и вывод. Живая выгрузка в хранилище
+в тревогу, где лежит копия после каждого исхода, не уехала ли она открытой
+и не утёк ли ключ хранилища, ключ расшифровки или токен бота в аргументы
+и вывод. Живая выгрузка в хранилище
 и восстановление из неё проверяются отдельно — настоящим rclone и базой.
 """
 
@@ -17,6 +18,8 @@ from tests.ops_fakes import ROOT, Host
 
 SECRET = "s3-secret-value-for-tests"
 TOKEN = "555:bot-token-for-tests"
+#: Закрытый ключ, которым подставной age открывает зашифрованное для `age1owner`.
+IDENTITY = "AGE-SECRET-KEY-1OWNER"
 
 STORAGE = f"""
 # хранилище копий
@@ -24,6 +27,7 @@ BACKUP_S3_ENDPOINT=https://acc123.r2.cloudflarestorage.com
 BACKUP_S3_BUCKET=outreach-backups
 BACKUP_S3_ACCESS_KEY_ID=key-id-for-tests
 BACKUP_S3_SECRET="{SECRET}"
+BACKUP_AGE_RECIPIENT=age1owner
 """
 
 BOT = f"""
@@ -77,11 +81,15 @@ class TestUpload:
         remote = f"offsite:outreach-backups/outreach-donors/{stamp}"
         assert calls[1]["argv"][-4:-2] == ["/backup", remote]
         assert calls[2]["argv"][-4:] == ["check", "/backup", remote, "--one-way"]
-        assert calls[1]["listed"][f"{host.env['BACKUP_DIR']}/{stamp}:/backup:ro"] == [
+        sealed = f"{host.env['BACKUP_DIR']}/.{stamp}.sealed"
+        assert calls[1]["listed"][f"{sealed}:/backup:ro"] == [
             "README.txt",
             "alembic_version.txt",
-            "outreach.dump",
-        ], "в хранилище уезжает готовая копия, а не недоснятая"
+            "outreach.dump.age",
+        ], "в хранилище уезжает готовая копия, и дамп в ней — только зашифрованный"
+        [seal] = host.calls("age")
+        assert seal["argv"][:2] == ["-r", "age1owner"]
+        assert not Path(sealed).exists(), "зашифрованная копия на диске не копится"
         assert host.alerts() == [], "удачный бэкап молчит"
         assert "Копия ушла во внешнее хранилище" in done.stdout
 
@@ -267,7 +275,8 @@ class TestFetch:
         done = host.run("offsite.sh", "fetch", "2026-09-27-030000", str(into))
 
         assert done.returncode == 0, done.stderr
-        assert (into / "2026-09-27-030000" / "outreach.dump").read_bytes().startswith(b"PGDMP")
+        assert (into / "2026-09-27-030000" / "outreach.dump.age").exists()
+        assert not (into / "2026-09-27-030000" / "outreach.dump").exists(), "ключ ещё не введён"
         assert not (into / "2026-09-27-030000.partial").exists()
         calls = _rclone(host)
         assert [c["key"] for c in calls] == ["rclone lsf", "rclone copy", "rclone check"]
@@ -275,7 +284,7 @@ class TestFetch:
             "offsite:outreach-backups/outreach-donors/2026-09-27-030000",
             "/restore/2026-09-27-030000.partial",
         ]
-        assert f"scripts/restore.sh {into}/2026-09-27-030000" in done.stdout
+        assert f"scripts/offsite.sh unseal {into}/2026-09-27-030000" in done.stdout
 
     def test_fetch_that_does_not_check_out_is_not_offered_for_restore(
         self, host: Host, tmp_path: Path
@@ -301,13 +310,128 @@ class TestFetch:
 
     def test_list_shows_the_dumps(self, host: Host) -> None:
         host.scenario["rclone lsl"] = {
-            "out": "  1048576 2026-09-27 03:00:12.000000000 2026-09-27-030000/outreach.dump\n"
+            "out": "  4096 2026-09-27 03:00:12.000000000 2026-09-27-030000/outreach.dump.age\n"
         }
 
         done = host.run("offsite.sh", "list")
 
         assert done.returncode == 0
-        assert "2026-09-27-030000/outreach.dump" in done.stdout
+        assert "2026-09-27-030000/outreach.dump.age" in done.stdout
+
+
+class TestSealing:
+    """Наружу — только зашифрованное: ключ хранилища лежит на сервере, а в дампе — переписка."""
+
+    @pytest.mark.parametrize(
+        "recipient", ["", "BACKUP_AGE_RECIPIENT=\n", 'BACKUP_AGE_RECIPIENT=" "\n']
+    )
+    def test_without_a_public_key_nothing_leaves_the_machine(
+        self, host: Host, recipient: str
+    ) -> None:
+        plain = STORAGE.replace("BACKUP_AGE_RECIPIENT=age1owner\n", recipient)
+        host.write_settings(".env.ops", plain)
+
+        done = host.run("backup.sh")
+
+        assert done.returncode != 0
+        assert _rclone(host) == [], "открытая копия не уехала, хранилище даже не спрошено"
+        assert len(_copies(host)) == 1, "локальная копия остаётся"
+        [alert] = host.alerts()
+        assert "не задан BACKUP_AGE_RECIPIENT" in alert
+
+    def test_private_key_in_the_settings_is_refused_and_not_printed(self, host: Host) -> None:
+        """Перепутать ключи легко: закрытый на сервере открыл бы все копии."""
+        host.write_settings(".env.ops", STORAGE.replace("age1owner", IDENTITY))
+
+        done = host.run("backup.sh")
+
+        assert done.returncode != 0
+        assert [c["key"] for c in _rclone(host)] == ["rclone lsf"]
+        assert "не открытый ключ age" in done.stderr
+        assert _leaks(host, done, IDENTITY) == []
+        assert IDENTITY not in str(host.alerts())
+
+    @pytest.mark.parametrize(
+        ("answer", "words"),
+        [
+            ({"code": 1, "err": "age: error: no space left on device\n"}, "дамп не зашифрован"),
+            ({"plain": True}, "не файл age"),
+        ],
+    )
+    def test_failed_sealing_uploads_nothing(
+        self, host: Host, answer: dict[str, object], words: str
+    ) -> None:
+        host.scenario["age seal"] = answer
+
+        done = host.run("backup.sh")
+
+        assert done.returncode != 0
+        assert [c["key"] for c in _rclone(host)] == ["rclone lsf"], "копирования не было"
+        assert words in done.stderr
+        assert len(_copies(host)) == 1, "остались только сама копия, без зашифрованной половины"
+
+    def test_without_age_the_refusal_names_the_package(self, host: Host) -> None:
+        (host.bin / "age").unlink()
+        host.env["PATH"] = f"{host.bin}:/usr/bin:/bin"
+
+        done = host.run("backup.sh")
+
+        assert done.returncode != 0
+        assert "apt install age" in done.stderr
+        assert [c["key"] for c in _rclone(host)] == ["rclone lsf"]
+
+    def test_every_public_key_gets_its_own_access(self, host: Host) -> None:
+        host.env["BACKUP_AGE_RECIPIENT"] = "age1owner age1second"
+
+        done = host.run("backup.sh")
+
+        assert done.returncode == 0, done.stderr
+        [seal] = host.calls("age")
+        assert seal["argv"][:4] == ["-r", "age1owner", "-r", "age1second"]
+
+
+class TestUnseal:
+    @pytest.fixture
+    def fetched(self, host: Host, tmp_path: Path) -> Path:
+        """Скачанная и сверенная копия: дамп в ней ещё зашифрован."""
+        into = tmp_path / "восстановление"
+        assert host.run("offsite.sh", "fetch", "2026-09-27-030000", str(into)).returncode == 0
+        return into / "2026-09-27-030000"
+
+    def test_owner_key_opens_the_dump_and_stays_out_of_sight(
+        self, host: Host, fetched: Path
+    ) -> None:
+        done = host.run("offsite.sh", "unseal", str(fetched), stdin=f"{IDENTITY}\n")
+
+        assert done.returncode == 0, done.stderr
+        assert (fetched / "outreach.dump").read_bytes() == b"PGDMP-from-storage"
+        assert (fetched / "outreach.dump").stat().st_mode & 0o077 == 0, "читает только владелец"
+        assert f"scripts/restore.sh {fetched}" in done.stdout
+        assert _leaks(host, done, IDENTITY) == []
+
+    def test_wrong_key_leaves_no_half_open_dump(self, host: Host, fetched: Path) -> None:
+        done = host.run("offsite.sh", "unseal", str(fetched), stdin="AGE-SECRET-KEY-1OTHER\n")
+
+        assert done.returncode != 0
+        assert "ключ не тот или файл испорчен" in done.stderr
+        assert sorted(p.name for p in fetched.iterdir()) == [
+            "alembic_version.txt",
+            "outreach.dump.age",
+        ]
+
+    def test_empty_key_is_a_refusal(self, host: Host, fetched: Path) -> None:
+        done = host.run("offsite.sh", "unseal", str(fetched))
+
+        assert done.returncode != 0
+        assert "закрытый ключ не введён" in done.stderr
+
+    def test_opened_copy_is_not_opened_over(self, host: Host, fetched: Path) -> None:
+        (fetched / "outreach.dump").write_bytes(b"PGDMP-was-here")
+
+        done = host.run("offsite.sh", "unseal", str(fetched), stdin=f"{IDENTITY}\n")
+
+        assert done.returncode != 0
+        assert (fetched / "outreach.dump").read_bytes() == b"PGDMP-was-here"
 
 
 class TestStorageSettings:

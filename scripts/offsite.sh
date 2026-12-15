@@ -5,10 +5,18 @@
 #   scripts/offsite.sh upload /srv/backups/outreach-donors/2026-09-28-030000
 #   scripts/offsite.sh list
 #   scripts/offsite.sh fetch 2026-09-28-030000 /srv/backups/outreach-donors-restore
+#   scripts/offsite.sh unseal /srv/backups/outreach-donors-restore/2026-09-28-030000
 #
 # `upload` зовёт backup.sh через свой крючок BACKUP_UPLOAD — руками он нужен
-# редко. `list` и `fetch` — для восстановления (deploy/README.md,
+# редко. `list`, `fetch` и `unseal` — для восстановления (deploy/README.md,
 # «Восстановление из хранилища»).
+#
+# **Наружу уезжает только зашифрованный дамп** (age, 15.12.2026). В нём база
+# контактов и переписки, а ключ хранилища лежит на сервере: утёк он — утекли бы
+# и копии. Шифрует открытый ключ (BACKUP_AGE_RECIPIENT), закрытого на машине
+# нет — ни ключ хранилища, ни сама машина копий не открывают. Открытый ключ
+# не задан или age не стоит — выгрузки нет: открытая копия не уедет молча.
+# Закрытый ключ — у владельца в менеджере паролей, без него копии не открыть.
 #
 # Хранилище — переменные BACKUP_S3_* из окружения или из `.env.ops` рядом
 # с компоузом (scripts/ops_env.sh):
@@ -20,6 +28,7 @@
 #   BACKUP_S3_PREFIX          папка в бакете, по умолчанию outreach-donors
 #   BACKUP_S3_REGION          по умолчанию — из адреса B2, для R2 — auto
 #   BACKUP_S3_PROVIDER        по умолчанию — Cloudflare для R2, Other для B2
+#   BACKUP_AGE_RECIPIENT      открытый ключ age (age1…); несколько — через пробел
 #
 # **Инструмент — rclone в контейнере с закреплённой версией и хешем.**
 # Докер на машине уже есть, ставить ничего не надо; rclone знает и R2,
@@ -40,6 +49,9 @@
 # не нужно право удалять, и тот, кто получил машину, не сотрёт вместе
 # с ней и копии.
 set -euo pipefail
+# Расшифрованный дамп и каталог под него читает только владелец (как и копии
+# scripts/backup.sh).
+umask 077
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 # shellcheck source=scripts/ops_env.sh
@@ -52,6 +64,10 @@ ops_env_load "$ROOT"
 IMAGE="${BACKUP_RCLONE_IMAGE:-rclone/rclone:1.75.1@sha256:45401ad7410db1d67ffdb58e19059ad20b0d8e0285a60e38bbec55cc1019c7a5}"
 PREFIX="${BACKUP_S3_PREFIX:-outreach-donors}"
 PREFIX="${PREFIX%/}"
+
+# Каталог с зашифрованной копией на время выгрузки: убирается при любом исходе.
+SEALED=""
+trap '[ -z "$SEALED" ] || rm -rf "$SEALED"' EXIT
 
 die() {
   echo "offsite: $1" >&2
@@ -129,27 +145,56 @@ reachable() {
   fi
 }
 
+# seal КОПИЯ КУДА — та же копия, но вместо дампа — зашифрованный дамп.
+seal() {
+  local source="$1" into="$2" key name recipients=()
+  for key in $BACKUP_AGE_RECIPIENT; do
+    # Значение не печатаем: по ошибке сюда могли вписать закрытый ключ.
+    case "$key" in
+      age1*) recipients+=(-r "$key") ;;
+      *) die "BACKUP_AGE_RECIPIENT — не открытый ключ age (он начинается с age1)" ;;
+    esac
+  done
+  command -v age >/dev/null || die "age не установлен, шифровать нечем: apt install age"
+  rm -rf "$into"
+  mkdir "$into"
+  age "${recipients[@]}" -o "$into/outreach.dump.age" "$source/outreach.dump" ||
+    die "дамп не зашифрован — причина строкой age выше"
+  # Файл age начинается своей подписью, дамп — PGDMP: открытый за зашифрованный не сойдёт.
+  [ "$(head -c 4 "$into/outreach.dump.age")" = "age-" ] ||
+    die "после шифрования на диске не файл age — копия не выгружена"
+  for name in alembic_version.txt README.txt; do
+    [ ! -f "$source/$name" ] || cp "$source/$name" "$into/$name"
+  done
+}
+
 upload() {
-  local source="${1:-}" name
+  local source="${1:-}" name recipient="${BACKUP_AGE_RECIPIENT:-}"
   [ -n "$source" ] || die "укажи каталог копии: scripts/offsite.sh upload <каталог>"
   [ -f "$source/outreach.dump" ] || die "в $source нет outreach.dump — это не каталог бэкапа"
+  [ -n "${recipient// /}" ] ||
+    die "шифрование не настроено — не задан BACKUP_AGE_RECIPIENT: открытую копию не выгружаю (шаги — deploy/README.md)"
   source="$(cd "$source" && pwd)"
   name="$(basename "$source")"
 
-  echo "Выгружаю $name → $BACKUP_S3_BUCKET/$PREFIX/$name ($BACKUP_S3_ENDPOINT)"
+  echo "Шифрую и выгружаю $name → $BACKUP_S3_BUCKET/$PREFIX/$name ($BACKUP_S3_ENDPOINT)"
   reachable
-  rclone_in_docker "$source:/backup:ro" copy /backup "$REMOTE/$name" --stats-one-line -v ||
+  # Рядом с копией, а не в /tmp: дамп — гигабайты, а /tmp бывает в памяти.
+  # Имя с точки: ротация backup.sh не примет такой каталог за копию.
+  SEALED="$(dirname "$source")/.$name.sealed"
+  seal "$source" "$SEALED"
+  rclone_in_docker "$SEALED:/backup:ro" copy /backup "$REMOTE/$name" --stats-one-line -v ||
     die "копирование в хранилище не прошло — причина строками rclone выше"
   # Отдельный проход по хранилищу: код выхода копирования говорит, что
   # rclone считает сделанным, а не что лежит в бакете.
-  rclone_in_docker "$source:/backup:ro" check /backup "$REMOTE/$name" --one-way ||
+  rclone_in_docker "$SEALED:/backup:ro" check /backup "$REMOTE/$name" --one-way ||
     die "проверка после выгрузки не сошлась — копия $name в хранилище неполная или испорчена"
-  echo "Проверено в хранилище: $name — каждый файл того же размера и хеша, что на диске."
+  echo "Проверено в хранилище: $name — дамп зашифрован, каждый файл того же размера и хеша, что на диске."
 }
 
 list() {
   echo "Копии в $BACKUP_S3_BUCKET/$PREFIX (размер дампа, время выгрузки, имя):"
-  rclone_in_docker "" lsl "$REMOTE" --include "*/outreach.dump"
+  rclone_in_docker "" lsl "$REMOTE" --include "*/outreach.dump.age"
 }
 
 fetch() {
@@ -172,19 +217,45 @@ fetch() {
     die "скачать $name не вышло — причина строками rclone выше; какие копии есть — scripts/offsite.sh list"
   rclone_in_docker "$into:/restore" check "$REMOTE/$name" "/restore/$name.partial" --one-way ||
     die "скачанное не сошлось с хранилищем — $into/$name.partial не восстанавливать"
-  [ -f "$into/$name.partial/outreach.dump" ] || die "в копии $name нет outreach.dump"
+  [ -f "$into/$name.partial/outreach.dump.age" ] || die "в копии $name нет outreach.dump.age"
   mv "$into/$name.partial" "$into/$name"
 
   echo "Скачано и сверено: $into/$name ($(du -sh "$into/$name" | cut -f1)), схема $(cat "$into/$name/alembic_version.txt" 2>/dev/null || echo "неизвестна")"
-  echo "Дальше: scripts/restore.sh $into/$name   — покажет, что сделает; с --yes — выполнит"
+  echo "Дальше: scripts/offsite.sh unseal $into/$name   — спросит закрытый ключ и расшифрует дамп"
+}
+
+# unseal КАТАЛОГ — расшифровать скачанную копию. Закрытый ключ вводится вслепую
+# (или приходит из stdin) и живёт только в памяти: ни в файле, ни в аргументах,
+# ни в журнале его нет.
+unseal() {
+  local dir="${1:-}" identity=""
+  [ -n "$dir" ] || die "укажи каталог скачанной копии: scripts/offsite.sh unseal <каталог>"
+  [ -f "$dir/outreach.dump.age" ] || die "в $dir нет outreach.dump.age — это не копия из хранилища"
+  [ ! -e "$dir/outreach.dump" ] || die "в $dir уже есть outreach.dump — копия расшифрована раньше"
+  command -v age >/dev/null || die "age не установлен, расшифровать нечем: apt install age"
+  [ ! -t 0 ] || printf 'Закрытый ключ (AGE-SECRET-KEY-1…, на экране не появится): ' >&2
+  IFS= read -rs identity || [ -n "$identity" ] || die "закрытый ключ не введён"
+  [ ! -t 0 ] || echo >&2
+  if ! age -d -i <(printf '%s\n' "$identity") -o "$dir/outreach.dump.partial" "$dir/outreach.dump.age"; then
+    rm -f "$dir/outreach.dump.partial"
+    die "копия не расшифрована: ключ не тот или файл испорчен"
+  fi
+  if [ "$(head -c 5 "$dir/outreach.dump.partial")" != "PGDMP" ]; then
+    rm -f "$dir/outreach.dump.partial"
+    die "расшифрованное — не архив pg_dump (нет подписи PGDMP)"
+  fi
+  mv "$dir/outreach.dump.partial" "$dir/outreach.dump"
+  echo "Расшифровано: $dir/outreach.dump"
+  echo "Дальше: scripts/restore.sh $dir   — покажет, что сделает; с --yes — выполнит"
 }
 
 case "${1:-}" in
   upload) configure && upload "${2:-}" ;;
   list) configure && list ;;
   fetch) configure && fetch "${2:-}" "${3:-}" ;;
+  unseal) unseal "${2:-}" ;;
   *)
-    echo "scripts/offsite.sh upload <каталог копии> | list | fetch <имя> <куда>" >&2
+    echo "scripts/offsite.sh upload <каталог копии> | list | fetch <имя> <куда> | unseal <каталог>" >&2
     exit 2
     ;;
 esac
