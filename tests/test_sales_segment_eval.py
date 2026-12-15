@@ -558,9 +558,12 @@ def test_the_manifest_pins_the_live_set_by_hash_and_keeps_no_prod_numbers() -> N
         assert [found[key] for key, *_ in ev.CHECKS] == [None] * len(ev.CHECKS)
     for found in (base, before, spec["with_home_text"]):
         assert found["false_reject_by"] == dict.fromkeys(CLASSES, None)
-    # Числа — только у настроек (ворота, границы набора на гипотезу), во всей глубине манифеста.
+    # Числа — только у настроек (ворота, нижняя граница набора на гипотезу), во всей глубине манифеста.
     numbers = _numbers(spec)
     assert {path[0] for path in numbers} == {"gates", "per_hypothesis"}, numbers
+    # Настройка набора на гипотезу — только та, что читает проверка набора (`sets.golden`): верхней
+    # границы она не знает, и число без читателя выглядело бы правилом, которого нет.
+    assert set(spec["per_hypothesis"]) == {"min"}, spec["per_hypothesis"]
     # Ни доменов, ни текстов: только настройки и слова о замере.
     assert not re.search(
         r"[a-z0-9-]+\.(?:ru|kz|com|net|org|ua|by|lt|lv|eu|de|pl)\b", json.dumps(spec)

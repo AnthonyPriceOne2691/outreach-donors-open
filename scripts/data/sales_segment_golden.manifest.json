@@ -5,8 +5,7 @@
   "file": "sales_segment_golden.jsonl",
   "format": "JSONL, строка на сайт — как scripts/data/sales_segment_synthetic.jsonl: id; hypothesis — имя гипотезы; segment — описание сегмента, по которому размечено (правка описания — новый вопрос, разметку повторить); host; text — текст сайта строками с подписями, как его видел судья (Заголовок в выдаче, Описание в выдаче, Заголовок главной, Описание главной, Меню главной); expect — yes | no | unsure, решение человека, или yes|unsure | no|unsure — верен любой из двух ответов; evidence — слова сайта, на которых решение стоит, дословно; labeled_by, labeled_at; tags. Заготовку без решений даёт eval_sales_segment.py --export-run N --out файл; expect пуст — сайт без решения человека, только с меткой из unlabeled_tags",
   "per_hypothesis": {
-    "min": 40,
-    "max": 200
+    "min": 40
   },
   "count": null,
   "sha256": "6453c1a88b268d55ab19c1121185a6fbcfbe1ed58fd1884980de8b806a220155",
