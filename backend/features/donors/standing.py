@@ -30,7 +30,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from backend.features.core.models.donor import DonorModel
 from backend.features.core.models.run import RunCandidateModel
 from backend.features.review.candidates import Decision
-from backend.features.runs.exclusions import not_writing
+from backend.features.runs.exclusions import domain_not_writing
 
 
 class UnknownDonorError(ValueError):
@@ -79,7 +79,7 @@ async def waiting(session: AsyncSession) -> Waiting:
     """
     waits = and_(
         RunCandidateModel.status == Decision.PENDING.value,
-        RunCandidateModel.domain_id.not_in(select(DonorModel.domain_id).where(not_writing())),
+        ~domain_not_writing(RunCandidateModel.domain_id),
     )
     domains = await session.scalar(
         select(func.count(func.distinct(RunCandidateModel.domain_id))).where(waits)
