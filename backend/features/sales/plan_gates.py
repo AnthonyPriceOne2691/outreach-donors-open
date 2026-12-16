@@ -1,6 +1,6 @@
 """Тормоза конвейера «Плана работ»: когда прогон плана ставить нельзя — словами.
 
-Один воркер долгих задач продаж (`sales-bulk`) делят письма и сбор, а дневной потолок модели продаж —
+Воркеров долгих задач продаж (`sales-bulk`) делят письма и сбор, а дневной потолок модели продаж —
 судья, письма, разбор ответов и агент («План работ», п. 3.3). Прогон плана — минуты воркера и
 тысячи токенов, поэтому конвейер ставит его или продолжает остановленный, только когда ни один
 тормоз не держит. Тормоз здесь — чтение без записи: держит — слова, почему; нет — `None`.
@@ -10,11 +10,9 @@
   `SALES_PLAN_RETRY_MIN` от её времени. Остановленный прогон кладёт сюда время своей остановки.
 - **Пауза между прогонами** (`paused`) — `SALES_PLAN_PAUSE_MIN` от конца последнего прогона плана на
   весь сервис.
-- **Письма первыми** (`letters_first`) — в очереди стоит или идёт сборка очереди продаж (кнопкой или
-  автосборкой, `queue_start.build_job_id`) или пачка «Отправить N» (`SEND_JOB_ID`); или включённой
-  автосборке нужна сборка на ближайший день отправки и есть кого собрать (`autobuild.plan`). Нечего
-  собрать — недостачу писем и закрывает сбор: ждать её значило бы не собирать никогда. Очередь не
-  ответила — тоже держит: неизвестность — не «свободно».
+- **Пачка писем** (`batch_first`) — в очереди стоит или идёт пачка «Отправить N» (`SEND_JOB_ID`).
+  Очередь не ответила — тоже держит: неизвестность — не «свободно». Сборка очереди продаж прогон не
+  держит (16.12.2026): нужную проход ставит сам, раньше прогона (`plan_letters.py`).
 - **Доля потолка модели** (`model_share`) — судья сегодня, остаток сметы идущих прогонов плана и
   смета прогона — не больше `SALES_PLAN_CAP_SHARE` дневного потолка модели продаж: меньшего из общего
   и своего у продаж, как у остатка сметы (`segment_estimate.tokens_left`); потолка нет — доли нет.
@@ -30,7 +28,6 @@ from __future__ import annotations
 
 import asyncio
 import logging
-from collections.abc import Iterable
 from datetime import UTC, datetime, time, timedelta
 
 from redis.exceptions import RedisError
@@ -38,16 +35,13 @@ from rq import Queue
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from backend.config import sales as sales_cfg
 from backend.config import sales_plan as plan_cfg
 from backend.features.core import llm_caps, usage
 from backend.features.core.domain import Stage
-from backend.features.sales import autobuild
 from backend.features.sales.job_holder import holder
-from backend.features.sales.models import SalesHypothesisModel
 from backend.features.sales.plan_budget import Problem
 from backend.features.sales.plan_models import SalesPlanHypothesisModel
-from backend.features.sales.queue_start import RUNNING, build_job_id
+from backend.features.sales.queue_start import RUNNING
 from backend.features.sales.segment_judge import OPERATION as JUDGE
 from backend.features.sales.segment_models import SalesSegmentRunModel
 from backend.features.sales.segment_spend import number
@@ -60,9 +54,8 @@ Run = SalesSegmentRunModel
 #: этапа продаж; аудитория у продаж одна — «по ссылке»). Слой выше отсюда не импортируется —
 #: равенство держит тест.
 SEND_JOB_ID = f"letters-send-{Stage.SALES.value}-links"
-QUEUE_SILENT = "очередь задач не ответила — идут ли сборка и письма, сейчас не узнать"
+QUEUE_SILENT = "очередь задач не ответила — идут ли письма, сейчас не узнать"
 LETTERS_GOING = "идёт пачка писем продаж — прогон плана после неё"
-BUILD_GOING = "идёт сборка очереди продаж — прогон плана после неё"
 
 
 def _moscow(moment: datetime) -> str:
@@ -101,39 +94,20 @@ async def paused(session: AsyncSession, now: datetime) -> str | None:
     return None if now >= until else f"пауза между прогонами плана — до {_moscow(until)}"
 
 
-def _going(jobs: Queue, job_ids: Iterable[str]) -> bool:
-    """Стоит ли в очереди или идёт хоть одна из задач. Клиент Redis синхронный — зовут в потоке."""
-    for job_id in job_ids:
-        found = holder(jobs, job_id)
-        if found is not None and found.get_status() in RUNNING:
-            return True
-    return False
+def _sending(jobs: Queue) -> bool:
+    """Стоит ли в очереди или идёт пачка писем продаж. Клиент Redis синхронный — зовут в потоке."""
+    found = holder(jobs, SEND_JOB_ID)
+    return found is not None and found.get_status() in RUNNING
 
 
-def _busy(jobs: Queue, hypotheses: list[int]) -> str | None:
-    """Чем занят воркер писем продаж: пачкой или сборкой; `None` — ничем."""
-    if _going(jobs, [SEND_JOB_ID]):
-        return LETTERS_GOING
-    return BUILD_GOING if _going(jobs, map(build_job_id, hypotheses)) else None
-
-
-async def letters_first(session: AsyncSession, jobs: Queue, now: datetime) -> str | None:
-    """Письма первыми: сборка или пачка в очереди — или сборка, которая нужна автосборке."""
-    hypotheses = list((await session.scalars(select(SalesHypothesisModel.id))).all())
+async def batch_first(jobs: Queue) -> str | None:
+    """Пачка «Отправить N» стоит в очереди или идёт — прогон плана после неё."""
     try:
-        busy = await asyncio.to_thread(_busy, jobs, hypotheses)
+        sending = await asyncio.to_thread(_sending, jobs)
     except RedisError as exc:
         logger.warning("конвейер плана: очередь задач не ответила", extra={"error": str(exc)})
         return QUEUE_SILENT
-    if busy is not None or not sales_cfg.AUTOBUILD:
-        return busy
-    wanted = await autobuild.plan(session, jobs, now=now)
-    if wanted.hypothesis_id is None:
-        return None
-    return (
-        f"автосборке нужна сборка гипотезы «{wanted.name}» на {wanted.day or now.date():%d.%m}: "
-        f"писем в очереди {number(wanted.have)} из {number(wanted.need)} — прогон плана после неё"
-    )
+    return LETTERS_GOING if sending else None
 
 
 def _daily() -> int:
@@ -181,7 +155,7 @@ async def model_share(
 
 
 class Gates:
-    """Общие тормоза на проход — один ответ на все гипотезы: пауза, письма, доля потолка без сметы.
+    """Общие тормоза на проход — один ответ на все гипотезы: пауза, пачка, доля потолка без сметы.
     Спрашиваются лениво, дешёвые первыми, и только когда есть что ставить. `reserved` — остаток
     сметы идущих прогонов плана (`reserved_tokens`): его ставит проход, когда сосчитал идущие."""
 
@@ -194,7 +168,7 @@ class Gates:
         if not self._said:
             self._said.append(
                 await paused(self.session, self.now)
-                or await letters_first(self.session, self.jobs, self.now)
+                or await batch_first(self.jobs)
                 or await model_share(self.session, 0, self.now, reserved=self.reserved)
             )
         return self._said[0]

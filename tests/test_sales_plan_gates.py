@@ -1,10 +1,10 @@
 """Тормоза конвейера «Плана работ» (`sales/plan_gates.py`) — через проход конвейера.
 
-Прогон плана не ставится, пока в очереди долгих задач продаж стоит или идёт сборка очереди или пачка
-писем продаж, пока включённой автосборке нужна сборка и есть кого собрать, пока судья сегодня и смета
-прогона выше доли конвейера в дневном потолке модели продаж и пока не кончилась пауза после прошлого
-прогона плана. Кончилась причина — прогон заводится тем же проходом. Очередь — подделка с правилами
-rq (`test_sales_clean_api._Jobs`), смета — настоящая; сайты и ключи выдуманы.
+Прогон плана не ставится, пока в очереди долгих задач продаж стоит или идёт пачка писем продаж, пока
+судья сегодня и смета прогона выше доли конвейера в дневном потолке модели продаж и пока не кончилась
+пауза после прошлого прогона плана. Кончилась причина — прогон заводится тем же проходом. Сборка
+очереди продаж прогон не держит: нужную проход ставит сам — `test_sales_plan_letters.py`. Очередь —
+подделка с правилами rq (`test_sales_clean_api._Jobs`), смета — настоящая; сайты и ключи выдуманы.
 """
 
 from __future__ import annotations
@@ -14,14 +14,13 @@ from datetime import UTC, datetime, timedelta
 import pytest
 from backend.api.letters import once
 from backend.config import llm as llm_cfg
-from backend.config import sales as sales_cfg
 from backend.features.core.domain import Stage
-from backend.features.sales import autobuild, plan_gates, plan_runs
-from backend.features.sales.autobuild import Plan
-from backend.features.sales.plan_gates import BUILD_GOING, LETTERS_GOING, QUEUE_SILENT, SEND_JOB_ID
+from backend.features.sales import plan_runs
+from backend.features.sales.plan_gates import LETTERS_GOING, QUEUE_SILENT, SEND_JOB_ID
 from backend.features.sales.plan_moves import Did
 from backend.features.sales.queue_jobs import QUEUE_JOB
 from backend.features.sales.queue_start import build_job_id
+from backend.features.sales.segment_jobs import SEGMENT_JOB
 from backend.features.sales.segment_judge import OPERATION as JUDGE
 from backend.features.sales.segment_models import Stage as RunStage
 from backend.features.sales.segment_spend import number
@@ -58,34 +57,24 @@ def test_the_send_batch_number_is_the_one_the_mailing_screen_puts() -> None:
     assert once.send_job_id(Stage.SALES, "links") == SEND_JOB_ID
 
 
-# --- письма первыми --------------------------------------------------------------------------
+# --- пачка писем -----------------------------------------------------------------------------
 
 
-@pytest.mark.parametrize(
-    ("status", "held"),
-    [
-        (JobStatus.QUEUED, BUILD_GOING),
-        (JobStatus.STARTED, BUILD_GOING),
-        (JobStatus.SCHEDULED, BUILD_GOING),
-        (JobStatus.FINISHED, None),
-        (JobStatus.FAILED, None),
-    ],
-)
-async def test_a_queued_or_running_build_holds_the_run_and_a_finished_one_does_not(
-    session: AsyncSession, jobs: _Jobs, status: JobStatus, held: str | None
+@pytest.mark.parametrize("status", [JobStatus.QUEUED, JobStatus.STARTED, JobStatus.SCHEDULED])
+async def test_a_queued_or_running_build_does_not_hold_the_run(
+    session: AsyncSession, jobs: _Jobs, status: JobStatus
 ) -> None:
-    """Сборка очереди любой гипотезы продаж стоит, идёт или ждёт повтора — прогон плана после неё;
-    кончилась — прогон заводится."""
+    """Мутант «прогон после сборки»: сборка очереди продаж стоит, идёт или ждёт повтора — прогон
+    плана заводится рядом, в очереди он за ней."""
     row = await collecting(session)
     built = jobs.enqueue(QUEUE_JOB, row.hypothesis_id, 20, job_id=build_job_id(row.hypothesis_id))
     built.status = status
 
     turn = await step(session, jobs)
 
-    if held is None:
-        assert turn.did is Did.LAUNCHED
-    else:
-        assert (turn.did, turn.why, await runs_of(session, row)) == (Did.WAITED, held, [])
+    [run] = await runs_of(session, row)
+    assert (turn.did, turn.run_id) == (Did.LAUNCHED, run.id)
+    assert [args[0] for args, _ in jobs.enqueued] == [QUEUE_JOB, SEGMENT_JOB]
 
 
 async def test_a_send_batch_holds_the_run(session: AsyncSession, jobs: _Jobs) -> None:
@@ -105,50 +94,6 @@ async def test_a_silent_queue_holds_the_run(session: AsyncSession) -> None:
     turn = await step(session, _Silent())
 
     assert (turn.did, turn.why, await runs_of(session, row)) == (Did.WAITED, QUEUE_SILENT, [])
-
-
-@pytest.mark.parametrize("wanted", [True, False], ids=["needs-a-build", "nothing-to-build"])
-async def test_the_run_waits_while_the_autobuild_has_someone_to_build(
-    session: AsyncSession, jobs: _Jobs, monkeypatch: pytest.MonkeyPatch, wanted: bool
-) -> None:
-    """Автосборке не хватает писем на ближайший день отправки и есть кого собрать — прогон плана
-    после её сборки. Собрать некого (лиды кончились) — недостачу и закрывает сбор: прогон идёт."""
-    seen: list[datetime] = []
-
-    async def plan(_session: AsyncSession, _jobs: object, *, now: datetime) -> Plan:
-        seen.append(now)
-        if wanted:
-            return Plan(need=20, have=3, hypothesis_id=11, name="Другая гипотеза", day=now.date())
-        return Plan(need=20, have=3, why=autobuild.NO_CANDIDATES, day=now.date())
-
-    monkeypatch.setattr(sales_cfg, "AUTOBUILD", True)
-    monkeypatch.setattr(plan_gates.autobuild, "plan", plan)
-    row = await collecting(session)
-
-    turn = await step(session, jobs)
-
-    assert seen == [LATER]
-    if wanted:
-        assert turn.did is Did.WAITED
-        assert turn.why == (
-            "автосборке нужна сборка гипотезы «Другая гипотеза» на 17.11: писем в очереди 3 из "
-            "20 — прогон плана после неё"
-        )
-        assert await runs_of(session, row) == []
-    else:
-        assert turn.did is Did.LAUNCHED
-
-
-async def test_a_switched_off_autobuild_is_not_asked(
-    session: AsyncSession, jobs: _Jobs, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    async def forbidden(*_args: object, **_kwargs: object) -> Plan:
-        raise AssertionError("план автосборки спрошен при выключенной автосборке")
-
-    monkeypatch.setattr(plan_gates.autobuild, "plan", forbidden)
-    await collecting(session)
-
-    assert (await step(session, jobs)).did is Did.LAUNCHED
 
 
 # --- доля потолка модели ---------------------------------------------------------------------

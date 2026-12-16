@@ -3407,9 +3407,9 @@
       "worst": "autobuild_line:202"
     },
     "backend/features/sales/autobuild.py": {
-      "lines": 470,
+      "lines": 473,
       "complexity": 8,
-      "worst": "queued:209"
+      "worst": "queued:212"
     },
     "backend/features/sales/autobuild_alarm.py": {
       "lines": 119,
@@ -3417,9 +3417,9 @@
       "worst": "outcome_of:63"
     },
     "backend/features/sales/autobuild_rest.py": {
-      "lines": 69,
+      "lines": 81,
       "complexity": 7,
-      "worst": "_last:37"
+      "worst": "_last:40"
     },
     "backend/features/sales/autosend.py": {
       "lines": 471,
@@ -3542,9 +3542,9 @@
       "worst": "roles:40"
     },
     "backend/features/sales/followup_texts.py": {
-      "lines": 388,
+      "lines": 387,
       "complexity": 8,
-      "worst": "build:142"
+      "worst": "build:148"
     },
     "backend/features/sales/forecast_answers.py": {
       "lines": 44,
@@ -3717,9 +3717,9 @@
       "worst": "__call__:121"
     },
     "backend/features/sales/mail.py": {
-      "lines": 500,
+      "lines": 499,
       "complexity": 9,
-      "worst": "check:343"
+      "worst": "check:342"
     },
     "backend/features/sales/mailing.py": {
       "lines": 302,
@@ -3792,14 +3792,19 @@
       "worst": "recount:97"
     },
     "backend/features/sales/plan_gates.py": {
-      "lines": 201,
-      "complexity": 6,
-      "worst": "letters_first:120"
+      "lines": 175,
+      "complexity": 5,
+      "worst": "retry_after:76"
     },
     "backend/features/sales/plan_keys.py": {
       "lines": 176,
       "complexity": 7,
       "worst": "add_keys:122"
+    },
+    "backend/features/sales/plan_letters.py": {
+      "lines": 53,
+      "complexity": 5,
+      "worst": "build_first:37"
     },
     "backend/features/sales/plan_models.py": {
       "lines": 197,
@@ -3827,9 +3832,9 @@
       "worst": "_views:326"
     },
     "backend/features/sales/plan_tick.py": {
-      "lines": 449,
+      "lines": 456,
       "complexity": 6,
-      "worst": "_moves:300"
+      "worst": "_moves:307"
     },
     "backend/features/sales/plan_waves.py": {
       "lines": 205,

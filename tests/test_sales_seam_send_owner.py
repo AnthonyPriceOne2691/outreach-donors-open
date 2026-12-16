@@ -299,11 +299,10 @@ async def _edited_after_the_first_letter(
 
 
 async def test_a_followup_the_edited_chain_cannot_build_goes_with_the_kept_text(
-    session: AsyncSession, world: w.World, caplog: pytest.LogCaptureFixture
+    session: AsyncSession, world: w.World
 ) -> None:
     """Мутант «прежнего текста нет»: нынешней цепочкой добивку не собрать — она уходит текстом,
-    сохранённым при сборке письма; журнал говорит почему. Экран очереди говорит то же до ухода."""
-    caplog.set_level(logging.INFO, logger="backend.features.sales.mail")
+    сохранённым при сборке письма, и правка цепочки ей не помеха. Экран очереди — то же до ухода."""
     source, _first = await _edited_after_the_first_letter(session, world)
     [link] = await _links(session)
     assert link.followups is not None
@@ -314,13 +313,9 @@ async def test_a_followup_the_edited_chain_cannot_build_goes_with_the_kept_text(
     [ahead, _] = await followup_texts.ahead(session, dialog.link, dialog.lead, dialog.host)
     report = await followups.send_due(session, transport=source, limit=5, now=FIRST_DUE)
 
-    assert (ahead.body, ahead.words.split(":")[0]) == (
-        kept,
-        "сохранённым прежним текстом — нынешней цепочкой не собрать",
-    )
+    assert (ahead.body, ahead.words.endswith(followup_texts.EDITED)) == (kept, True)
     assert (report.sent, report.stopped) == (1, 0)
     assert _seen(source)[-1].body == f"{kept}{SIGNED}"
-    assert any("уходит сохранённым прежним текстом" in r.getMessage() for r in caplog.records)
 
 
 async def test_a_followup_without_a_kept_text_stops_the_chain_in_words_on_the_screen_too(
