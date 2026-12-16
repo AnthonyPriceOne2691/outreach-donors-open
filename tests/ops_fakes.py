@@ -66,6 +66,14 @@ record["key"] = key
 if key.startswith("compose exec"):
     # `exec -T` пересылает в контейнер stdin вызвавшего — как настоящий докер.
     record["stdin"] = sys.stdin.read()
+if key == "rclone lsf":
+    # Полки различает путь: сценарий «rclone lsf weekly» — только про недельную.
+    # У исправного хранилища копия лежит на дневной полке, недельных ещё нет.
+    where = next(a for a in argv if a.startswith("offsite:")).split("/", 2)[2:]
+    record["where"] = "".join(where)
+    if "--include" in argv and record["where"].startswith("daily/"):
+        DEFAULTS[key] = {"out": "outreach.dump.age\n"}
+    key = next((k for k in (f"rclone lsf {record['where']}",) if k in scenario), key)
 answer = scenario.get(key, DEFAULTS.get(key, {}))
 code = answer.get("code", 0)
 

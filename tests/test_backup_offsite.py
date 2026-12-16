@@ -56,6 +56,27 @@ def _rclone(host: Host) -> list[dict[str, object]]:
     return [c for c in host.calls("docker") if str(c["key"]).startswith("rclone")]
 
 
+def _made(host: Host, name: str) -> Path:
+    """Готовая копия с заданным именем — чтобы выбрать её дату."""
+    copy = Path(host.env["BACKUP_DIR"]) / name
+    copy.mkdir(parents=True)
+    (copy / "outreach.dump").write_bytes(b"PGDMP-made-up")
+    (copy / "alembic_version.txt").write_text("5946299ccd9a\n")
+    return copy
+
+
+def _shelves(host: Host) -> list[str]:
+    """Куда копировали, без бакета и папки проекта: `daily/<имя>`."""
+    root = "offsite:outreach-backups/outreach-donors/"
+    return [
+        arg.removeprefix(root)
+        for call in _rclone(host)
+        if call["key"] == "rclone copy"
+        for arg in call["argv"]  # type: ignore[attr-defined]
+        if arg.startswith(root)
+    ]
+
+
 def _leaks(host: Host, done: object, *secrets: str) -> list[str]:
     """Где нашёлся секрет: в выводе скрипта или в аргументах команд."""
     found = []
@@ -75,10 +96,12 @@ class TestUpload:
         assert done.returncode == 0, done.stderr
         [stamp] = _copies(host)
         calls = _rclone(host)
-        assert [c["key"] for c in calls] == ["rclone lsf", "rclone copy", "rclone check"], (
-            "проба хранилища, копирование и отдельная сверка с хранилищем"
+        put = ["rclone copy", "rclone check"]
+        assert [c["key"] for c in calls] == ["rclone lsf", *put, "rclone lsf", *put], (
+            "проба хранилища, дневная полка, нет ли уже недельной, недельная; "
+            "после каждого копирования — сверка с хранилищем"
         )
-        remote = f"offsite:outreach-backups/outreach-donors/{stamp}"
+        remote = f"offsite:outreach-backups/outreach-donors/daily/{stamp}"
         assert calls[1]["argv"][-4:-2] == ["/backup", remote]
         assert calls[2]["argv"][-4:] == ["check", "/backup", remote, "--one-way"]
         sealed = f"{host.env['BACKUP_DIR']}/.{stamp}.sealed"
@@ -197,6 +220,96 @@ class TestUpload:
         assert [c["stdin"] for c in execs] == ["", ""], "остаток вызывающего не ушёл в контейнер"
 
 
+class TestShelves:
+    """Каждая копия — на дневную полку, раз в семь дней — ещё и на недельную.
+    Сроки полок держит правило бакета, поэтому путь здесь и решает, сколько
+    копия проживёт."""
+
+    @pytest.mark.parametrize(
+        ("name", "weekly", "kept"),
+        [
+            ("2026-12-16-030005", "", True),
+            ("2026-12-16-030005", "2026-12-09-030005/\n", True),
+            ("2026-12-16-030005", "2026-12-10-030005/\n", False),
+            ("2026-12-16-030005", "2026-12-15-235959/\n2026-12-08-030005/\n", False),
+            ("2027-01-06-030005", "2026-12-30-030005/\n", True),
+            ("2027-01-05-030005", "2026-12-30-030005/\n", False),
+            ("2028-03-07-030005", "2028-02-29-030005/\n", True),
+            ("2028-03-06-030005", "2028-02-29-030005/\n", False),
+            ("2026-12-16-030005", "заметка/\n", True),
+        ],
+    )
+    def test_weekly_shelf_gets_a_copy_every_seven_days(
+        self, host: Host, name: str, weekly: str, kept: bool
+    ) -> None:
+        """Сорвалась ночь — недельной станет следующая копия: считаются дни
+        от последней недельной, а не «сегодня воскресенье»."""
+        host.scenario["rclone lsf weekly"] = {"out": weekly}
+
+        done = host.run("offsite.sh", "upload", str(_made(host, name)))
+
+        assert done.returncode == 0, done.stderr
+        assert _shelves(host) == [f"daily/{name}", *([f"weekly/{name}"] if kept else [])]
+
+    def test_first_weekly_copy_goes_to_a_shelf_that_is_not_there_yet(self, host: Host) -> None:
+        host.scenario["rclone lsf weekly"] = {"code": 3, "err": "directory not found\n"}
+
+        done = host.run("offsite.sh", "upload", str(_made(host, "2026-12-16-030005")))
+
+        assert done.returncode == 0, done.stderr
+        assert _shelves(host) == ["daily/2026-12-16-030005", "weekly/2026-12-16-030005"]
+
+    def test_unreadable_weekly_shelf_is_a_failure_not_a_guess(self, host: Host) -> None:
+        host.scenario["rclone lsf weekly"] = {"code": 1, "err": "AccessDenied\n"}
+
+        done = host.run("backup.sh")
+
+        assert done.returncode != 0
+        assert len(_shelves(host)) == 1, "дневная уже в хранилище"
+        [alert] = host.alerts()
+        assert "недельная полка не читается" in alert
+
+    def test_copy_without_a_date_in_its_name_is_refused(self, host: Host) -> None:
+        done = host.run("offsite.sh", "upload", str(_made(host, "старая-копия")))
+
+        assert done.returncode != 0
+        assert "начинается не с даты" in done.stderr
+        assert _rclone(host) == []
+
+    @pytest.mark.parametrize(
+        ("missing", "found"),
+        [
+            ([], "daily/"),
+            (["daily/"], "weekly/"),
+            (["daily/", "weekly/"], ""),
+        ],
+    )
+    def test_fetch_finds_the_copy_on_any_shelf(
+        self, host: Host, tmp_path: Path, missing: list[str], found: str
+    ) -> None:
+        """Человек называет копию по дате, а не по полке; копии до 16.12.2026
+        лежат без полки."""
+        name = "2026-12-15-114643"
+        for shelf in missing:
+            host.scenario[f"rclone lsf {shelf}{name}"] = {"code": 3}
+        host.scenario.setdefault(f"rclone lsf {found}{name}", {"out": "outreach.dump.age\n"})
+
+        done = host.run("offsite.sh", "fetch", name, str(tmp_path / "сюда"))
+
+        assert done.returncode == 0, done.stderr
+        assert _shelves(host) == [f"{found}{name}"]
+
+    def test_fetch_of_a_copy_that_is_nowhere_says_so(self, host: Host, tmp_path: Path) -> None:
+        name = "2020-01-01-000000"
+        host.scenario[f"rclone lsf daily/{name}"] = {"code": 3}
+
+        done = host.run("offsite.sh", "fetch", name, str(tmp_path / "сюда"))
+
+        assert done.returncode != 0
+        assert "в хранилище нет" in done.stderr
+        assert _shelves(host) == []
+
+
 class TestFailuresBeforeUpload:
     def test_failed_dump_is_an_alert_and_leaves_nothing_half_made(self, host: Host) -> None:
         host.scenario["compose exec pg_dump"] = {
@@ -279,9 +392,9 @@ class TestFetch:
         assert not (into / "2026-09-27-030000" / "outreach.dump").exists(), "ключ ещё не введён"
         assert not (into / "2026-09-27-030000.partial").exists()
         calls = _rclone(host)
-        assert [c["key"] for c in calls] == ["rclone lsf", "rclone copy", "rclone check"]
-        assert calls[2]["argv"][-3:-1] == [
-            "offsite:outreach-backups/outreach-donors/2026-09-27-030000",
+        assert [c["key"] for c in calls] == ["rclone lsf"] * 2 + ["rclone copy", "rclone check"]
+        assert calls[3]["argv"][-3:-1] == [
+            "offsite:outreach-backups/outreach-donors/daily/2026-09-27-030000",
             "/restore/2026-09-27-030000.partial",
         ]
         assert f"scripts/offsite.sh unseal {into}/2026-09-27-030000" in done.stdout

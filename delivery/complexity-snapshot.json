@@ -4556,6 +4556,11 @@
       "complexity": 3,
       "worst": "every:50"
     },
+    "scripts/bucket_rules.py": {
+      "lines": 292,
+      "complexity": 10,
+      "worst": "state:211"
+    },
     "scripts/check_hunter.py": {
       "lines": 159,
       "complexity": 10,

@@ -9,12 +9,13 @@
 # /srv/outreach-donors/.healthwatch.state. Когда он смотрел последний раз —
 # время этого файла.
 #
-# BACKUP_DIR — тот же, что у крона бэкапа: копия старше восьми дней значит,
-# что бэкап не запускается вовсе, а о себе он в этом случае не скажет.
+# BACKUP_DIR — тот же, что у крона бэкапа: бэкап ночной, и копия старше двух
+# дней (HEALTHWATCH_BACKUP_DAYS) значит, что он не запускается вовсе, а о себе
+# он в этом случае не скажет.
 #
 # В журнал пишется только то, что сломано или изменилось: тихая машина
 # журнала не растит.
 SHELL=/bin/bash
 PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
 
-*/5 * * * * root cd /srv/outreach-donors && BACKUP_DIR=/srv/backups/outreach-donors scripts/healthwatch.sh >> /var/log/outreach-healthwatch.log 2>&1
+*/5 * * * * root cd /srv/outreach-donors && BACKUP_DIR=/srv/backups/outreach-donors HEALTHWATCH_BACKUP_DAYS=2 scripts/healthwatch.sh >> /var/log/outreach-healthwatch.log 2>&1

@@ -6,6 +6,7 @@
 #   scripts/offsite.sh list
 #   scripts/offsite.sh fetch 2026-09-28-030000 /srv/backups/outreach-donors-restore
 #   scripts/offsite.sh unseal /srv/backups/outreach-donors-restore/2026-09-28-030000
+#   scripts/offsite.sh rules state      # сроки копий и запреты ключу; ещё set, lock, probe
 #
 # `upload` зовёт backup.sh через свой крючок BACKUP_UPLOAD — руками он нужен
 # редко. `list`, `fetch` и `unseal` — для восстановления (deploy/README.md,
@@ -44,10 +45,16 @@
 # по размеру и MD5; расхождение или пропажа — ошибка, и backup.sh
 # превращает её в тревогу.
 #
+# **Две полки** (16.12.2026): каждая копия ложится в daily/, а раз в неделю —
+# ещё и в weekly/: туда идёт первая копия, снятая через семь дней после
+# последней недельной и позже. Сорвалась воскресная — недельной станет
+# следующая, а не «в этот раз без неё».
+#
 # **Старые копии удаляет правило жизненного цикла бакета по сроку
-# хранения, а не этот скрипт.** Ключу на сервере тогда
-# не нужно право удалять, и тот, кто получил машину, не сотрёт вместе
-# с ней и копии.
+# хранения, а не этот скрипт**: daily/ — 7 дней, weekly/ — 28
+# (deploy/README.md). Ключу на сервере удалять и менять сроки запрещено
+# (`rules lock`, scripts/bucket_rules.py): тот, кто получил машину, не сотрёт
+# вместе с ней и копии.
 set -euo pipefail
 # Расшифрованный дамп и каталог под него читает только владелец (как и копии
 # scripts/backup.sh).
@@ -168,42 +175,91 @@ seal() {
   done
 }
 
+# put КАТАЛОГ ПОЛКА ИМЯ — положить копию на полку и перечитать её там.
+put() {
+  rclone_in_docker "$1:/backup:ro" copy /backup "$REMOTE/$2/$3" --stats-one-line -v ||
+    die "копирование в хранилище ($2) не прошло — причина строками rclone выше"
+  # Отдельный проход по хранилищу: код выхода копирования говорит, что
+  # rclone считает сделанным, а не что лежит в бакете.
+  rclone_in_docker "$1:/backup:ro" check /backup "$REMOTE/$2/$3" --one-way ||
+    die "проверка после выгрузки не сошлась — копия $3 в хранилище ($2) неполная или испорчена"
+}
+
+# day_number ГГГГ-ММ-ДД… — номер дня по календарю, чтобы вычитать даты.
+# Считаем сами: `date -d` есть у GNU, `date -j` — у macOS, общего нет.
+day_number() {
+  local y=$((10#${1:0:4})) m=$((10#${1:5:2})) d=$((10#${1:8:2}))
+  if [ "$m" -le 2 ]; then
+    y=$((y - 1))
+    m=$((m + 12))
+  fi
+  echo $((365 * y + y / 4 - y / 100 + y / 400 + (153 * (m - 3) + 2) / 5 + d))
+}
+
+# weekly_due ИМЯ — пора ли класть копию и на недельную полку: последней
+# недельной семь дней и больше, или её ещё нет. Дни — по именам копий,
+# а не «сейчас»: копия, снятая до полуночи, выгружается и после неё.
+weekly_due() {
+  local said last code=0
+  said="$(rclone_in_docker "" lsf "$REMOTE/weekly" --dirs-only --max-depth 1)" || code=$?
+  # 3 — «каталога нет»: недельных копий ещё не было.
+  if [ "$code" -ne 0 ] && [ "$code" -ne 3 ]; then
+    die "недельная полка не читается — дневная копия $1 выгружена, недельная нет"
+  fi
+  last="$(printf '%s\n' "$said" | grep -E '^[0-9]{4}-[0-9]{2}-[0-9]{2}' | sort | tail -n 1)" || true
+  [ -z "$last" ] || [ $(($(day_number "$1") - $(day_number "$last"))) -ge 7 ]
+}
+
 upload() {
-  local source="${1:-}" name recipient="${BACKUP_AGE_RECIPIENT:-}"
+  local source="${1:-}" name shelves=daily recipient="${BACKUP_AGE_RECIPIENT:-}"
   [ -n "$source" ] || die "укажи каталог копии: scripts/offsite.sh upload <каталог>"
   [ -f "$source/outreach.dump" ] || die "в $source нет outreach.dump — это не каталог бэкапа"
   [ -n "${recipient// /}" ] ||
     die "шифрование не настроено — не задан BACKUP_AGE_RECIPIENT: открытую копию не выгружаю (шаги — deploy/README.md)"
   source="$(cd "$source" && pwd)"
   name="$(basename "$source")"
+  # По дате в имени решается, дневная это копия или ещё и недельная.
+  [[ "$name" =~ ^[0-9]{4}-(0[1-9]|1[0-2])-(0[1-9]|[12][0-9]|3[01])- ]] ||
+    die "имя копии начинается не с даты: $name (копии снимает scripts/backup.sh)"
 
-  echo "Шифрую и выгружаю $name → $BACKUP_S3_BUCKET/$PREFIX/$name ($BACKUP_S3_ENDPOINT)"
+  echo "Шифрую и выгружаю $name → $BACKUP_S3_BUCKET/$PREFIX/daily/$name ($BACKUP_S3_ENDPOINT)"
   reachable
   # Рядом с копией, а не в /tmp: дамп — гигабайты, а /tmp бывает в памяти.
   # Имя с точки: ротация backup.sh не примет такой каталог за копию.
   SEALED="$(dirname "$source")/.$name.sealed"
   seal "$source" "$SEALED"
-  rclone_in_docker "$SEALED:/backup:ro" copy /backup "$REMOTE/$name" --stats-one-line -v ||
-    die "копирование в хранилище не прошло — причина строками rclone выше"
-  # Отдельный проход по хранилищу: код выхода копирования говорит, что
-  # rclone считает сделанным, а не что лежит в бакете.
-  rclone_in_docker "$SEALED:/backup:ro" check /backup "$REMOTE/$name" --one-way ||
-    die "проверка после выгрузки не сошлась — копия $name в хранилище неполная или испорчена"
-  echo "Проверено в хранилище: $name — дамп зашифрован, каждый файл того же размера и хеша, что на диске."
+  put "$SEALED" daily "$name"
+  if weekly_due "$name"; then
+    put "$SEALED" weekly "$name"
+    shelves="daily и weekly"
+  fi
+  echo "Проверено в хранилище: $name ($shelves) — дамп зашифрован, каждый файл того же размера и хеша, что на диске."
 }
 
 list() {
-  echo "Копии в $BACKUP_S3_BUCKET/$PREFIX (размер дампа, время выгрузки, имя):"
+  echo "Копии в $BACKUP_S3_BUCKET/$PREFIX (размер дампа, время выгрузки, полка и имя):"
   rclone_in_docker "" lsl "$REMOTE" --include "*/outreach.dump.age"
 }
 
+# shelf_of ИМЯ — где лежит копия: дневная полка, недельная или корень
+# (так лежали копии до 16.12.2026). Пусто — нет нигде.
+shelf_of() {
+  local shelf
+  for shelf in daily/ weekly/ ""; do
+    if [ -n "$(rclone_in_docker "" lsf "$REMOTE/$shelf$1" --include outreach.dump.age 2>/dev/null)" ]; then
+      echo "$shelf$1"
+      return
+    fi
+  done
+}
+
 fetch() {
-  local name="${1:-}" into="${2:-}"
+  local name="${1:-}" into="${2:-}" from
   if [ -z "$name" ] || [ -z "$into" ]; then
     die "укажи копию и каталог: scripts/offsite.sh fetch <имя из list> <куда>"
   fi
   case "$name" in
-    */* | .*) die "имя копии — как в list, без пути: $name" ;;
+    */* | .*) die "имя копии — как в list, без полки и пути: $name" ;;
   esac
   mkdir -p "$into"
   into="$(cd "$into" && pwd)"
@@ -212,10 +268,12 @@ fetch() {
   [ ! -e "$into/$name" ] || die "$into/$name уже есть — выбери другой каталог или убери её"
 
   reachable
+  from="$(shelf_of "$name")"
+  [ -n "$from" ] || die "копии $name в хранилище нет; какие есть — scripts/offsite.sh list"
   rm -rf "$into/$name.partial"
-  rclone_in_docker "$into:/restore" copy "$REMOTE/$name" "/restore/$name.partial" --stats-one-line -v ||
-    die "скачать $name не вышло — причина строками rclone выше; какие копии есть — scripts/offsite.sh list"
-  rclone_in_docker "$into:/restore" check "$REMOTE/$name" "/restore/$name.partial" --one-way ||
+  rclone_in_docker "$into:/restore" copy "$REMOTE/$from" "/restore/$name.partial" --stats-one-line -v ||
+    die "скачать $from не вышло — причина строками rclone выше"
+  rclone_in_docker "$into:/restore" check "$REMOTE/$from" "/restore/$name.partial" --one-way ||
     die "скачанное не сошлось с хранилищем — $into/$name.partial не восстанавливать"
   [ -f "$into/$name.partial/outreach.dump.age" ] || die "в копии $name нет outreach.dump.age"
   mv "$into/$name.partial" "$into/$name"
@@ -249,13 +307,28 @@ unseal() {
   echo "Дальше: scripts/restore.sh $dir   — покажет, что сделает; с --yes — выполнит"
 }
 
+# rules КОМАНДА — сроки полок и запрет ключу сервера. Настройки — на вход,
+# а не аргументами; регион — тот же, что у rclone: подпись с другим хранилище
+# не примет.
+rules() {
+  local name
+  command -v python3 >/dev/null || die "python3 не установлен: apt install python3"
+  {
+    for name in BACKUP_S3_ENDPOINT BACKUP_S3_BUCKET BACKUP_S3_ACCESS_KEY_ID BACKUP_S3_SECRET; do
+      printf '%s=%s\n' "$name" "${!name}"
+    done
+    printf 'BACKUP_S3_REGION=%s\nBACKUP_S3_PREFIX=%s\n' "$RCLONE_CONFIG_OFFSITE_REGION" "$PREFIX"
+  } | python3 -I "$ROOT/scripts/bucket_rules.py" "$@"
+}
+
 case "${1:-}" in
   upload) configure && upload "${2:-}" ;;
+  rules) shift && configure && rules "$@" ;;
   list) configure && list ;;
   fetch) configure && fetch "${2:-}" "${3:-}" ;;
   unseal) unseal "${2:-}" ;;
   *)
-    echo "scripts/offsite.sh upload <каталог копии> | list | fetch <имя> <куда> | unseal <каталог>" >&2
+    echo "scripts/offsite.sh upload <каталог копии> | list | fetch <имя> <куда> | unseal <каталог> | rules <state|set|lock|probe>" >&2
     exit 2
     ;;
 esac
