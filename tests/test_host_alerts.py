@@ -479,8 +479,8 @@ class TestHealthwatch:
         copies = tmp_path / "копии"
         old = copies / "2026-09-13-030000"
         old.mkdir(parents=True)
-        ten_days_ago = time.time() - 10 * 24 * 3600
-        os.utime(old, (ten_days_ago, ten_days_ago))
+        three_days_ago = time.time() - 3 * 24 * 3600
+        os.utime(old, (three_days_ago, three_days_ago))
         (copies / "2026-09-27-030000.partial").mkdir()
         host.env["BACKUP_DIR"] = str(copies)
 
@@ -489,7 +489,7 @@ class TestHealthwatch:
         host.run("healthwatch.sh")
 
         broke, healed = host.alerts()
-        assert "• backup — свежей копии нет дольше 8 дней" in broke
+        assert "• backup — свежей копии нет дольше 2 дней" in broke
         assert "/var/log/outreach-backup.log" in broke
         assert "docker inspect" not in broke, "подсказка — к тому, что сломалось"
         assert healed.endswith("Восстановилось: backup")
@@ -532,6 +532,14 @@ class TestCronFiles:
 
         assert all(folders.values()), folders
         assert len({found.group(1) for found in folders.values() if found}) == 1
+
+    def test_watch_threshold_follows_the_nightly_backup(self) -> None:
+        """Бэкап ночной, порог сторожа — две ночи. Вернули бы недельный крон, а порог забыли —
+        тревога шла бы пять дней из семи, и её перестали бы читать."""
+        [backup], [watch] = (self._jobs(name) for name in self.CRONS)
+
+        assert backup.split()[2:5] == ["*", "*", "*"]
+        assert "HEALTHWATCH_BACKUP_DAYS=2 " in watch
 
     @pytest.mark.parametrize("name", CRONS)
     def test_installed_name_has_no_dot_and_script_exists(self, name: str) -> None:

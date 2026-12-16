@@ -1,7 +1,7 @@
-"""Подставные `docker` и `curl` для тестов скриптов хоста.
+"""Подставные `docker`, `curl` и `age` для тестов скриптов хоста.
 
 Скрипты хоста (`scripts/backup.sh`, `restore.sh`, `offsite.sh`, `alert.sh`,
-`healthwatch.sh`) зовут `docker` и `curl` по имени из PATH. Тест кладёт
+`healthwatch.sh`) зовут `docker`, `curl` и `age` по имени из PATH. Тест кладёт
 в начало PATH свои: они записывают, чем их позвали, и отвечают по сценарию.
 Так проверяется логика скриптов — что сочтено отказом, что ушло в тревогу,
 чего нет в выводе и в аргументах. Настоящий докер, хранилище и Bot API
@@ -25,7 +25,7 @@ from typing import Any
 ROOT = Path(__file__).resolve().parents[1]
 
 _DOCKER = r"""
-import json, os, sys
+import base64, json, os, sys
 from pathlib import Path
 
 scenario = json.loads(Path(os.environ["FAKE_SCENARIO"]).read_text(encoding="utf-8"))
@@ -66,6 +66,14 @@ record["key"] = key
 if key.startswith("compose exec"):
     # `exec -T` пересылает в контейнер stdin вызвавшего — как настоящий докер.
     record["stdin"] = sys.stdin.read()
+if key == "rclone lsf":
+    # Полки различает путь: сценарий «rclone lsf weekly» — только про недельную.
+    # У исправного хранилища копия лежит на дневной полке, недельных ещё нет.
+    where = next(a for a in argv if a.startswith("offsite:")).split("/", 2)[2:]
+    record["where"] = "".join(where)
+    if "--include" in argv and record["where"].startswith("daily/"):
+        DEFAULTS[key] = {"out": "outreach.dump.age\n"}
+    key = next((k for k in (f"rclone lsf {record['where']}",) if k in scenario), key)
 answer = scenario.get(key, DEFAULTS.get(key, {}))
 code = answer.get("code", 0)
 
@@ -79,7 +87,8 @@ if key == "rclone copy" and code == 0:
             host = next(m for m in mounts if m.endswith(":/restore"))[: -len(":/restore")]
             where = Path(host) / arg[len("/restore/"):]
             where.mkdir(parents=True, exist_ok=True)
-            (where / "outreach.dump").write_bytes(b"PGDMP-from-storage")
+            sealed = b"age-v1\nage1owner\n" + base64.b64encode(b"PGDMP-from-storage")
+            (where / "outreach.dump.age").write_bytes(sealed)
             (where / "alembic_version.txt").write_text("5946299ccd9a\n")
     record["mounted"] = mounts
     for mount in mounts:
@@ -127,10 +136,41 @@ sys.stderr.write(answer.get("err", ""))
 sys.exit(answer.get("code", 0))
 """
 
+#: Файл «age»: подпись формата, строка получателей, тело в base64. Ключ
+#: `AGE-SECRET-KEY-1OWNER` открывает зашифрованное для `age1owner` — и только его.
+_AGE = r"""
+import base64, json, os, sys
+from pathlib import Path
+
+argv = sys.argv[1:]
+opening = "-d" in argv
+key = "age open" if opening else "age seal"
+answer = json.loads(Path(os.environ["FAKE_SCENARIO"]).read_text(encoding="utf-8")).get(key, {})
+out, source = Path(argv[argv.index("-o") + 1]), Path(argv[-1])
+code, err = answer.get("code", 0), answer.get("err", "")
+if opening and code == 0:
+    identity = Path(argv[argv.index("-i") + 1]).read_text().strip()
+    mine = "age1" + identity.removeprefix("AGE-SECRET-KEY-1").lower()
+    _, recipients, body = source.read_bytes().split(b"\n", 2)
+    if mine in recipients.decode().split():
+        out.write_bytes(base64.b64decode(body))
+    else:
+        out.write_bytes(b"")
+        code, err = 1, "age: error: no identity matched any of the recipients\n"
+elif code == 0:
+    to = [argv[i + 1] for i, arg in enumerate(argv) if arg == "-r"]
+    head = b"" if answer.get("plain") else b"age-v1\n"
+    out.write_bytes(head + " ".join(to).encode() + b"\n" + base64.b64encode(source.read_bytes()))
+with Path(os.environ["FAKE_LOG"]).open("a", encoding="utf-8") as log:
+    log.write(json.dumps({"tool": "age", "key": key, "argv": argv}, ensure_ascii=False) + "\n")
+sys.stderr.write(err)
+sys.exit(code)
+"""
+
 
 @dataclass
 class Host:
-    """Подставная машина: каталог с фальшивыми `docker` и `curl`, сценарий,
+    """Подставная машина: каталог с фальшивыми `docker`, `curl` и `age`, сценарий,
     журнал вызовов и каталог с `.env.ops`/`.env` вместо настоящих."""
 
     root: Path
@@ -156,7 +196,7 @@ class Host:
     def install(self) -> Host:
         self.bin.mkdir(parents=True, exist_ok=True)
         self.settings.mkdir(parents=True, exist_ok=True)
-        for name, source in (("docker", _DOCKER), ("curl", _CURL)):
+        for name, source in (("docker", _DOCKER), ("curl", _CURL), ("age", _AGE)):
             code = self.root / f"fake_{name}.py"
             code.write_text(source, encoding="utf-8")
             wrapper = self.bin / name

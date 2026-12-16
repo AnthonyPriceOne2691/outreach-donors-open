@@ -13,6 +13,15 @@
 # от замеров на стенде и подлежат пересчёту после первого `docker stats`
 # под нагрузкой: это оценка, а не измерение.
 #
+# **Потолок процессов и потоков у каждого сервиса** (`pids_limit`, 15.12.2026).
+# Без него код, который размножает процессы, — ошибка или чужой, — выбирает
+# номера процессов всей машины, и вместе с нами встают соседи и сама машина.
+# Это предохранитель, а не настройка нагрузки: у процесса на Python десятки
+# потоков, у Postgres — процесс на соединение (`max_connections`) и фоновые,
+# у воркеров и обходчика запас под браузер: Chromium берёт сотни потоков.
+# Упёрлись — в журнале «can't start new thread» или «fork: Resource temporarily
+# unavailable». Смена потолка пересоздаёт контейнер, базу — тоже.
+#
 # **Наружу не смотрит никто.** Фронт слушает только петлю, а 80 и 443
 # держит обратный прокси хоста, общий с соседом (`deploy/README.md`).
 # Порт наружу здесь означал бы сервис без TLS и мимо общего сертификата.
@@ -62,6 +71,7 @@ services:
     shm_size: 512m
     mem_limit: 4g
     cpus: 2.0
+    pids_limit: 512
     logging: &logs
       driver: json-file
       options:
@@ -76,16 +86,19 @@ services:
     command: redis-server --maxmemory 384mb --maxmemory-policy noeviction
     mem_limit: 512m
     cpus: 0.5
+    pids_limit: 128
     logging: *logs
 
   migrate:
     mem_limit: 512m
     cpus: 1.0
+    pids_limit: 256
     logging: *logs
 
   api:
     mem_limit: 1g
     cpus: 2.0
+    pids_limit: 512
     logging: *journal
 
   # Воркеру достаётся больше всех: он собирает письма (вызовы модели),
@@ -95,6 +108,7 @@ services:
   worker:
     mem_limit: 3g
     cpus: 3.0
+    pids_limit: 2048
     logging: *journal
 
   # Воркер ответов продаж: один процесс, вызов модели на ответ. Лимиты — как
@@ -102,6 +116,7 @@ services:
   worker-sales:
     mem_limit: 1536m
     cpus: 1.0
+    pids_limit: 2048
     logging: *journal
 
   # Долгие задачи продаж: пачка, сборка, сбор базы, очистка — по одной за раз. Лимиты —
@@ -109,6 +124,7 @@ services:
   worker-sales-bulk:
     mem_limit: 1536m
     cpus: 1.0
+    pids_limit: 2048
     logging: *journal
 
   # Короткие задачи и поиск адресов — по одному процессу; лимиты — как у воркеров продаж:
@@ -116,11 +132,13 @@ services:
   worker-quick:
     mem_limit: 1536m
     cpus: 1.0
+    pids_limit: 2048
     logging: *journal
 
   worker-contacts:
     mem_limit: 1536m
     cpus: 1.0
+    pids_limit: 2048
     logging: *journal
 
   # На копию обходчика — один донор: страницы в памяти по одной, ссылки
@@ -137,16 +155,19 @@ services:
   crawler:
     mem_limit: 1536m
     cpus: 0.75
+    pids_limit: 2048
     logging: *journal
 
   reaper:
     mem_limit: 256m
     cpus: 0.5
+    pids_limit: 256
     logging: *journal
 
   followups:
     mem_limit: 256m
     cpus: 0.5
+    pids_limit: 256
     logging: *journal
 
   web:
@@ -156,4 +177,5 @@ services:
       - "127.0.0.1:${WEB_PORT:-8090}:80"
     mem_limit: 256m
     cpus: 0.5
+    pids_limit: 128
     logging: *journal

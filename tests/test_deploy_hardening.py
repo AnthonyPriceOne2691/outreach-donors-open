@@ -306,6 +306,30 @@ def test_tmpfs_fits_into_the_memory_limit() -> None:
         assert total < memory[name], f"{name}: tmpfs {total} при лимите {memory[name]}"
 
 
+#: Сколько процессов и потоков нужно сервису с запасом: меньше — потолок мешал бы работе.
+#: Браузер поднимают воркеры и обходчик, у Chromium сотни потоков.
+BROWSER_PIDS = 1024
+#: Больше этого на контейнер — уже не предохранитель: копий обходчика шестнадцать.
+PIDS_CEILING = 4096
+
+
+def test_every_container_has_a_ceiling_on_processes() -> None:
+    """Код, который размножает процессы, встаёт внутри своего контейнера, а не выбирает номера
+    процессов всей машины вместе с соседом. Новый сервис без потолка здесь падает."""
+    prod = _prod()["services"]
+    limits = {name: prod.get(name, {}).get("pids_limit") for name in _compose()["services"]}
+    browsers = [name for name in limits if name.startswith("worker") or name == "crawler"]
+    connections = re.search(r"max_connections=(\d+)", str(prod["postgres"]["command"]))
+
+    assert [name for name, limit in limits.items() if not isinstance(limit, int)] == []
+    assert all(0 < limit <= PIDS_CEILING for limit in limits.values()), limits
+    assert len(browsers) >= 2, browsers
+    assert all(limits[name] >= BROWSER_PIDS for name in browsers), limits
+    assert connections is not None
+    # Соединение — свой процесс; параллельные запросы и фоновые процессы базы — сверху.
+    assert limits["postgres"] >= 2 * int(connections.group(1)), limits
+
+
 #: Общая память базы в бою (03.12.2026): у Docker по умолчанию 64 МБ, и ночной разбор падал на
 #: «could not resize shared memory segment … No space left on device». Ниже этого — снова впритык.
 DB_SHM_FLOOR = 256 << 20
