@@ -1,9 +1,9 @@
 """Добивки лида продаж на экране «Очередь писем»: `GET /api/sales/leads/{номер}/followups`.
 
 Под строкой письма сборки человек смотрит, какими уйдут добивки, — до отправки пачки. Правило
-текста — то же, что у отправки (`followup_texts.planned`, `text_of`): собранный при сборке той
-же версией цепочки или шаблон нынешней — и словами, почему такой. Добивки, письмо которых уже
-есть, и добивки кончившейся цепочки не впереди. Тексты и адреса выдуманы (`*.example.test`).
+текста — то же, что у отправки (`followup_texts.planned`, `text_of`): собранный при сборке, в том
+числе до правки цепочки, или шаблон нынешней — и словами, почему такой. Добивки, письмо которых
+уже есть, и добивки кончившейся цепочки не впереди. Тексты и адреса выдуманы (`*.example.test`).
 """
 
 from __future__ import annotations
@@ -19,7 +19,7 @@ from backend.features.core.models.access import UserModel
 from backend.features.core.models.outreach import MessageModel
 from backend.features.letters import followups
 from backend.features.letters.sending import Sending
-from backend.features.sales import chain, chain_text
+from backend.features.sales import chain, chain_text, followup_texts
 from httpx import AsyncClient
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -119,23 +119,57 @@ async def test_followup_off_the_corridor_is_shown_as_the_template_with_every_num
     assert shown[0]["body"] == _plain(FOLLOW)
 
 
-async def test_chain_changed_after_the_build_shows_the_template_of_today_and_says_why(
+async def test_chain_changed_after_the_build_shows_the_kept_texts_and_says_so(
     session: AsyncSession, world: w.World, client: AsyncClient, headers: dict[str, str]
 ) -> None:
-    """Тем же правилом, что у отправки: текст чужой версии цепочки не уйдёт — экран его не
-    показывает и говорит, почему уйдёт шаблон."""
+    """Тем же правилом, что у отправки: добивка, собранная до правки цепочки, уйдёт своим текстом —
+    экран показывает его и говорит, что правка её не меняет."""
     await _chain(session, world)
     jane = await _queued(session, world, Recorder(EVERY))
-    edited = _follow(*ZONES, fixed="edited")
-    await _chain(session, world, second=edited)
+    [link] = await _links(session)
+    assert link.followups is not None
+    kept = link.followups["steps"]
+    await _chain(session, world, second=_follow(*ZONES, fixed="edited"))
+
+    shown = await _ahead(client, headers, jane)
+
+    assert [item["body"] for item in shown] == [kept["2"]["body"], kept["3"]["body"]]
+    assert [item["words"] for item in shown] == [
+        "переписана при сборке — отличие 20%; цепочку правили после сборки — текст остаётся тем, "
+        "что собран с письмом"
+    ] * 2
+    assert [item["difference_text"] for item in shown] == ["20%", "20%"]
+
+
+async def test_followup_off_the_corridor_keeps_the_template_of_its_build(
+    session: AsyncSession, world: w.World, client: AsyncClient, headers: dict[str, str]
+) -> None:
+    """Не легла в коридор — сохранена текстом шаблона того дня: он и уйдёт, а не новый."""
+    await _chain(session, world)
+    jane = await _queued(session, world, Recorder(ONE_ZONE))
+    await _chain(session, world, second=_follow(*ZONES, fixed="edited"))
 
     first, _ = await _ahead(client, headers, jane)
 
-    assert first["body"] == _plain(edited)
-    assert first["words"] == (
-        "текст шаблона нынешней цепочки — цепочку правили после сборки письма"
-    )
+    assert first["body"] == _plain(FOLLOW)
+    assert first["words"] == f"{OFF}{followup_texts.EDITED}"
     assert first["difference"] is None
+
+
+async def test_a_step_that_got_rewrite_zones_after_the_build_goes_as_the_new_template(
+    session: AsyncSession, world: w.World, client: AsyncClient, headers: dict[str, str]
+) -> None:
+    """При сборке в шаге переписывать было нечего, зоны появились после — текста у письма нет."""
+    await _chain(session, world, third=w.FOLLOW_BODY[3])
+    jane = await _queued(session, world, Recorder(EVERY))
+    await _chain(session, world)
+
+    _, third = await _ahead(client, headers, jane)
+
+    assert third["body"] == _plain(FOLLOW)
+    assert third["words"] == (
+        "текст шаблона нынешней цепочки — при сборке письма зон rewrite в шаге не было"
+    )
 
 
 async def test_fixed_step_and_old_thread_say_why_the_template_goes(

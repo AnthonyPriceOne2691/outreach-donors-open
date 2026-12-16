@@ -30,21 +30,27 @@
 целиком (`CAPPED`): письмо в очереди с добивками без переписки сборка больше не тронула бы.
 
 **Хранение — у переписки лида** (`sales_threads.followups`): текст шага, отличие, принятые зоны
-и отличие каждой попытки — с версией цепочки, которой собраны (`Built.stored`). При отправке
-добивки (`mail.followup`) берётся сохранённый текст, если версия цепочки та же; иначе — шаблон
-шага нынешней цепочки, как раньше (`text_of`). Пересборка письма в очереди собирает и добивки
-заново; после ухода первого письма сборка лида не трогает — тексты добивок не меняются.
+и отличие каждой попытки — с версией цепочки, которой собраны (`Built.stored`). Пересборка письма
+в очереди собирает и добивки заново; после ухода первого письма сборка лида не трогает — тексты
+добивок не меняются.
+
+**Собранная добивка уходит своим текстом — и после правки цепочки** (`text_of`, 16.12.2026). Раньше
+сохранённый текст шёл, только пока версия цепочки та же; правка любого шага меняет версию
+(`chain.version_of`), и все собранные добивки уходили шаблоном — одним текстом у всех, кроме
+подстановок, то есть тем, от чего их переписывали. Теперь правка цепочки — для писем, которые
+соберут после неё. Шаг, текст которого с письмом не собирали (без зон `rewrite`, или переписка
+старше переписки добивок), — шаблоном нынешней цепочки, как раньше.
 
 **Имя сайта в сохранённом тексте — правилом подстановки** (`compose.shown_sites`): текст,
 собранный до 18.11.2026, хранит домен IDN в ASCII (`xn--…`) и в тексте письма. Хранится он как
 есть, а на выходе — отправке и экрану очереди — имя в тексте письменностью сайта, в ссылке и в
 адресе почты — ASCII.
 
-**Нынешней цепочкой не собрать — сохранённым прежним текстом** (`choose`, решение владельца
-13.10): цепочку поправили после сборки, в шаге голый `{{name}}`, а у лида имени нет. Добивка
-уходит текстом, сохранённым при сборке письма прежней версией цепочки; нет и его — проверка
-отправки её не пускает (`mail.check`), и проход добивок кончает цепочку с причиной словами.
-До решения такая добивка откладывалась на час — каждый час, без конца и без тревоги.
+**Сохранённый текст не пускает проверка отправки — шаблоном нынешней цепочки** (`choose`):
+например, подпись «Отправителя» сменили на слово, которое в тексте уже стоит. Не собрать и
+шаблоном — проверка добивку не пускает (`mail.check`), и проход добивок кончает цепочку с причиной
+словами (решение владельца 13.10). До решения такая добивка откладывалась на час — каждый час,
+без конца и без тревоги.
 
 **Видно там, где смотрят очередь перед отправкой** — на экране «Очередь писем», под строкой
 письма сборки (`ahead`): добивки, которые ещё уйдут, — тем же правилом, что у отправки, и
@@ -226,12 +232,9 @@ class Kept:
     differences: tuple[float, ...]
 
 
-def kept(stored: Mapping[str, Any] | None, version: str) -> dict[int, Kept]:
-    """Тексты добивок переписки, собранные этой версией цепочки: шаг шаблона → текст. Другая
-    версия (цепочку правили после сборки) или переписка, собранная до переписки добивок, —
-    пусто: добивки уйдут шаблоном шага."""
-    if not stored or stored.get("version") != version:
-        return {}
+def kept(stored: Mapping[str, Any] | None) -> dict[int, Kept]:
+    """Тексты добивок переписки, собранные с первым письмом, — какой версией цепочки ни собраны:
+    шаг шаблона → текст. Переписка, собранная до переписки добивок, — пусто: они уйдут шаблоном."""
     return {
         int(step): Kept(
             str(item["body"]),
@@ -239,7 +242,7 @@ def kept(stored: Mapping[str, Any] | None, version: str) -> dict[int, Kept]:
             tuple(item.get("zones", ())),
             tuple(item.get("differences", ())),
         )
-        for step, item in dict(stored.get("steps", {})).items()
+        for step, item in dict((stored or {}).get("steps", {})).items()
     }
 
 
@@ -251,10 +254,10 @@ def _template_text(template: StepTemplate, values: Mapping[str, str]) -> str:
 def text_of(
     stored: Mapping[str, Any] | None, found: chain.Chain, step: int, values: Mapping[str, str]
 ) -> str:
-    """Текст добивки шага `step` (шаг шаблона) на отправку, без подписи и адреса: собранный при
-    сборке этой же версией цепочки (имя сайта — `compose.shown_sites`) — или шаблон шага
-    нынешней цепочки, как раньше."""
-    item = kept(stored, found.version).get(step)
+    """Текст добивки шага `step` (шаг шаблона) на отправку, без подписи и адреса: собранный с
+    первым письмом (имя сайта — `compose.shown_sites`) — или, если его не собирали, шаблон шага
+    нынешней цепочки."""
+    item = kept(stored).get(step)
     if item is None:
         return _template_text(found.steps[step], values)
     return compose.shown_sites(item.body, values)
@@ -278,12 +281,12 @@ def unbuilt(found: sender.Sender) -> Check:
 @dataclass(frozen=True, slots=True)
 class Chosen:
     """Текст добивки на отправку — без подписи и адреса — и откуда он. `problem` — почему
-    нынешней цепочкой не собрать (`None` — собрать); тогда текст — сохранённый прежний
-    (`earlier`), а нет и его — нынешний как есть: проверка отправки его не пустит."""
+    `text_of` не уйдёт (`None` — уйдёт); тогда текст — шаблон нынешней цепочки (`replaced`), а не
+    уйдёт и он — прежний как есть: проверка отправки его не пустит."""
 
     body: str
     problem: str | None = None
-    earlier: bool = False
+    replaced: bool = False
 
 
 def choose(
@@ -293,24 +296,16 @@ def choose(
     values: Mapping[str, str],
     check: Check,
 ) -> Chosen:
-    """Текст добивки шага `step` (шаг шаблона): `text_of`, а его не собрать — сохранённый при
-    сборке письма прежней версией цепочки, если он уходит (решение владельца 13.10)."""
+    """Текст добивки шага `step` (шаг шаблона): `text_of`, а его проверка отправки не пускает —
+    шаблон шага нынешней цепочки, если пускает его."""
     body = text_of(stored, found, step, values)
     problem = check(body)
     if problem is None:
         return Chosen(body)
-    earlier = _earlier(stored, step, values)
-    if earlier is not None and earlier != body and check(earlier) is None:
-        return Chosen(earlier, problem, earlier=True)
+    template = _template_text(found.steps[step], values)
+    if template != body and check(template) is None:
+        return Chosen(template, problem, replaced=True)
     return Chosen(body, problem)
-
-
-def _earlier(stored: Mapping[str, Any] | None, step: int, values: Mapping[str, str]) -> str | None:
-    """Сохранённый текст шага, какой версией цепочки ни собран (имя сайта —
-    `compose.shown_sites`); `None` — не хранится: шаг без зон `rewrite` или письмо собрано до
-    переписки добивок."""
-    item = dict((stored or {}).get("steps", {})).get(str(step))
-    return None if not item else compose.shown_sites(str(item["body"]), values)
 
 
 @dataclass(frozen=True, slots=True)
@@ -325,6 +320,10 @@ class Planned:
     zones: tuple[str, ...] = ()
 
 
+#: К словам добивки, собранной до правки цепочки: правка её не меняет.
+EDITED = "; цепочку правили после сборки — текст остаётся тем, что собран с письмом"
+
+
 def planned(
     stored: Mapping[str, Any] | None,
     found: chain.Chain,
@@ -333,36 +332,36 @@ def planned(
     check: Check,
 ) -> Planned:
     """Добивка шага `step` — тем же правилом, что у отправки (`choose`), и словами — почему
-    такой текст: переписана при сборке, текст шаблона и почему, прежний текст — или не уйдёт."""
+    такой текст: переписана при сборке, текст шаблона и почему — или не уйдёт."""
     template = found.steps.get(step)
     if template is None:
         return Planned(step, None, "шага нет в цепочке — добивка ждёт, пока цепочку дополнят")
     chosen = choose(stored, found, step, values, check)
-    if chosen.earlier:
-        words = f"сохранённым прежним текстом — нынешней цепочкой не собрать: {chosen.problem}"
+    if chosen.replaced:
+        words = f"текстом шаблона нынешней цепочки — собранный с письмом не уйдёт: {chosen.problem}"
         return Planned(step, chosen.body, words)
     if chosen.problem is not None:
         words = f"не уйдёт — {NOT_BUILT}: {chosen.problem}; проход добивок остановит цепочку"
         return Planned(step, None, words)
     # Текст — тот, что уйдёт (`choose` → `text_of`), а не сохранённый как есть: имя сайта в нём
     # приведено, как у отправки (`compose.shown_sites`).
-    item = kept(stored, found.version).get(step)
-    if item is not None and item.difference is not None:
-        words = f"переписана при сборке — отличие {percent_text(item.difference)}"
-        return Planned(step, chosen.body, words, item.difference, item.zones)
-    if item is not None:
-        return Planned(step, chosen.body, corridor.template_reason(item.differences))
-    rewrites = bool(template.letter.of_kind(ZoneKind.REWRITE))
-    words = _template_words(stored, found.version, rewrites=rewrites)
-    return Planned(step, _template_text(template, values), words)
+    item = kept(stored).get(step)
+    if item is None:
+        rewrites = bool(template.letter.of_kind(ZoneKind.REWRITE))
+        return Planned(step, chosen.body, _template_words(stored, rewrites=rewrites))
+    edited = EDITED if (stored or {}).get("version") != found.version else ""
+    if item.difference is None:
+        return Planned(step, chosen.body, f"{corridor.template_reason(item.differences)}{edited}")
+    words = f"переписана при сборке — отличие {percent_text(item.difference)}{edited}"
+    return Planned(step, chosen.body, words, item.difference, item.zones)
 
 
-def _template_words(stored: Mapping[str, Any] | None, version: str, *, rewrites: bool) -> str:
-    """Почему добивка уйдёт текстом шаблона нынешней цепочки — словами."""
+def _template_words(stored: Mapping[str, Any] | None, *, rewrites: bool) -> str:
+    """Почему добивка, текст которой с письмом не собирали, уйдёт шаблоном — словами."""
     if not rewrites:
         return "текст шаблона — зон rewrite в шаге нет"
-    if stored and stored.get("version") != version:
-        return "текст шаблона нынешней цепочки — цепочку правили после сборки письма"
+    if stored:
+        return "текст шаблона нынешней цепочки — при сборке письма зон rewrite в шаге не было"
     return "текст шаблона — письмо собрано, когда добивки ещё не переписывались"
 
 
