@@ -1552,7 +1552,7 @@
       "worst": "—"
     },
     "backend/features/core/models/outreach.py": {
-      "lines": 478,
+      "lines": 482,
       "complexity": 0,
       "worst": "—"
     },
@@ -3187,9 +3187,9 @@
       "worst": "cap_left:92"
     },
     "backend/features/runs/exclusions.py": {
-      "lines": 466,
+      "lines": 473,
       "complexity": 8,
-      "worst": "excluded_hosts:322"
+      "worst": "excluded_hosts:329"
     },
     "backend/features/runs/failures.py": {
       "lines": 39,

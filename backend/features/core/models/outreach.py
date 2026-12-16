@@ -314,8 +314,10 @@ class MessageModel(TimestampedMixin, Base):
         Index("idx_messages_sender_sent_at", "sender_id", "sent_at"),
         Index("idx_messages_thread_id", "thread_id"),
         Index("idx_messages_answers_reply_id", "answers_reply_id"),
-        # Воронка рекламодателей спрашивает письма каждого домена (01.12.2026).
+        # Воронка рекламодателей спрашивает письма каждого домена (01.12.2026)
+        # и письма каждого адреса: писали ли уже на него (15.12.2026).
         Index("idx_messages_domain_id", "domain_id"),
+        Index("idx_messages_contact_id", "contact_id"),
         # Запасная привязка ответа ищет письмо по идентификатору из его
         # заголовков; уникальность — чтобы ответ не нашёл двух писем сразу.
         Index("uq_messages_internet_message_id", "internet_message_id", unique=True),
@@ -425,6 +427,8 @@ class ReplyModel(TimestampedMixin, Base):
         UniqueConstraint("inbound_message_id", name="uq_replies_inbound_message_id"),
         Index("idx_replies_thread_id", "thread_id"),
         Index("idx_replies_kind", "kind"),
+        # «Ответили ли на это письмо» — воронка спрашивает на каждое письмо (15.12.2026).
+        Index("idx_replies_message_id", "message_id"),
         # Ручная очередь разбора: что ждёт человека. Считается, не хранится —
         # уверенность ниже порога и разбор ещё не подтверждён.
         Index("idx_replies_confidence_reviewed", "confidence", "reviewed_at"),

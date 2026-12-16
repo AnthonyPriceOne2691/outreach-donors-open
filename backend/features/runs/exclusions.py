@@ -209,11 +209,18 @@ def big_site() -> ColumnElement[bool]:
 def named() -> ColumnElement[bool]:
     """Домен донора — из «кому не пишем» по имени: зона, платформа, соцсеть, СМИ, справочник.
 
-    Условие на строке донора: подзапрос по своему псевдониму доменов не цепляется
-    за внешний запрос, и условие годно и там, где доменов в запросе нет («Формы»).
+    Условие на строке донора: домен берётся своим псевдонимом, поэтому условие годно и там,
+    где доменов в запросе нет («Формы»). **Подзапрос спрашивает один домен — этого донора**
+    (16.12.2026): прежнее «донор из списка таких доменов» на каждый подсчёт прогоняло имена
+    через регулярные выражения по всей таблице доменов, сколько бы доноров ни спрашивали.
     """
     domain = aliased(DomainModel)
-    return DonorModel.domain_id.in_(select(domain.id).where(_by_name_sql(domain.host)))
+    return (
+        select(_by_name_sql(domain.host))
+        .where(domain.id == DonorModel.domain_id)
+        .correlate(DonorModel)
+        .scalar_subquery()
+    )
 
 
 def not_writing() -> ColumnElement[bool]:

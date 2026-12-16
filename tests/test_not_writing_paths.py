@@ -43,7 +43,7 @@ from backend.features.runs.exclusions import (
 )
 from backend.features.runs.repository import RunRepository
 from httpx import AsyncClient
-from sqlalchemy import select, update
+from sqlalchemy import func, select, text, update
 from sqlalchemy.ext.asyncio import AsyncSession
 from tests.conftest import bearer, make_donor, make_sender
 from tests.migration_helpers import columns_down_and_up
@@ -164,6 +164,13 @@ HOSTS = [
 ]
 
 
+def _rows_read(step: dict[str, Any], table: str) -> float:
+    """Сколько строк таблицы прочитал план запроса — и отданных, и отброшенных условием."""
+    own = step["Actual Rows"] + step.get("Rows Removed by Filter", 0)
+    here = own * step["Actual Loops"] if step.get("Relation Name") == table else 0
+    return here + sum(_rows_read(part, table) for part in step.get("Plans", []))
+
+
 class TestOneCondition:
     async def test_sql_names_the_same_domains_as_the_gate(self, session: AsyncSession) -> None:
         """Одно условие на выходах и до Ahrefs: `named()` на базе = `by_name` в коде."""
@@ -177,6 +184,23 @@ class TestOneCondition:
         )
 
         assert set(rows.scalars().all()) == set(by_name(HOSTS))
+
+    async def test_it_asks_about_this_donor_only(self, session: AsyncSession) -> None:
+        """Спросили про одного донора — из доменов прочитан один (16.12.2026). Прежний подзапрос
+        на каждый подсчёт прогонял через регулярные выражения имена всех доменов базы."""
+        for host in HOSTS:
+            await _donor(session, host, dr=30, review="accepted")
+        donor = await session.scalar(select(func.min(DonorModel.id)))
+        connection = await session.connection()
+        asked = select(DonorModel.id).where(DonorModel.id == donor, ~named())
+        query = asked.compile(connection, compile_kwargs={"literal_binds": True})
+        # Таблицу в одну страницу база вправе прочитать целиком, и тогда число строк — про её размер,
+        # а не про запрос. Без чтения целиком один домен идёт по ключу, а список доменов — весь.
+        await session.execute(text("SET LOCAL enable_seqscan = off"))
+
+        (plan,) = await session.scalar(text(f"EXPLAIN (ANALYZE, FORMAT JSON) {query}"))
+
+        assert _rows_read(plan["Plan"], DomainModel.__tablename__) == 1
 
     async def test_zones_and_platforms_get_no_letter_either(self, session: AsyncSession) -> None:
         for host in ("agency.example.gov", "maps.google.co.ke", "blog.example.test"):
