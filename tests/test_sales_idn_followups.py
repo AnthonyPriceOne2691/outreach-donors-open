@@ -111,8 +111,8 @@ async def test_kept_text_of_an_earlier_chain_goes_with_the_site_as_written_too(
     session: AsyncSession, world: w.World
 ) -> None:
     """Мутант «прежний текст — как есть»: цепочку поправили после сборки (голый `{{name}}`), у
-    лида имени нет — добивка уходит текстом, сохранённым прежней версией цепочки (`choose`), и
-    имя сайта в нём по-человечески; экран очереди говорит то же."""
+    лида имени нет — добивка уходит текстом, собранным с письмом, и имя сайта в нём
+    по-человечески; экран очереди говорит то же."""
     link = await _kept(session, world)
     dialog = await mail.lead_dialog(session, link.lead_id)
     assert dialog is not None
@@ -127,9 +127,9 @@ async def test_kept_text_of_an_earlier_chain_goes_with_the_site_as_written_too(
     [ahead, _] = await followup_texts.ahead(session, dialog.link, dialog.lead, dialog.host)
 
     assert sent.body == f"{_note(2, SHOWN)}{SIGNED}"
-    assert (ahead.body, ahead.words.split(":")[0]) == (
+    assert (ahead.body, ahead.words) == (
         _note(2, SHOWN),
-        "сохранённым прежним текстом — нынешней цепочкой не собрать",
+        f"переписана при сборке — отличие 20%{followup_texts.EDITED}",
     )
 
 

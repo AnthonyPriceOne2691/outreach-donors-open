@@ -13,6 +13,9 @@
 незаконченным прогоном второй прогон не ставится — проверкой под замком её строки (`_turn`): два
 процесса разбора (выкатка) и кнопка не заведут двух прогонов одной гипотезы.
 
+**Письма первыми** — порядком в очереди: есть место прогону и идущий план — нужную сборку писем проход
+ставит до планов и их замков (`plan_letters.build_first`), и сбор её не ждёт.
+
 **Планы** — идущие, первым тот, у кого меньше идущих прогонов, затем чей прогон кончился давнее;
 **гипотезы плана** — по `position`. Строки плана и гипотезы проход берёт `FOR UPDATE SKIP LOCKED`:
 кнопки экрана и проход не пишут их одновременно, занятую проход пропускает до следующего раза.
@@ -67,6 +70,7 @@ from backend.config import storage
 from backend.features.sales.plan_budget import Problem, Spent, spending
 from backend.features.sales.plan_failures import Kind, of_stop
 from backend.features.sales.plan_gates import Gates, reserved_tokens
+from backend.features.sales.plan_letters import build_first
 from backend.features.sales.plan_models import (
     PlanStage,
     PlanStatus,
@@ -143,13 +147,16 @@ async def tick() -> None:
 
 async def step(session: AsyncSession, jobs: Queue, *, now: datetime) -> Turn:
     """Один проход: идущие прогоны плана — числа, N идущих — ждать; брошенный — продолжить, если
-    есть место; иначе планы по очереди — переходы и не больше одной постановки на весь проход."""
+    есть место; иначе планы по очереди — переходы и не больше одного прогона на весь проход. Нужная
+    сборка писем — раньше прогона (`build_first`)."""
     gates = Gates(session, jobs, now)
     runs = await _unfinished(session)
     going = await _alive(session, runs, now)
     if len(going) >= plan_cfg.RUNS_AT_ONCE:
         return Turn(Did.GOING, run_id=going[0].id)
     gates.reserved = sum(map(reserved_tokens, going))
+    if await _running(session):
+        await build_first(session, jobs, now=now)
     turn = await _resumed(session, gates, [run for run in runs if run not in going], now)
     return turn if turn is not None else await _plans(session, gates, now, runs)
 

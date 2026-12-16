@@ -13,6 +13,7 @@
 from __future__ import annotations
 
 import itertools
+import logging
 from collections import Counter
 from typing import Any
 
@@ -434,7 +435,7 @@ async def test_notes_of_the_shared_call_go_to_their_own_step(
     assert not any("step3_" in note for note in report.notes)
 
 
-# --- отправка добивки: сохранённый текст той же версии цепочки ----------------------------------
+# --- отправка добивки: текст, собранный с письмом --------------------------------------------
 
 
 async def _sent_first(session: AsyncSession, world: w.World) -> Any:
@@ -466,20 +467,71 @@ async def test_followups_go_with_the_texts_written_at_the_build(
     assert _rewritten(one.body, 2) in PAIRS
 
 
-async def test_chain_changed_after_the_build_the_followup_goes_as_the_template_of_today(
+async def test_chain_changed_after_the_build_the_followups_keep_their_own_text(
     session: AsyncSession, world: w.World
 ) -> None:
-    """Мутант «текст чужой версии цепочки»: цепочку правили после сборки — сохранённый текст
-    написан не ею, и добивка уходит шаблоном шага нынешней цепочки, как раньше."""
+    """Мутант «текст только своей версии цепочки»: правка любого шага меняет версию, и собранные
+    добивки уходили бы шаблоном — одним текстом у всех. Обе уходят тем, что собрано с письмом, — и
+    та, чей шаг правили, и та, чей не трогали."""
     await _chain(session, world)
     source = await _sent_first(session, world)
-    await _chain(session, world, second=_follow(*ZONES, fixed="edited"))
+    [link] = await _links(session)
+    assert link.followups is not None
+    kept = link.followups["steps"]
+    edited = await _chain(session, world, second=_follow(*ZONES, fixed="edited"))
+    assert edited != link.followups["version"]
 
     await followups.send_due(session, transport=source, limit=5, now=FIRST_DUE)
+    await followups.send_due(session, transport=source, limit=5, now=SECOND_DUE)
 
-    template = _follow(*ZONES, fixed="edited")
-    plain = "\n\n".join(part.split("\n", 1)[1] for part in template.split("\n\n"))
+    _, one, two = _seen(source)
+    assert one.body == f"{kept['2']['body']}{SIGNED}"
+    assert two.body == f"{kept['3']['body']}{SIGNED}"
+
+
+async def test_chain_changed_after_the_build_a_step_without_a_kept_text_goes_as_the_new_template(
+    session: AsyncSession, world: w.World
+) -> None:
+    """Шаг без зон `rewrite` с письмом не собирался — беречь нечего: он уходит шаблоном нынешней
+    цепочки, соседний — своим текстом."""
+    await _chain(session, world, third="[only] fixed\nA made-up last reminder.")
+    source = await _sent_first(session, world)
+    [link] = await _links(session)
+    assert link.followups is not None
+    assert set(link.followups["steps"]) == {"2"}
+    await _chain(session, world, third="[only] fixed\nAn edited last reminder.")
+
+    await followups.send_due(session, transport=source, limit=5, now=FIRST_DUE)
+    await followups.send_due(session, transport=source, limit=5, now=SECOND_DUE)
+
+    _, one, two = _seen(source)
+    assert one.body == f"{link.followups['steps']['2']['body']}{SIGNED}"
+    assert two.body == f"An edited last reminder.{SIGNED}"
+
+
+async def test_a_kept_text_the_send_check_refuses_gives_way_to_the_template(
+    session: AsyncSession, world: w.World, caplog: pytest.LogCaptureFixture
+) -> None:
+    """Собранный текст проверка отправки не пускает (подстановка без значения) — добивка уходит
+    шаблоном нынешней цепочки, а не останавливает переписку; журнал говорит почему."""
+    caplog.set_level(logging.INFO, logger="backend.features.sales.mail")
+    await _chain(session, world)
+    source = await _sent_first(session, world)
+    [link] = await _links(session)
+    assert link.followups is not None
+    broken = {**link.followups["steps"]["2"], "body": "Hi «NAME НЕ ЗАДАНО», a made-up reminder."}
+    link.followups = {
+        **link.followups,
+        "steps": {**link.followups["steps"], "2": broken},
+    }
+    await session.flush()
+
+    report = await followups.send_due(session, transport=source, limit=5, now=FIRST_DUE)
+
+    plain = "\n\n".join(part.split("\n", 1)[1] for part in FOLLOW.split("\n\n"))
+    assert (report.sent, report.stopped) == (1, 0)
     assert _seen(source)[-1].body == f"{plain}{SIGNED}"
+    assert any("уходит шаблоном нынешней цепочки" in r.getMessage() for r in caplog.records)
 
 
 async def test_old_thread_without_texts_gets_the_template_as_before(

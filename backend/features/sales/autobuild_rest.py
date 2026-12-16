@@ -11,10 +11,13 @@
 причинами: та же гипотеза снова — не раньше `EMPTY_REST`. 19.11.2026: письмо лида не пускала
 проверка готового письма (`letter.problem`), а сборка ставилась каждые десять минут, переписывала
 его моделью и упиралась в ту же проверку — сутки за сутками; «сначала письма» плана работ
-(`plan_gates.letters_first`) держал конвейер на каждой такой сборке. Это передышка, а не
+держал тогда конвейер на каждой такой сборке. Это передышка, а не
 остановка: через час автосборка попробует сама, поэтому слова — не `Stuck`, и тревога «поток писем
 встал» по ним не звучит. Итог без времени конца или с ошибкой судить нечем — гипотеза собирается
 как прежде.
+
+**Дала ли прошлая сборка письма** (`gained`) спрашивает конвейер «Плана работ», который ставит сборку
+между проходами автосборки (`plan_letters.py`): без новых писем он её не повторяет.
 """
 
 from __future__ import annotations
@@ -51,6 +54,15 @@ def streak_stopped(jobs: Queue, hypothesis_id: int) -> bool:
     """Прошлая сборка гипотезы встала на серии писем вне коридора — и человек её ещё не пересобрал."""
     report, _ = _last(jobs, hypothesis_id)
     return report is not None and report.get("stopped") == corridor.streak_stop()
+
+
+def gained(jobs: Queue, hypothesis_id: int) -> bool:
+    """Прошлая сборка гипотезы дала новые письма — или её не было. Упала, встала, только
+    пересобрала прежние — нет."""
+    if holder(jobs, build_job_id(hypothesis_id)) is None:
+        return True
+    report, _ = _last(jobs, hypothesis_id)
+    return report is not None and bool(report.get("prepared"))
 
 
 def _empty(report: dict[str, object]) -> bool:
