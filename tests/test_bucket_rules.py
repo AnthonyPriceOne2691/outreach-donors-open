@@ -25,7 +25,7 @@ from scripts.bucket_rules import Store
 from tests.ops_fakes import Host
 
 SERVER_KEY, OTHER_KEY = "key-of-the-server", "key-from-the-console"
-SECRET = "s3-secret-value-for-tests"
+SECRET = "s3-secret-value-for-tests"  # pragma: allowlist secret
 BUCKET = "outreach-backups"
 OWNER = "1234567"
 
@@ -160,7 +160,7 @@ def test_signature_matches_the_published_example() -> None:
         endpoint="https://examplebucket.s3.amazonaws.com",
         bucket="",
         key="AKIAIOSFODNN7EXAMPLE",
-        secret="wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY",
+        secret="wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY",  # pragma: allowlist secret
         region="us-east-1",
         prefix="",
     )
