@@ -194,6 +194,9 @@ class TestOneCondition:
         connection = await session.connection()
         asked = select(DonorModel.id).where(DonorModel.id == donor, ~named())
         query = asked.compile(connection, compile_kwargs={"literal_binds": True})
+        # Таблицу в одну страницу база вправе прочитать целиком, и тогда число строк — про её размер,
+        # а не про запрос. Без чтения целиком один домен идёт по ключу, а список доменов — весь.
+        await session.execute(text("SET LOCAL enable_seqscan = off"))
 
         (plan,) = await session.scalar(text(f"EXPLAIN (ANALYZE, FORMAT JSON) {query}"))
 
