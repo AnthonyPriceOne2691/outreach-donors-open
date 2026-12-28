@@ -3746,6 +3746,11 @@
       "complexity": 2,
       "worst": "_enum:82"
     },
+    "backend/features/sales/niche_totals.py": {
+      "lines": 122,
+      "complexity": 2,
+      "worst": "niche_totals:109"
+    },
     "backend/features/sales/no_draft.py": {
       "lines": 58,
       "complexity": 7,
