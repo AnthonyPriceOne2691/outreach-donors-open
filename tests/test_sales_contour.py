@@ -8,7 +8,8 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from scripts import gates
+import pytest
+from scripts import complexity, gates
 
 
 def test_sales_contour() -> None:
@@ -21,3 +22,57 @@ def test_sales_contour() -> None:
     assert any(sales.rglob("*.py"))
     assert here in tests
     assert gates.run([sales, *tests]) == []
+
+
+def _check_sales_complexity(root: Path, snapshot: dict[str, dict[str, object]]) -> None:
+    """Сравниваем только сложность файлов, для которых уже записан уровень."""
+    sales = root / "backend/features/sales"
+    checked = 0
+    problems: list[str] = []
+    for path in sorted(sales.rglob("*.py")):
+        name = path.relative_to(root).as_posix()
+        if name not in snapshot:
+            continue
+        limit = snapshot[name].get("complexity")
+        assert type(limit) is int and limit >= 0, f"{name}: неверная сложность в снимке"
+        metrics = complexity.measure_file(path)
+        checked += 1
+        if metrics.complexity > limit:
+            problems.append(f"{name}: {metrics.worst}, сложность {limit} → {metrics.complexity}")
+    assert checked, "Нет общих исходников Продаж в дереве и снимке"
+    assert not problems, "\n".join(problems)
+
+
+def test_sales_complexity_against_snapshot() -> None:
+    if not complexity.SNAPSHOT_PATH.exists():
+        pytest.skip("На стенде отсутствует delivery/complexity-snapshot.json")
+    _check_sales_complexity(complexity.ROOT, complexity.load_snapshot())
+
+
+def test_sales_complexity_rejects_growth(tmp_path: Path) -> None:
+    name = "backend/features/sales/agent/example.py"
+    path = tmp_path / name
+    path.parent.mkdir(parents=True)
+    path.write_text("def simple(x):\n    return x\n", encoding="utf-8")
+    snapshot = {name: complexity.measure_file(path).as_snapshot()}
+    assert snapshot[name]["complexity"] == 1
+    _check_sales_complexity(tmp_path, snapshot)
+
+    path.write_text(
+        "def simple(x):\n    return x\n\n"
+        "def tangled(items):\n"
+        "    for item in items:\n"
+        "        if item and item > 2:\n"
+        "            return item\n"
+        "    return None\n",
+        encoding="utf-8",
+    )
+    with pytest.raises(AssertionError) as failure:
+        _check_sales_complexity(tmp_path, snapshot)
+    message = str(failure.value)
+    assert name in message
+    assert "tangled" in message
+    assert "1 → 4" in message
+
+    _check_sales_complexity(tmp_path, {name: {"complexity": 4}})
+    _check_sales_complexity(tmp_path, {name: {"complexity": 5}})
