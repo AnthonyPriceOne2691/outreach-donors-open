@@ -225,8 +225,9 @@ async def plan_pass(
     судимая пара, которая ждёт второго круга (`judge_second.waiting`), — снова в плане."""
     cohort = cohort_of(model or llm_cfg.ADVERTISER_JUDGE_MODEL)
     moment = now or datetime.now(UTC)
-    fresh = set() if again else await _fresh_pairs(session, cohort, moment)
+    to_skip = set() if again else await _fresh_pairs(session, cohort, moment)
     waiting = await judge_second.waiting(session, cohort, moment)
+    to_skip.difference_update(waiting)
     ids: list[int] = []
     in_sample_count = skipped = without_page = for_second = 0
     by_verdict: Counter[str] = Counter()
@@ -234,13 +235,13 @@ async def plan_pass(
     for candidate_id, verdict, donor, target, page, in_turn in await _candidates(
         session, verdicts, sample_only=sample_only, spread=per_donor is not None
     ):
-        needs_second = (donor, target) in waiting
-        if (donor, target) in fresh and not needs_second:
+        if (donor, target) in to_skip:
             skipped += 1
             continue
         if not page:
             without_page += 1
             continue
+        needs_second = (donor, target) in waiting
         if not needs_second and per_donor is not None and by_donor[donor] >= per_donor:
             continue
         if limit is not None and len(ids) >= limit:

@@ -11,6 +11,8 @@ ROOT = Path(__file__).resolve().parents[1]
 LIMITS = {
     "backend/api/replies/lead_kommo_api.py": 5,
     "backend/features/replies/lead_auto.py": 5,
+    "backend/features/crawl/judge_normalize.py": 10,
+    "backend/features/crawl/judge_pass.py": 12,
 }
 
 

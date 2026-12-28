@@ -30,22 +30,36 @@ def classify_facts(body: object) -> FactCheck:
     """Проверить факты без изменения входа. Исправим только пропуск verdict."""
     if not isinstance(body, dict) or not all(isinstance(key, str) for key in body):
         return FactCheck("ambiguous", "Факты строки суда должны быть объектом JSON")
+    reason = _field_error(body)
+    if reason:
+        return FactCheck("ambiguous", reason)
+    if LinkFacts.from_json(body) is None:
+        return FactCheck("ambiguous", "Неверная форма сохранённых фактов судьи")
+    return FactCheck("valid" if "verdict" in body else "fixable")
+
+
+def _field_error(body: dict[str, object]) -> str:
+    """Вернуть первую причину отказа в прежнем порядке проверки полей."""
     second = set(SECOND_KEYS).intersection(body)
     if body.get("verdict", "") not in ("", *VERDICTS):
-        reason = "Неизвестный ответ судьи"
-    elif any(not isinstance(body[key], bool) for key in CODE_FLAGS if key in body):
-        reason = "Неверный тип признака кода"
-    elif second and (
-        second != set(SECOND_KEYS) or any(not isinstance(body[k], str) for k in second)
+        return "Неизвестный ответ судьи"
+    if any(not isinstance(body[key], bool) for key in CODE_FLAGS if key in body):
+        return "Неверный тип признака кода"
+    if second and (second != set(SECOND_KEYS) or any(not isinstance(body[k], str) for k in second)):
+        return "Неполные или неверные поля второго круга"
+    if body.get("second_advice", "") not in ("", *VERDICTS):
+        return "Неизвестный совет второго круга"
+    return ""
+
+
+def _check_returned(returned: list[object], missing: set[int]) -> None:
+    """Сверить количество, типы и состав номеров до выхода из точки сохранения."""
+    if (
+        len(returned) != len(missing)
+        or any(not isinstance(value, int) or isinstance(value, bool) for value in returned)
+        or set(returned) != missing
     ):
-        reason = "Неполные или неверные поля второго круга"
-    elif body.get("second_advice", "") not in ("", *VERDICTS):
-        reason = "Неизвестный совет второго круга"
-    elif LinkFacts.from_json(body) is None:
-        reason = "Неверная форма сохранённых фактов судьи"
-    else:
-        return FactCheck("valid" if "verdict" in body else "fixable")
-    return FactCheck("ambiguous", reason)
+        raise AmbiguousFactsError("Состав временной копии изменился при записи")
 
 
 async def normalize_copy(session: AsyncSession) -> int:
@@ -78,11 +92,5 @@ async def normalize_copy(session: AsyncSession) -> int:
                 "WHERE NOT (facts ? 'verdict') RETURNING id"
             )
         )
-        returned = list(changed)
-        if (
-            len(returned) != len(missing)
-            or any(not isinstance(value, int) or isinstance(value, bool) for value in returned)
-            or set(returned) != missing
-        ):
-            raise AmbiguousFactsError("Состав временной копии изменился при записи")
+        _check_returned(list(changed), missing)
         return len(missing)
