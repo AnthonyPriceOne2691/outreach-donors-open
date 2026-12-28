@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import logging
 from importlib import import_module
 
 import pytest
@@ -62,3 +63,57 @@ async def test_claim_selects_and_clears_the_due_date_in_one_statement(
 
 async def test_empty_hourly_history(session: AsyncSession) -> None:
     assert await followup_caps.hourly_history(session, DUE, set()) == {}
+
+
+async def test_missing_domain_refuses_followup(session: AsyncSession) -> None:
+    """Для отсутствующего домена отказ называет номер и причину."""
+    claim = import_module("backend.features.letters.followup_claim")
+    with pytest.raises(followups.FollowupError, match="У домена №-1 нет имени") as exc:
+        await claim._host(session, -1)
+    assert "добивку некому адресовать" in str(exc.value)
+
+
+@pytest.mark.usefixtures("filled_legal")
+async def test_claim_without_message_id_warns_and_keeps_the_step(
+    session: AsyncSession, caplog: pytest.LogCaptureFixture
+) -> None:
+    """Первое письмо без Message-ID допускает добивку с предупреждением."""
+    host = "no-anchor.example.test"
+    letter, _ = await _chain_start(session, host=host, followup_days=[1, 1])
+    letter.internet_message_id = None
+    await session.flush()
+    caplog.clear()
+    chain = followups.Chain(session, now=DUE)
+    with caplog.at_level(logging.WARNING, logger=followups.__name__):
+        claimed = await chain.claim()
+
+    assert claimed is not None
+    assert claimed.previous_id == letter.id
+    assert claimed.thread_id == letter.thread_id
+    assert claimed.step == 1
+    assert claimed.anchor is None
+    assert claimed.host == host
+    [warning] = [record for record in caplog.records if record.name == followups.__name__]
+    assert warning.levelno == logging.WARNING
+    assert host in warning.getMessage()
+    assert "нет своего Message-ID" in warning.getMessage()
+    assert "добивка уйдёт без заголовков цепочки" in warning.getMessage()
+    await session.refresh(letter)
+    assert letter.next_action_at is None
+    assert await chain.claim() is None
+
+
+@pytest.mark.parametrize("box", [None, 2])
+def test_rest_ignores_missing_and_unpaced_boxes(box: int | None) -> None:
+    """Удалённый и неучаствующий ящики не получают паузу и не меняют чужую."""
+    gaps = followup_pace.gaps(10)
+    rest = followup_pace.Rest(gaps, paced=frozenset({1}))
+    rest.took(1, 101, DUE)
+    expected = {1: DUE + gaps.after(1, 101)}
+    assert rest.until == expected
+
+    rest.took(box, 102, DUE)
+
+    assert rest.until == expected
+    assert rest.busy(DUE) == expected
+    assert rest.paced == frozenset({1})
