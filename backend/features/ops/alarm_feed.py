@@ -76,28 +76,25 @@
 
 from __future__ import annotations
 
-import json
 import logging
 import time
 from collections.abc import Callable, Collection, Hashable, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime
-from enum import Enum, auto
 from uuid import uuid4
 
 from redis import Redis
-from redis.backoff import NoBackoff
-from redis.exceptions import ExecAbortError, RedisError, WatchError
-from redis.retry import Retry
 
 from backend.config import alerts as alerts_cfg
-from backend.config import storage
-from backend.features.ops import alarm_words
+from backend.features.ops import alarm_redis, alarm_words
+from backend.features.ops.alarm_redis import Claim as _Claim
 from backend.features.ops.alarm_words import Over, Raised
 from backend.features.ops.alarms import Alarm
 from backend.shared.alerts import send_alert
 
 logger = logging.getLogger(__name__)
+
+Note = alarm_redis.Note
 
 #: Сколько проходов подряд тревоги нет, прежде чем сказать «прошло», — у каждой ленты: одно
 #: наблюдение без тревоги — ещё не конец. Лента бота продаж (проход раз в 5 минут) этим и
@@ -128,11 +125,7 @@ REDIS_TIMEOUT_SEC = 5.0
 def connection() -> Redis:
     """Клиент Redis на одно обращение, с таймаутами. Отдельной функцией — её подменяют
     тесты (`tests/conftest.py`): сказанное из теста в общий Redis не уходит."""
-    return Redis.from_url(
-        storage.REDIS_URL,
-        socket_connect_timeout=REDIS_TIMEOUT_SEC,
-        socket_timeout=REDIS_TIMEOUT_SEC,
-    )
+    return alarm_redis.connect(Redis, REDIS_TIMEOUT_SEC)
 
 
 def wall_clock() -> datetime:
@@ -164,71 +157,11 @@ def _escalated_key(name: str) -> str:
     return f"{told_key(name)}:escalated"
 
 
-class _Claim(Enum):
-    CONFIRMED = auto()
-    BUSY = auto()
-    REFUSED = auto()
-    UNKNOWN = auto()
-
-
-_CLAIM_REPLIES = 2
-
-
-def _claim_result(reply: object, owner: str) -> _Claim:
-    """Подтверждение требует результата захвата и того же владельца в одной транзакции."""
-    if not isinstance(reply, list) or len(reply) != _CLAIM_REPLIES:
-        return _Claim.UNKNOWN
-    added, stored = reply
-    if isinstance(added, bool) or not isinstance(added, int):
-        return _Claim.UNKNOWN
-    if not isinstance(stored, (str, bytes)):
-        return _Claim.UNKNOWN
-    if added == 1 and _text(stored) == owner:
-        return _Claim.CONFIRMED
-    if added == 0 and _text(stored) != owner:
-        return _Claim.BUSY
-    return _Claim.UNKNOWN
-
-
-def _claim(feed: Feed, code: str, owner: str, *, closing: bool) -> _Claim:
-    """Сверить состояние до захвата. После начала EXEC возможна потеря ответа."""
-    key = told_key(feed.name)
-    pending = pending_key(feed.name)
-    escalated = _escalated_key(feed.name)
-    executing = False
-    try:
-        with connection() as redis:
-            redis.set_retry(Retry(NoBackoff(), 0))
-            if redis.hget(pending, code) is not None:
-                return _Claim.BUSY
-            with redis.pipeline() as pipe:
-                pipe.watch(key, escalated)
-                known = pipe.hget(key, code)
-                if (known is not None) != (code in feed.told):
-                    return _Claim.BUSY
-                if not closing and known is not None and pipe.hget(escalated, code) is not None:
-                    return _Claim.BUSY
-                pipe.multi()
-                pipe.hsetnx(pending, code, owner)
-                pipe.hget(pending, code)
-                executing = True
-                reply = pipe.execute()
-    except ExecAbortError:
-        # Redis явно отклонил всю транзакцию до исполнения команд.
-        return _Claim.REFUSED
-    except RedisError:
-        return _Claim.UNKNOWN if executing else _Claim.REFUSED
-    return _claim_result(reply, owner)
-
-
-@dataclass(frozen=True, slots=True)
-class Note:
-    """Что лента помнит о сказанной тревоге сверх заголовка — для «прошло»: с какого времени она
-    идёт (`None` — не знает: сказана до заметок), её род и имя в списке рода."""
-
-    since: datetime | None = None
-    kind: str = ""
-    item: str = ""
+def _store(name: str) -> alarm_redis.Store:
+    """Ключи текущего канала и фабрика соединений ленты."""
+    return alarm_redis.Store(
+        connection, told_key(name), notes_key(name), pending_key(name), _escalated_key(name)
+    )
 
 
 @dataclass
@@ -293,7 +226,9 @@ class Feed:
                 continue
             if code not in self.uncertain:
                 owner = uuid4().hex
-                result = _claim(self, code, owner, closing=closing)
+                result = _store(self.name).claim(
+                    code, owner, known_here=code in self.told, closing=closing
+                )
                 if result is _Claim.CONFIRMED:
                     allowed[code] = owner
                 elif result is _Claim.REFUSED:
@@ -439,7 +374,7 @@ class Feed:
         """Сказанное прежним процессом — один раз, когда Redis ответит; сказанное этим
         процессом до того — поверх (оно новее). Разошлось — дописать зеркало."""
         if not self.recalled:
-            stored = _stored(self.name)
+            stored = _store(self.name).read()
             if stored is None:
                 return
             told, notes = stored
@@ -469,19 +404,14 @@ class Feed:
 
     def _write_result(self) -> bool:
         """Повторная сверка WATCH допустима только при сохранении завершённой отправки."""
-        for _ in range(2):
-            try:
-                return _store_changes(self)
-            except WatchError:
-                logger.warning("Лента %s — конфликт записи результата уведомления", self.name)
-            except RedisError as exc:
-                self.stalled = True
-                logger.warning(
-                    "лента тревог: сказанное в Redis не записано (%s), повтор следующим проходом",
-                    type(exc).__name__,
-                )
-                break
-        return False
+        changes = alarm_redis.Changes(
+            self.told, self.notes, self._changed, self._release, self._escalations
+        )
+        result = _store(self.name).write(changes, bot_set=_bot_set())
+        if result is None:
+            self.stalled = True
+            return False
+        return result
 
 
 def _batches[T](items: Iterable[T], key: Callable[[T], Hashable | None]) -> list[list[T]]:
@@ -512,103 +442,6 @@ def _kind_of(alarm: Alarm) -> tuple[str, str] | None:
 def _named(alarm: Alarm) -> tuple[str, str]:
     """Род тревоги и её имя в списке рода — для заметки."""
     return ("" if alarm.kind is None else alarm.kind.title), alarm.item
-
-
-def _stored(name: str) -> tuple[dict[str, str], dict[str, Note]] | None:
-    """Сказанное ленты `name` и заметки к нему из Redis. `None` — Redis не ответил (строка
-    журнала)."""
-    key = told_key(name)
-    try:
-        with connection() as redis:
-            raw, noted = redis.hgetall(key), redis.hgetall(notes_key(name))
-    except RedisError as exc:
-        logger.warning(
-            "лента тревог: сказанное из Redis не прочитано (%s) — помню только этот процесс, "
-            "повтор следующим проходом",
-            exc,
-            extra={"key": key},
-        )
-        return None
-    told = {_text(code): _text(title) for code, title in _pairs(raw)}
-    notes = {_text(code): _note(value) for code, value in _pairs(noted)}
-    return told, {code: note for code, note in notes.items() if code in told}
-
-
-def _store_changes(feed: Feed) -> bool:
-    """Записать изменённые поля и снять свои резервы одной транзакцией Redis."""
-    key, noted = told_key(feed.name), notes_key(feed.name)
-    pending = pending_key(feed.name)
-    with connection() as redis, redis.pipeline() as pipe:
-        held: dict[str, str] = {}
-        if _bot_set() or feed._release:
-            pipe.watch(pending)
-            raw = pipe.hgetall(pending)
-            if not isinstance(raw, dict):
-                logger.warning("Лента %s — не удалось сверить владельцев резервов", feed.name)
-                return False
-            held = {_text(k): _text(v) for k, v in _pairs(raw)}
-            pipe.multi()
-        owned = {code for code, owner in feed._release.items() if held.get(code) == owner}
-        if feed._release.keys() - owned:
-            logger.warning("Лента %s — сменился владелец резерва", feed.name)
-        changed = {code for code in feed._changed if held.get(code) == feed._release.get(code)}
-        titles = {code: feed.told[code] for code in changed if code in feed.told}
-        notes = {code: _dumped(feed.notes[code]) for code in titles if feed.notes[code] != Note()}
-        if titles:
-            pipe.hset(key, mapping=titles)
-        if notes:
-            pipe.hset(noted, mapping=notes)
-        if escalated := feed._escalations & titles.keys():
-            pipe.hset(_escalated_key(feed.name), mapping=dict.fromkeys(escalated, "1"))
-        if gone := changed - titles.keys():
-            pipe.hdel(key, *gone)
-            pipe.hdel(_escalated_key(feed.name), *gone)
-        if unnoted := changed - notes.keys():
-            pipe.hdel(noted, *unnoted)
-        if owned:
-            pipe.hdel(pending, *owned)
-        pipe.execute()
-    return True
-
-
-def _pairs(raw: object) -> Iterable[tuple[object, object]]:
-    """Пары ответа `hgetall`; не словарь — ни одной."""
-    return raw.items() if isinstance(raw, dict) else ()
-
-
-def _dumped(note: Note) -> str:
-    since = None if note.since is None else note.since.isoformat()
-    return json.dumps({"since": since, "kind": note.kind, "item": note.item}, ensure_ascii=False)
-
-
-def _note(raw: object) -> Note:
-    """Заметка из хэша. Чужая или битая запись — пустая заметка и строка журнала: «прошло» уйдёт
-    без времени, а проход сторожа не упадёт."""
-    try:
-        found = json.loads(_text(raw))
-        return Note(
-            _moment(found.get("since")), str(found.get("kind") or ""), str(found.get("item") or "")
-        )
-    except (ValueError, TypeError, AttributeError) as exc:
-        logger.warning(
-            "лента тревог: заметка о сказанной тревоге не разобрана (%s) — «прошло» без времени",
-            exc,
-        )
-        return Note()
-
-
-def _moment(raw: object) -> datetime | None:
-    """Время заметки — ISO-строкой; без пояса — UTC. Пусто — лента не знает."""
-    if not raw:
-        return None
-    moment = datetime.fromisoformat(str(raw))
-    return moment if moment.tzinfo is not None else moment.replace(tzinfo=UTC)
-
-
-def _text(raw: object) -> str:
-    """Строка из ответа Redis. Чужое значение не UTF-8 — со знаками замены: `UnicodeDecodeError`
-    не `RedisError` и ронял бы каждый проход сторожа."""
-    return raw.decode("utf-8", errors="replace") if isinstance(raw, bytes) else str(raw)
 
 
 def _caused(alarm: Alarm) -> bool:

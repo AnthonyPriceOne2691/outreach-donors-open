@@ -2,10 +2,11 @@
 
 from __future__ import annotations
 
+import logging
 from collections.abc import Callable
 
 import pytest
-from backend.features.ops import alarm_feed
+from backend.features.ops import alarm_feed, alarm_redis
 from backend.features.ops.alarms import Alarm, cause, no_cause
 from redis.exceptions import ConnectionError as RedisConnectionError
 from redis.exceptions import ExecAbortError, WatchError
@@ -147,6 +148,75 @@ class FakePipeline:
 
 def _raw(value: str | bytes) -> bytes:
     return value if isinstance(value, bytes) else value.encode()
+
+
+@pytest.mark.parametrize(
+    ("fault", "step", "error", "hidden"),
+    [
+        ("abort", "отмена EXEC", "ExecAbortError", "транзакция отменена до исполнения"),
+        ("refuse", "подготовка", "ConnectionError", "отказ до исполнения транзакции"),
+        ("lost", "EXEC", "ConnectionError", "ответ потерян после записи"),
+    ],
+)
+async def test_reservation_errors_log_only_step_and_type(
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+    fault: str,
+    step: str,
+    error: str,
+    hidden: str,
+) -> None:
+    redis = FakeRedis()
+    monkeypatch.setattr(alarm_feed, "connection", lambda: redis)
+    monkeypatch.setattr(alarm_feed, "_bot_set", lambda: True)
+    monkeypatch.setattr(alarm_feed.alerts_cfg, "TELEGRAM_CHAT_ID", "test-chat")
+    feed = alarm_feed.Feed(name="log-check")
+    alarm = Alarm("test:isolated", "Синтетическая тревога", "Содержимое для проверки")
+    sent: list[str] = []
+
+    async def deliver(text: str) -> bool:
+        sent.append(text)
+        return True
+
+    monkeypatch.setattr(alarm_feed, "send_alert", deliver)
+    if fault == "abort":
+        redis.abort.add(alarm.code)
+    elif fault == "refuse":
+        redis.refuse.add(alarm.code)
+    else:
+        redis.lose_reply[alarm.code] = True
+
+    caplog.set_level(logging.WARNING, logger=alarm_redis.__name__)
+    await feed.tell([alarm])
+    assert sent == []
+    records = [record for record in caplog.records if record.name == alarm_redis.__name__]
+    [record] = records
+    assert record.levelno == logging.WARNING
+    assert record.getMessage() == f"лента тревог: резерв Redis, {step} ({error})"
+    assert record.exc_info is None
+    assert hidden not in caplog.text
+    assert alarm.detail not in caplog.text
+    assert alarm.title not in caplog.text
+    assert len(redis.prepared) == 1
+    _, owner = redis.prepared[0]
+    assert owner not in record.getMessage()
+    pending = alarm_feed.pending_key(feed.name)
+    if fault == "lost":
+        assert feed.uncertain == {alarm.code: owner}
+        assert redis.hget(pending, alarm.code) == owner.encode()
+        await feed.tell([alarm])
+        assert sent == []
+        assert redis.prepared == [(alarm.code, owner)]
+        assert redis.hget(pending, alarm.code) == owner.encode()
+    else:
+        assert feed.uncertain == {}
+        assert redis.hget(pending, alarm.code) is None
+        await feed.tell([alarm])
+        await feed.tell([alarm])
+        assert len(sent) == 1
+        assert len(redis.prepared) == 2
+        assert redis.prepared[1][1] != owner
+        assert redis.hget(pending, alarm.code) is None
 
 
 def test_reservations_are_isolated_and_keep_the_first_owner() -> None:
