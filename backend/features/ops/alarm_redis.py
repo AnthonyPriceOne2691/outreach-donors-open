@@ -66,18 +66,17 @@ def _reservation_state(held: object, sending: object, now: datetime) -> Claim | 
     return None
 
 
-def _claim_failure(exc: RedisError, *, executing: bool) -> Claim:
-    """Отличить отмену транзакции от потери ответа при её исполнении."""
+def _claim_failure(exc: RedisError, *, executing: bool) -> tuple[Claim, str]:
+    """Определить исход и подготовить предупреждение без содержимого исключения."""
+    error = type(exc).__name__
     if isinstance(exc, ExecAbortError):
-        logger.warning("лента тревог: резерв Redis, отмена EXEC (%s)", type(exc).__name__)
-        return Claim.REFUSED
+        return Claim.REFUSED, f"резерв Redis, отмена EXEC ({error})"
     # Клиент Redis может обернуть обрыв соединения под WATCH в WatchError.
     if isinstance(exc, WatchError) and exc.__cause__ is None and exc.__context__ is None:
-        logger.warning("лента тревог: конфликт WATCH при захвате резерва")
-        return Claim.REFUSED
+        return Claim.REFUSED, "конфликт WATCH при захвате резерва"
     step = "EXEC" if executing else "подготовка"
-    logger.warning("лента тревог: резерв Redis, %s (%s)", step, type(exc).__name__)
-    return Claim.UNKNOWN if executing else Claim.REFUSED
+    result = Claim.UNKNOWN if executing else Claim.REFUSED
+    return result, f"резерв Redis, {step} ({error})"
 
 
 @dataclass(frozen=True, slots=True)
@@ -151,7 +150,9 @@ class Store:
                             return Claim.UNKNOWN
                         reply = reply[1:]
         except RedisError as exc:
-            return _claim_failure(exc, executing=executing)
+            result, message = _claim_failure(exc, executing=executing)
+            logger.warning("лента тревог: %s", message)
+            return result
         return _claim_result(reply, owner)
 
     def begin_send(self, owners: Mapping[str, str], now: datetime) -> bool:

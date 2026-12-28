@@ -191,6 +191,7 @@ async def test_reservation_errors_log_only_step_and_type(
     assert sent == []
     records = [record for record in caplog.records if record.name == alarm_redis.__name__]
     [record] = records
+    assert record.funcName == alarm_redis.Store.claim.__name__
     assert record.levelno == logging.WARNING
     assert record.getMessage() == f"лента тревог: резерв Redis, {step} ({error})"
     assert record.exc_info is None

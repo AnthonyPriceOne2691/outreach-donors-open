@@ -804,6 +804,7 @@ async def test_neighbor_watch_conflict_allows_fresh_claim(
     told_redis: FakeRedis,
     bot_requests: BotRequests,
     monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
     *,
     replacing: bool,
 ) -> None:
@@ -825,9 +826,14 @@ async def test_neighbor_watch_conflict_allows_fresh_claim(
         pipe.redis.hashes.setdefault(pending, {})[QUIET.code] = neighbor
         return execute(pipe)
 
+    caplog.set_level(logging.WARNING, logger=alarm_redis.__name__)
     with monkeypatch.context() as patch:
         patch.setattr(FakePipeline, "execute", change_neighbor)
         await feed.tell([SERP])
+    [record] = [r for r in caplog.records if r.name == alarm_redis.__name__]
+    assert record.levelno == logging.WARNING
+    assert record.getMessage() == "лента тревог: конфликт WATCH при захвате резерва"
+    assert record.exc_info is None
     assert bot_requests == []
     assert told_redis.claims == []
     assert len(told_redis.prepared) == 1
