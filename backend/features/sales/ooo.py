@@ -85,18 +85,26 @@ def _full_year(raw: str | None) -> int | None:
     return 2000 + year if year < 100 else year
 
 
+def _reversed_range(start_day: str, end_day: str) -> bool:
+    """Обратный диапазон внутри одного месяца недействителен целиком."""
+    return bool(start_day and end_day) and int(start_day) > int(end_day)
+
+
+def _month_day_candidates(text: str) -> Iterator[tuple[int, int, int | None]]:
+    """Месяц перед днём. Для диапазона берём только его конец."""
+    for month, day, end_month, end_day, year in _MONTH_DAY.findall(text):
+        if not end_month and _reversed_range(day, end_day):
+            continue
+        yield int(end_day or day), MONTHS[(end_month or month).lower()], _full_year(year)
+
+
 def _candidates(text: str) -> Iterator[tuple[int, int, int | None]]:
     """(день, месяц, год или None) — всё, что похоже на дату, без проверки окна."""
     for start_day, day, month, year in _DAY_MONTH.findall(text):
-        # Обратный диапазон целиком недействителен, включая его последний день.
-        if start_day and int(start_day) > int(day):
+        if _reversed_range(start_day, day):
             continue
         yield int(day), MONTHS[month.lower()], _full_year(year)
-    for month, day, end_month, end_day, year in _MONTH_DAY.findall(text):
-        # При месяце перед диапазоном начало не должно подменять неверный конец.
-        if end_day and not end_month and int(end_day) < int(day):
-            continue
-        yield int(end_day or day), MONTHS[(end_month or month).lower()], _full_year(year)
+    yield from _month_day_candidates(text)
     for year, month, day in _ISO.findall(text):
         yield int(day), int(month), int(year)
     for day, month, year in _DOTTED.findall(text):

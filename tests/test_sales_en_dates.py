@@ -3,12 +3,35 @@
 from __future__ import annotations
 
 from datetime import UTC, date, datetime, timedelta
+from pathlib import Path
 
 import pytest
 from backend.features.core.models.outreach import ReplyModel
+from backend.features.sales import ooo
 from backend.features.sales.ooo import Postponed, postpone, return_date
+from scripts.complexity import measure_file
 from sqlalchemy.ext.asyncio import AsyncSession
 from tests.test_sales_reply_routing import sales_letter
+
+
+def test_ooo_file_complexity() -> None:
+    metrics = measure_file(Path(ooo.__file__))
+    assert metrics.complexity <= 8, metrics
+
+
+def test_date_candidates_preserve_order_and_duplicates() -> None:
+    text = (
+        "14/10 | 2026-10-15 | December 10–18 | 10–18 December | "
+        "18–10 December | December 18–10 | Dec 28 to Jan 5 | 16.10.26"
+    )
+    assert list(ooo._candidates(text)) == [
+        (18, 12, None),
+        (18, 12, None),
+        (5, 1, None),
+        (15, 10, 2026),
+        (16, 10, 2026),
+        (14, 10, None),
+    ]
 
 
 async def _postpone_february_29(session: AsyncSession, received: datetime) -> Postponed:
