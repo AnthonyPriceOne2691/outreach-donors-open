@@ -351,8 +351,9 @@ async def test_empty_snapshot_reports_all_shortfalls(reader: AsyncSession) -> No
 
 def _child_env(dsn: str) -> dict[str, str]:
     """Движок читает адрес при импорте, поэтому задаём его до запуска Python."""
-    env = {k: v for k, v in os.environ.items() if k.upper() not in {"DSN", "TEST_DSN"}}
-    env.update(DSN=dsn, TEST_DSN=dsn)
+    keys = {"STORAGE_DSN", "DSN", "TEST_DSN"}
+    env = {k: v for k, v in os.environ.items() if k.upper() not in keys}
+    env["STORAGE_DSN"] = dsn
     return env
 
 
@@ -401,9 +402,11 @@ async def _check_child_database(dsn: str) -> None:
 )
 async def test_child_uses_passed_dsn(dsn: str, monkeypatch: pytest.MonkeyPatch) -> None:
     shared = "postgresql+asyncpg://shared.example:5433/shared_test"
+    monkeypatch.setenv("STORAGE_DSN", shared)
     monkeypatch.setenv("DSN", shared)
     monkeypatch.setenv("TEST_DSN", shared)
     await _check_child_database(dsn)
+    assert os.environ["STORAGE_DSN"] == shared
     assert os.environ["DSN"] == os.environ["TEST_DSN"] == shared
 
 
