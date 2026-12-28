@@ -25,8 +25,12 @@ async def test_boolean_id_refuses_before_update(session: AsyncSession) -> None:
     """Поломка — isinstance(True, int) разрешает запись по логическому номеру."""
     await legacy._make_copy(session)
     original = await legacy._snapshot(session, original=True)
-    await session.execute(text("DELETE FROM pg_temp.judge_copy WHERE target_root != 'entry1.example'"))
-    await session.execute(text("ALTER TABLE pg_temp.judge_copy ALTER COLUMN id TYPE boolean USING true"))
+    await session.execute(
+        text("DELETE FROM pg_temp.judge_copy WHERE target_root != 'entry1.example'")
+    )
+    await session.execute(
+        text("ALTER TABLE pg_temp.judge_copy ALTER COLUMN id TYPE boolean USING true")
+    )
     before = await legacy._snapshot(session)
     assert len(before) == 1
     assert before[0]["id"] is True
@@ -103,7 +107,9 @@ async def test_late_upsert_keeps_newer_judgement(session: AsyncSession) -> None:
             moment=moment,
         )
     found = await session.execute(
-        select(AdvertiserJudgementModel).where(AdvertiserJudgementModel.donor_host == "paper.example")
+        select(AdvertiserJudgementModel).where(
+            AdvertiserJudgementModel.donor_host == "paper.example"
+        )
     )
     saved = found.scalar_one()
     assert saved.facts == fresh.facts.as_json()
@@ -111,9 +117,7 @@ async def test_late_upsert_keeps_newer_judgement(session: AsyncSession) -> None:
     assert (saved.seen, saved.language, saved.tokens, saved.retried) == ("fresh", "ru", 123, False)
 
 
-async def _waiting(
-    session: AsyncSession, monkeypatch: pytest.MonkeyPatch, target: str
-) -> None:
+async def _waiting(session: AsyncSession, monkeypatch: pytest.MonkeyPatch, target: str) -> None:
     monkeypatch.setattr(llm_cfg, "ADVERTISER_JUDGE_MODEL", catalog.MODEL)
     monkeypatch.setattr(llm_cfg, "ADVERTISER_JUDGE_SECOND_MODEL", "gpt-5")
     session.add(catalog._row(passes.DONOR, target, catalog.DISPUTE, said=("unclear", "disagree")))
