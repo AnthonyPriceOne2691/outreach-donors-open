@@ -128,51 +128,85 @@ def _question_parts(parts: list[str]) -> Iterator[str]:
             continue
         lines = part.splitlines()
         yield from lines
-        start = 0
-        for index, line in enumerate(lines, start=1):
-            if _RATE.search(line):
-                start = index
-        if start and len(lines) - start > 1:
-            yield " ".join(lines[start:])
+        yield from _after_rates(lines)
+
+
+def _after_rates(lines: list[str]) -> Iterator[str]:
+    """Собрать многострочный вопрос после последней строки с суммой."""
+    start = 0
+    for index, line in enumerate(lines, start=1):
+        if _RATE.search(line):
+            start = index
+    if start and len(lines) - start > 1:
+        yield " ".join(lines[start:])
 
 
 def _confirmed_question(sentence: str, evidence: str, *, quoted_rate: bool) -> bool:
     """В смешанном ответе модель может процитировать тариф перед вопросом."""
     if not sentence.endswith("?"):
         return False
-    question = sentence[:-1].strip()
+    question = _without_tariff(sentence[:-1].strip())
+    if not (_PRICE_QUESTION.fullmatch(question) or _OFFER_QUESTION.fullmatch(question)):
+        return False
+    return quoted_rate or _quoted_question(question, evidence)
+
+
+def _without_tariff(question: str) -> str:
     # Последняя запятая отделяет вопрос от тарифа и сохраняет дробную часть суммы.
     tariff, comma, tail = question.rpartition(",")
     if comma and _RATE_CARD.fullmatch(tariff.rstrip()):
-        question = tail.lstrip()
-    if not (_PRICE_QUESTION.fullmatch(question) or _OFFER_QUESTION.fullmatch(question)):
-        return False
+        return tail.lstrip()
+    return question
+
+
+def _quoted_question(question: str, evidence: str) -> bool:
     words = evidence.removesuffix("?").strip()
-    return quoted_rate or question in evidence or (len(words.split()) >= 2 and words in question)
+    return question in evidence or (len(words.split()) >= 2 and words in question)
+
+
+def _author_evidence(body: str, evidence: str) -> bool:
+    normalized = " ".join(body.split())
+    return bool(evidence) and evidence in normalized and not _CONFLICT.search(normalized)
+
+
+def _quoted_tariff(sentence: str, evidence: str) -> bool:
+    tariff = sentence.rstrip(".!")
+    if not _RATE_CARD.fullmatch(tariff):
+        return False
+    return evidence.rstrip(".!") in sentence or tariff in evidence
+
+
+def _price_sentences(body: str) -> Iterator[str]:
+    parts = re.split(r"(?<=[.!?;])\s+|\n[^\S\n]*\n+", body)
+    for part in _question_parts(parts):
+        sentence = " ".join(part.split())
+        yield re.sub(r"^(?:hi|hello|здравствуйте|добрый день)[,!] +", "", sentence)
+
+
+def _matches_price(body: str, evidence: str, *, quoted_rate: bool, standalone: bool) -> bool:
+    for sentence in _price_sentences(body):
+        if _confirmed_question(sentence, evidence, quoted_rate=quoted_rate):
+            return True
+        if standalone and _quoted_tariff(sentence, evidence):
+            return True
+    return False
 
 
 def _price_lead(text: str, quote: str, kind: Kind) -> bool:
     """Проверяем цитату по тексту автора и ищем законченную фразу о предложении или тарифе."""
     body = text.casefold()
     evidence = " ".join(quote.casefold().split())
-    normalized = " ".join(body.split())
-    if not evidence or evidence not in normalized or _CONFLICT.search(normalized):
+    if not _author_evidence(body, evidence):
         return False
-    parts = re.split(r"(?<=[.!?;])\s+|\n[^\S\n]*\n+", body)
     quoted_rate = _RATE.search(evidence) is not None
     standalone = kind is Kind.THEIR_PRICE and quoted_rate and "?" not in body
-    for part in _question_parts(parts):
-        sentence = " ".join(part.split())
-        sentence = re.sub(r"^(?:hi|hello|здравствуйте|добрый день)[,!] +", "", sentence)
-        if _confirmed_question(sentence, evidence, quoted_rate=quoted_rate):
-            return True
-        if (
-            standalone
-            and _RATE_CARD.fullmatch(sentence.rstrip(".!"))
-            and (evidence.rstrip(".!") in sentence or sentence.rstrip(".!") in evidence)
-        ):
-            return True
-    return False
+    return _matches_price(body, evidence, quoted_rate=quoted_rate, standalone=standalone)
+
+
+def _price_quote(read: Read) -> str | None:
+    if not read.quote or read.trouble or read.retry or read.refuses:
+        return None
+    return read.quote
 
 
 def leads(read: Read, *, text: str | None = None) -> bool:
@@ -181,9 +215,10 @@ def leads(read: Read, *, text: str | None = None) -> bool:
         return True
     if read.kind not in (Kind.PRICE_QUESTION, Kind.THEIR_PRICE):
         return False
-    if not read.quote or read.trouble or read.retry or read.refuses:
+    quote = _price_quote(read)
+    if quote is None:
         return False
-    return _price_lead(read.quote if text is None else text, read.quote, read.kind)
+    return _price_lead(quote if text is None else text, quote, read.kind)
 
 
 def gate(read: Read) -> str | None:
