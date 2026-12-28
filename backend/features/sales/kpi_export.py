@@ -1,4 +1,4 @@
-"""KPI 4 продаж, строка 33. Этап 2 — обезличенная выгрузка JSON.
+"""KPI 4 продаж, строка 33. Этап 5 — выгрузка номеров, дат, кодов и показателей JSON.
 
 Основа 73e7fe938635. Категории и даты сверены с f7ba48a06a10.
 Запуск из корня проекта без установки дополнительного модуля:
@@ -10,13 +10,12 @@ python - --from 2026-12-01 --to 2026-12-27 < backend/features/sales/kpi_export.p
 начиная с N-го, максимум десять. Для резерва повторяем на остатке.
 Границы периода включительны в UTC. Для агента отсчёт с 10 декабря.
 Подключение приложения через SessionFactory, снимок REPEATABLE READ, READ ONLY.
-В stdout поступает один JSON после завершения чтения и маскирования.
+В stdout поступает один JSON. Запросы не загружают тексты и контакты.
 При ошибке схемы имена отсутствующих объектов сообщаются в stderr.
 Счётчик total учитывает исключения, shortage показывает недобор основной десятки.
-Проверка и продолжение — изолированный pytest tests/test_sales_kpi_export.py,
-сверка запуска через stdin, исключений на заполненном стенде, маскирования
-адресов с локальной частью в кавычках и доменными литералами IPv4 и IPv6,
-резерва и отказа при неполной схеме.
+Проверка — tests/test_sales_kpi_export.py и tests/test_sales_kpi_index.py.
+Сверяются порядок, резерв, исключения, отсутствие текстовых полей и отказ
+при неполной схеме. Коды замечаний определяются только по метаданным.
 Рабочие данные в журнал не пишутся.
 """
 
@@ -25,9 +24,7 @@ from __future__ import annotations
 import argparse
 import asyncio
 import json
-import re
 import sys
-import unicodedata
 from collections.abc import AsyncIterator, Iterable, Sequence
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
@@ -39,10 +36,8 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from backend.features.core.domain import DraftStatus, Stage
 from backend.features.core.models.agent import AgentDraftModel, AgentSettingsModel
-from backend.features.core.models.domain import DomainModel
 from backend.features.core.models.outreach import CampaignModel, MessageModel, ReplyModel
 from backend.features.letters.chain import FIRST_STEP, MAX_STEPS
-from backend.features.letters.masking import EMAIL_RE
 from backend.features.sales.reply_kind import MODEL_KINDS
 from backend.features.sales.segment_models import Lane, SalesSegmentVerdictModel
 from backend.shared.database.base import SessionFactory, engine
@@ -63,13 +58,14 @@ class Group(StrEnum):
     AGENT = "agent"
 
 
-TITLES = {
-    Group.SEGMENT_JUDGE: "Оценка сегмента",
-    Group.FIRST_LETTER: "Первое письмо",
-    Group.FOLLOWUP: "Последующие письма",
-    Group.CLASSIFIER: "Классификация ответов",
-    Group.AGENT: "Черновики агента",
-}
+VERDICTS = frozenset((Lane.ACCEPT, Lane.REVIEW, Lane.REJECT))
+
+
+class Issue(StrEnum):
+    NOT_SENT = "not_sent"
+    MISSING_MESSAGE = "missing_message"
+    UNVERIFIED_REPLY = "unverified_reply"
+    UNVERIFIED_DELIVERY = "unverified_delivery"
 
 
 @dataclass(frozen=True, slots=True)
@@ -94,17 +90,9 @@ class KpiRow:
     group: Group
     result_id: int
     at: datetime
-    site: str | None = None
     verdict: str | None = None
-    step: int | None = None
-    subject: str | None = None
-    letter: str | None = None
-    reply: str | None = None
     kind: str | None = None
-    draft: str | None = None
-    final_body: str | None = None
-    actual_letter: str | None = None
-    issues: tuple[str, ...] = ()
+    issues: tuple[Issue, ...] = ()
 
 
 @dataclass(frozen=True, slots=True)
@@ -201,38 +189,23 @@ async def snapshot(session: AsyncSession) -> AsyncIterator[AsyncSession]:
         await session.rollback()
 
 
-def _present(value: str | None) -> str | None:
-    return value if value and value.strip() else None
-
-
 async def _judges(session: AsyncSession, period: Period = DEFAULT_PERIOD) -> list[KpiRow]:
     verdict = SalesSegmentVerdictModel
-    query = (
-        select(verdict.id, verdict.created_at, verdict.verdict, DomainModel.host)
-        .outerjoin(DomainModel, DomainModel.id == verdict.domain_id)
-        .where(
-            verdict.created_at >= period.start,
-            verdict.created_at < period.stop,
-            verdict.verdict.in_((Lane.ACCEPT, Lane.REVIEW, Lane.REJECT)),
-        )
+    query = select(verdict.id, verdict.created_at, verdict.verdict).where(
+        verdict.created_at >= period.start,
+        verdict.created_at < period.stop,
+        verdict.verdict.in_(VERDICTS),
     )
     return [
-        KpiRow(
-            Group.SEGMENT_JUDGE,
-            key,
-            at,
-            site=_present(host),
-            verdict=decision,
-            issues=() if _present(host) else ("Нет сайта",),
-        )
-        for key, at, decision, host in (await session.execute(query)).tuples()
+        KpiRow(Group.SEGMENT_JUDGE, key, at, verdict=decision)
+        for key, at, decision in (await session.execute(query)).tuples()
     ]
 
 
 async def _letters(session: AsyncSession, period: Period = DEFAULT_PERIOD) -> list[KpiRow]:
     message = MessageModel
     query = (
-        select(message.id, message.sent_at, message.step, message.subject, message.body)
+        select(message.id, message.sent_at, message.step)
         .join(CampaignModel, CampaignModel.id == message.campaign_id)
         .where(
             CampaignModel.stage == Stage.SALES,
@@ -243,102 +216,61 @@ async def _letters(session: AsyncSession, period: Period = DEFAULT_PERIOD) -> li
             message.step < MAX_STEPS,
         )
     )
-    rows = []
-    for key, at, step, subject, body in (await session.execute(query)).tuples():
-        if at is None:
-            continue
-        issues = []
-        if not _present(subject):
-            issues.append("Нет темы письма")
-        if not _present(body):
-            issues.append("Нет текста письма")
-        rows.append(
-            KpiRow(
-                Group.FIRST_LETTER if step == FIRST_STEP else Group.FOLLOWUP,
-                key,
-                at,
-                step=step,
-                subject=_present(subject),
-                letter=_present(body),
-                issues=tuple(issues),
-            )
-        )
-    return rows
+    return [
+        KpiRow(Group.FIRST_LETTER if step == FIRST_STEP else Group.FOLLOWUP, key, at)
+        for key, at, step in (await session.execute(query)).tuples()
+        if at is not None
+    ]
 
 
 async def _replies(session: AsyncSession, period: Period = DEFAULT_PERIOD) -> list[KpiRow]:
     reply = ReplyModel
-    query = select(reply.id, reply.created_at, reply.raw_body, reply.model_parse).where(
+    kind = reply.model_parse["kind"].as_string()
+    query = select(reply.id, reply.created_at, kind).where(
         reply.created_at >= period.start,
         reply.created_at < period.stop,
-        reply.model_parse.is_not(None),
+        reply.model_parse["stage"].as_string() == Stage.SALES.value,
+        kind.in_(MODEL_KINDS),
     )
-    rows = []
-    for key, at, body, parsed in (await session.execute(query)).tuples():
-        if not isinstance(parsed, dict) or parsed.get("stage") != Stage.SALES.value:
-            continue
-        kind = parsed.get("kind")
-        if isinstance(kind, str) and kind in MODEL_KINDS:
-            rows.append(
-                KpiRow(
-                    Group.CLASSIFIER,
-                    key,
-                    at,
-                    reply=_present(body),
-                    kind=kind,
-                    issues=() if _present(body) else ("Нет текста входящего ответа",),
-                )
-            )
-    return rows
+    return [
+        KpiRow(Group.CLASSIFIER, key, at, kind=code)
+        for key, at, code in (await session.execute(query)).tuples()
+    ]
 
 
-def _agent_row(
-    draft: AgentDraftModel,
-    message: MessageModel | None,
+def _delivery_issues(
+    status: DraftStatus,
+    reply_id: int,
+    message_id: int | None,
+    answers_reply_id: int | None,
+    sent_at: datetime | None,
     stage: Stage | None,
-    period: Period = DEFAULT_PERIOD,
-) -> KpiRow | None:
-    issues = []
-    original = _present(draft.body)
-    if original is None:
-        issues.append("Нет текста черновика")
-    final = actual = None
-    if draft.status == DraftStatus.SENT:
-        # settle_sent закрывает черновик и при ручном ответе из переписки.
-        if draft.decided_by != AUTOPILOT:
-            return None
-        final = _present(draft.final_body)
-        if message is None or message.id != draft.sent_message_id:
-            issues.append("Нет связанного письма")
-        elif stage != Stage.SALES or message.answers_reply_id != draft.reply_id:
-            issues.append("Не подтверждена связь с ответом продаж")
-        elif message.sent_at is None or message.sent_at >= period.stop:
-            issues.append("Отправка к контрольной дате не подтверждена")
-        else:
-            actual = _present(message.body)
-            if actual is None:
-                issues.append("Нет текста отправленного письма")
-            elif final is None:
-                issues.append("Нет итогового текста решения по черновику")
-            elif actual.strip() != final.strip():
-                issues.append("Итог решения отличается от отправленного письма")
-    else:
-        issues.append("Нет подтверждённой отправки черновика")
-    return KpiRow(
-        Group.AGENT,
-        draft.id,
-        draft.created_at,
-        draft=original,
-        final_body=final,
-        actual_letter=actual,
-        issues=tuple(issues),
-    )
+    period: Period,
+) -> tuple[Issue, ...]:
+    if status != DraftStatus.SENT:
+        return (Issue.NOT_SENT,)
+    if message_id is None:
+        return (Issue.MISSING_MESSAGE,)
+    if stage != Stage.SALES or answers_reply_id is None or answers_reply_id != reply_id:
+        return (Issue.UNVERIFIED_REPLY,)
+    if sent_at is None or sent_at >= period.stop:
+        return (Issue.UNVERIFIED_DELIVERY,)
+    return ()
 
 
 async def _agents(session: AsyncSession, period: Period = DEFAULT_PERIOD) -> list[KpiRow]:
     draft = AgentDraftModel
     query = (
-        select(draft, MessageModel, CampaignModel.stage)
+        select(
+            draft.id,
+            draft.created_at,
+            draft.status,
+            draft.reply_id,
+            MessageModel.id,
+            MessageModel.answers_reply_id,
+            MessageModel.sent_at,
+            CampaignModel.stage,
+        )
         .select_from(draft)
         .join(AgentSettingsModel, AgentSettingsModel.id == draft.settings_id)
         .outerjoin(MessageModel, MessageModel.id == draft.sent_message_id)
@@ -347,13 +279,15 @@ async def _agents(session: AsyncSession, period: Period = DEFAULT_PERIOD) -> lis
             AgentSettingsModel.stage == Stage.SALES,
             draft.created_at >= period.agent_start,
             draft.created_at < period.stop,
+            (draft.status != DraftStatus.SENT) | (draft.decided_by == AUTOPILOT),
         )
     )
     rows = []
-    for item, message, stage in (await session.execute(query)).tuples():
-        row = _agent_row(item, message, stage, period)
-        if row is not None:
-            rows.append(row)
+    for key, at, status, reply, message, answer, sent, stage in (
+        await session.execute(query)
+    ).tuples():
+        issues = _delivery_issues(status, reply, message, answer, sent, stage, period)
+        rows.append(KpiRow(Group.AGENT, key, at, issues=issues))
     return rows
 
 
@@ -362,15 +296,21 @@ class SchemaError(RuntimeError):
 
 
 async def _check_schema(session: AsyncSession) -> None:
-    # Запрос агента загружает обе ORM-модели целиком.
     required = {
-        "sales_segment_verdicts": {"id", "created_at", "verdict", "domain_id"},
-        "domains": {"id", "host"},
+        "sales_segment_verdicts": {"id", "created_at", "verdict"},
         "campaigns": {"id", "stage"},
-        "messages": {column.name for column in MessageModel.__table__.columns},
-        "replies": {"id", "created_at", "raw_body", "model_parse"},
+        "messages": {"id", "campaign_id", "step", "sent_at", "answers_reply_id"},
+        "replies": {"id", "created_at", "model_parse"},
         "agent_settings": {"id", "stage"},
-        "agent_drafts": {column.name for column in AgentDraftModel.__table__.columns},
+        "agent_drafts": {
+            "id",
+            "created_at",
+            "settings_id",
+            "status",
+            "decided_by",
+            "reply_id",
+            "sent_message_id",
+        },
     }
     query = text(
         """SELECT c.relname, a.attname
@@ -428,41 +368,20 @@ def summary(samples: dict[Group, Sample]) -> dict[str, dict[str, int | list[int]
     }
 
 
-# Доменные литералы скрываем вместе с локальной частью до обработки телефонов.
-_DOMAIN_LITERAL = r"\[[^\[\]\r\n]+\]"
-_QUOTED_ADDRESS = re.compile(rf'"(?:[^"\\\r\n]|\\.)*"@(?:{_DOMAIN_LITERAL}|[\w-]+(?:\.[\w-]+)*)')
-_ADDRESS = re.compile(
-    r"(?<![\w.!#$%&'*+/=?^`{|}~-])[\w.!#$%&'*+/=?^`{|}~-]+@"
-    rf"(?:{_DOMAIN_LITERAL}|[\w.-]+)"
-)
-_PHONE = re.compile(r"(?:\+\s*)?[(\[]?\d(?:[\s()./\[\]\-‐‑‒–—]*\d){6,}")
-
-
-def _mask(value: str | None) -> str | None:
-    if value is None:
-        return None
-    normalized = unicodedata.normalize("NFKC", value)
-    visible = "".join(char for char in normalized if unicodedata.category(char) != "Cf")
-    hidden = _QUOTED_ADDRESS.sub("[адрес]", visible)
-    hidden = _ADDRESS.sub("[адрес]", hidden)
-    hidden = EMAIL_RE.sub("[адрес]", hidden)
-    return _PHONE.sub("[телефон]", hidden)
-
-
 def _item(row: KpiRow) -> dict[str, object]:
+    if (
+        type(row.result_id) is not int
+        or (row.verdict is not None and row.verdict not in VERDICTS)
+        or (row.kind is not None and row.kind not in MODEL_KINDS)
+        or any(not isinstance(issue, Issue) for issue in row.issues)
+    ):
+        raise ValueError("Недопустимые метаданные результата KPI")
     return {
         "result_id": row.result_id,
         "date": row.at.astimezone(UTC).date().isoformat(),
-        "verdict": _mask(row.verdict),
-        "kind": _mask(row.kind),
-        "issues": [_mask(issue) for issue in row.issues],
-        "site": _mask(row.site),
-        "subject": _mask(row.subject),
-        "letter": _mask(row.letter),
-        "reply": _mask(row.reply),
-        "draft": _mask(row.draft),
-        "final_body": _mask(row.final_body),
-        "actual_letter": _mask(row.actual_letter),
+        "verdict": row.verdict,
+        "kind": row.kind,
+        "issues": [issue.value for issue in row.issues],
     }
 
 
@@ -470,7 +389,6 @@ def export_json(samples: dict[Group, Sample], period: Period = DEFAULT_PERIOD) -
     categories = [
         {
             "code": group.value,
-            "title": TITLES[group],
             "total": sample.available,
             "step": _stride(sample.available),
             "shortage": sample.missing,

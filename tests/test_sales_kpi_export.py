@@ -12,8 +12,6 @@ from pathlib import Path
 
 import pytest
 from backend.features.core.domain import DraftStatus, Stage
-from backend.features.core.models.agent import AgentDraftModel
-from backend.features.core.models.outreach import MessageModel
 from backend.features.sales import kpi_export as kpi
 from backend.features.sales.kpi_export import Group, KpiRow
 from sqlalchemy import text
@@ -96,45 +94,62 @@ def test_period_order_and_agent_start() -> None:
 
 
 def test_actual_letter_requires_proven_source() -> None:
-    draft = AgentDraftModel(
-        id=1,
-        created_at=AT,
-        status=DraftStatus.SENT,
-        reply_id=2,
-        sent_message_id=3,
-        decided_by="autopilot",
-        body="Черновик",
-        final_body="Итог",
-    )
-    message = MessageModel(id=3, answers_reply_id=2, sent_at=AT, body="Факт")
-    row = kpi._agent_row(draft, message, Stage.SALES)
-    assert row is not None
-    assert (row.draft, row.final_body, row.actual_letter) == ("Черновик", "Итог", "Факт")
-    assert row.issues == ("Итог решения отличается от отправленного письма",)
-    message.answers_reply_id = 99
-    wrong = kpi._agent_row(draft, message, Stage.SALES)
-    assert wrong is not None
-    assert wrong.actual_letter is None
-    assert wrong.issues == ("Не подтверждена связь с ответом продаж",)
-    message.answers_reply_id = 2
+    check = kpi._delivery_issues
+    sent = DraftStatus.SENT
+    period = kpi.DEFAULT_PERIOD
+    assert check(sent, 2, 3, 2, AT, Stage.SALES, period) == ()
+    assert check(sent, 2, 3, 2, kpi.STOP - TICK, Stage.SALES, period) == ()
+    for answer in (99, None):
+        assert check(sent, 2, 3, answer, AT, Stage.SALES, period) == (kpi.Issue.UNVERIFIED_REPLY,)
     for stage in (Stage.DONORS, None):
-        other = kpi._agent_row(draft, message, stage)
-        assert other is not None
-        assert other.actual_letter is None
-        assert other.issues == ("Не подтверждена связь с ответом продаж",)
-    message.sent_at = kpi.STOP
-    late = kpi._agent_row(draft, message, Stage.SALES)
-    assert late is not None
-    assert late.actual_letter is None
-    assert late.issues == ("Отправка к контрольной дате не подтверждена",)
-    missing = kpi._agent_row(draft, None, None)
-    assert missing is not None
-    assert missing.actual_letter is None
-    assert missing.issues == ("Нет связанного письма",)
-    draft.decided_by = "operator@example.test"
-    assert kpi._agent_row(draft, message, Stage.SALES) is None
-    draft.decided_by = None
-    assert kpi._agent_row(draft, message, Stage.SALES) is None
+        assert check(sent, 2, 3, 2, AT, stage, period) == (kpi.Issue.UNVERIFIED_REPLY,)
+    for at in (None, kpi.STOP, kpi.STOP + TICK):
+        assert check(sent, 2, 3, 2, at, Stage.SALES, period) == (kpi.Issue.UNVERIFIED_DELIVERY,)
+    assert check(sent, 2, None, None, None, None, period) == (kpi.Issue.MISSING_MESSAGE,)
+    assert check(DraftStatus.DRAFTED, 2, 3, 2, AT, Stage.SALES, period) == (kpi.Issue.NOT_SENT,)
+
+
+async def test_delivery_source_and_manual_exclusion(reader: AsyncSession) -> None:
+    await _seed(reader)
+    async with reader.begin():
+        await reader.execute(
+            text(
+                """INSERT INTO pg_temp.agent_drafts
+                   (id, settings_id, reply_id, status, decided_by, sent_message_id, created_at)
+                   VALUES (25, 1, 1, 'sent', NULL, 17, :at),
+                          (26, 1, 1, 'sent', 'autopilot', 999, :at),
+                          (27, 1, 1, 'sent', 'autopilot', 18, :at),
+                          (28, 1, 1, 'sent', 'autopilot', 29, :at),
+                          (29, 1, 1, 'sent', 'autopilot', 30, :at)"""
+            ),
+            {"at": AT},
+        )
+        await reader.execute(
+            text(
+                """INSERT INTO pg_temp.messages
+                   (id, campaign_id, step, sent_at, answers_reply_id)
+                   VALUES (29, 2, 100, :at, 1), (30, 1, 100, :stop, 1)"""
+            ),
+            {"at": AT, "stop": kpi.STOP},
+        )
+        await reader.execute(
+            text("UPDATE pg_temp.agent_drafts SET final_body = 'OTHER_FINAL' WHERE id = 20")
+        )
+    samples = await kpi.read_samples(reader)
+    rows = samples[Group.AGENT].primary
+    assert _ids(rows) == [24, 20, 26, 27, 28, 29]
+    assert [row.issues for row in rows] == [
+        (kpi.Issue.NOT_SENT,),
+        (),
+        (kpi.Issue.MISSING_MESSAGE,),
+        (kpi.Issue.UNVERIFIED_REPLY,),
+        (kpi.Issue.UNVERIFIED_REPLY,),
+        (kpi.Issue.UNVERIFIED_DELIVERY,),
+    ]
+    output = kpi.export_json(samples)
+    assert "OTHER_FINAL" not in output
+    assert "Автоматически" not in output
+    assert not reader.in_transaction()
 
 
 @pytest.fixture
@@ -223,11 +238,22 @@ async def test_real_queries_on_synthetic_rows(reader: AsyncSession) -> None:
         Group.CLASSIFIER: [1],
         Group.AGENT: [24, 20],
     }
-    assert samples[Group.SEGMENT_JUDGE].primary[0].site == "sample.example"
-    assert samples[Group.FIRST_LETTER].primary[0].letter == "Первое"
-    assert samples[Group.FOLLOWUP].primary[1].step == 2
-    assert samples[Group.CLASSIFIER].primary[0].kind == "question"
-    assert samples[Group.AGENT].primary[1].actual_letter == "Автоматически"
+    assert [row.verdict for row in samples[Group.SEGMENT_JUDGE].primary] == ["accept", "review"]
+    assert samples[Group.FIRST_LETTER].primary == (KpiRow(Group.FIRST_LETTER, 10, AT),)
+    assert samples[Group.FOLLOWUP].primary[1] == KpiRow(Group.FOLLOWUP, 12, AT)
+    assert samples[Group.CLASSIFIER].primary == (KpiRow(Group.CLASSIFIER, 1, AT, kind="question"),)
+    assert samples[Group.AGENT].primary[0].issues == (kpi.Issue.NOT_SENT,)
+    assert samples[Group.AGENT].primary[1] == KpiRow(Group.AGENT, 20, AT)
+    assert set(KpiRow.__dataclass_fields__) == {
+        "group",
+        "result_id",
+        "at",
+        "verdict",
+        "kind",
+        "issues",
+    }
+    for marker in ("sample.example", "Первое", "Третье", "Вопрос", "Автоматически"):
+        assert marker not in repr(samples)
     assert samples[Group.AGENT].missing == 8
     filtered = await kpi.read_samples(reader, kpi.parse_exclusions(["agent:20,11"]))
     assert _ids(filtered[Group.AGENT].primary) == [24]
@@ -344,28 +370,36 @@ async def test_cli_from_stdin(session: AsyncSession) -> None:
         "quoted-literal-ipv6",
     ],
 )
-def test_export_masks_every_text_and_keeps_disjoint_tens(address: str) -> None:
+async def test_export_omits_every_text_and_keeps_disjoint_tens(
+    reader: AsyncSession, address: str, caplog: pytest.LogCaptureFixture
+) -> None:
     contact = f"Пишите {address}, звоните +7 (495) 123-45-67"
-    hidden = "Пишите [адрес], звоните [телефон]"
-    rows = [
-        KpiRow(
-            Group.AGENT,
-            key,
-            AT,
-            verdict=contact,
-            kind=contact,
-            issues=(contact,),
-            site=contact,
-            subject=contact,
-            letter=contact,
-            reply=contact,
-            draft=contact,
-            final_body=contact,
-            actual_letter=contact,
+    async with reader.begin():
+        await reader.execute(text("INSERT INTO pg_temp.agent_settings (id, stage) VALUES (1, 'sales')"))
+        await reader.execute(
+            text(
+                """INSERT INTO pg_temp.agent_drafts
+                   (id, settings_id, reply_id, status, body, final_body, created_at)
+                   SELECT i, 1, i, 'drafted', :contact, :contact, :at
+                   FROM generate_series(1, 20) g(i)"""
+            ),
+            {"contact": contact, "at": AT},
         )
-        for key in range(1, 21)
-    ]
-    output = kpi.export_json(kpi.select_samples(rows))
+    caplog.clear()
+    samples = await kpi.read_samples(reader)
+    output = kpi.export_json(samples)
+    assert contact not in repr(samples)
+    assert address not in caplog.text
+    assert "123-45-67" not in caplog.text
+    assert "Пишите" not in output
+    assert "звоните" not in output
+    for row in (
+        KpiRow(Group.SEGMENT_JUDGE, 1, AT, verdict=contact),
+        KpiRow(Group.CLASSIFIER, 1, AT, kind=contact),
+    ):
+        with pytest.raises(ValueError, match="^Недопустимые метаданные результата KPI$") as error:
+            kpi.export_json(kpi.select_samples([row]))
+        assert contact not in str(error.value)
     assert "@" not in output
     assert "shop.example.test" not in output
     assert "literal.user" not in output
@@ -381,8 +415,8 @@ def test_export_masks_every_text_and_keeps_disjoint_tens(address: str) -> None:
     assert len(payload["categories"]) == 5
     categories = {entry["code"]: entry for entry in payload["categories"]}
     agent = categories["agent"]
-    assert set(agent) == {"code", "title", "total", "step", "shortage", "items", "reserve"}
-    assert agent["title"]
+    assert set(agent) == {"code", "total", "step", "shortage", "items", "reserve"}
+    assert all("title" not in entry for entry in payload["categories"])
     assert (agent["total"], agent["step"], agent["shortage"]) == (20, 2, 0)
     first = [item["result_id"] for item in agent["items"]]
     second = [item["result_id"] for item in agent["reserve"]]
@@ -393,21 +427,17 @@ def test_export_masks_every_text_and_keeps_disjoint_tens(address: str) -> None:
         assert item == {
             "result_id": item["result_id"],
             "date": "2026-12-15",
-            "verdict": hidden,
-            "kind": hidden,
-            "issues": [hidden],
-            "site": hidden,
-            "subject": hidden,
-            "letter": hidden,
-            "reply": hidden,
-            "draft": hidden,
-            "final_body": hidden,
-            "actual_letter": hidden,
+            "verdict": None,
+            "kind": None,
+            "issues": ["not_sent"],
         }
     assert categories["classifier"]["shortage"] == 10
     assert categories["classifier"]["items"] == []
     assert categories["classifier"]["reserve"] == []
-    assert rows[0].draft == contact
+    assert not reader.in_transaction()
+    async with reader.begin():
+        original = await reader.scalar(text("SELECT body FROM pg_temp.agent_drafts WHERE id = 1"))
+        assert original == contact
 
 
 @pytest.mark.parametrize(
@@ -425,8 +455,22 @@ def test_export_masks_every_text_and_keeps_disjoint_tens(address: str) -> None:
         "+123 456 789 012 345",
     ],
 )
-def test_mask_international_numbers(phone: str) -> None:
-    assert kpi._mask(f"Тел. {phone}, далее") == "Тел. [телефон], далее"
+async def test_export_omits_international_numbers(
+    reader: AsyncSession, phone: str, caplog: pytest.LogCaptureFixture
+) -> None:
+    await _seed(reader)
+    before = kpi.export_json(await kpi.read_samples(reader))
+    async with reader.begin():
+        await reader.execute(
+            text("UPDATE pg_temp.messages SET body = :body, subject = :body"),
+            {"body": f"PHONE_MARKER Тел. {phone}, далее"},
+        )
+    caplog.clear()
+    after = kpi.export_json(await kpi.read_samples(reader))
+    assert after == before
+    assert phone not in after + caplog.text
+    assert "PHONE_MARKER" not in after + caplog.text
+    assert not reader.in_transaction()
 
 
 async def test_synthetic_json_output(
@@ -452,18 +496,28 @@ async def test_synthetic_json_output(
     data = json.loads(captured.out)
     categories = {entry["code"]: entry for entry in data["categories"]}
     first = categories["first_letter"]["items"][0]
-    assert first["subject"] == "[адрес]"
-    assert first["letter"] == "Тел. [телефон]"
-    assert first["reply"] is None
-    assert categories["classifier"]["items"][0]["reply"] == "Ответ [адрес], [телефон]"
-    assert categories["agent"]["items"][1]["actual_letter"] == "Тел. [телефон]"
+    assert first == {
+        "result_id": 10,
+        "date": "2026-12-15",
+        "verdict": None,
+        "kind": None,
+        "issues": [],
+    }
+    assert categories["classifier"]["items"][0] == {**first, "result_id": 1, "kind": "question"}
+    assert categories["agent"]["items"][1] == {**first, "result_id": 20}
+    assert categories["agent"]["items"][0]["issues"] == ["not_sent"]
+    assert "Тел." not in captured.out
+    assert "Ответ" not in captured.out
+    for entry in data["categories"]:
+        for item in entry["items"] + entry["reserve"]:
+            assert set(item) == {"result_id", "date", "verdict", "kind", "issues"}
     assert not reader.in_transaction()
 
 
 @pytest.mark.parametrize(
     ("statement", "missing"),
     [
-        ("ALTER TABLE pg_temp.messages DROP COLUMN subject", "messages.subject"),
+        ("ALTER TABLE pg_temp.messages DROP COLUMN sent_at", "messages.sent_at"),
         ("DROP TABLE pg_temp.replies", "таблица replies"),
     ],
 )

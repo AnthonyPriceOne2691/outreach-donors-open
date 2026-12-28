@@ -9,6 +9,8 @@
 
 from __future__ import annotations
 
+import json
+import logging
 from collections.abc import AsyncIterator
 from datetime import UTC, datetime, timedelta
 
@@ -245,6 +247,110 @@ async def test_site_page_boundary_latest_run_and_missing_run(index_reader: Async
     assert sites[1] == (80, 1, 50)
     assert sites[2] == (80, 2, 1)
     assert sites[20] == (0, 0, 0)
+
+
+async def test_export_never_reads_or_emits_correspondence(
+    index_reader: AsyncSession,
+    capsys: pytest.CaptureFixture[str],
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    await _seed(index_reader)
+    markers = (
+        "LETTER_CANARY",
+        "SUBJECT_CANARY",
+        "REPLY_CANARY",
+        "DRAFT_CANARY",
+        "SIGNATURE_CANARY",
+        "ADDRESS_CANARY",
+        "PHONE_CANARY",
+        "SITE_CANARY",
+        "PARSE_CANARY",
+        "2025550198",
+    )
+    async with index_reader.begin():
+        await index_reader.execute(
+            text(
+                "UPDATE pg_temp.messages SET subject = 'SUBJECT_CANARY', "
+                "body = 'LETTER_CANARY ADDRESS_CANARY@site.example PHONE_CANARY +12025550198'"
+            )
+        )
+        await index_reader.execute(
+            text(
+                "UPDATE pg_temp.replies SET raw_body = 'REPLY_CANARY', "
+                "model_parse = model_parse || jsonb_build_object('extra', 'PARSE_CANARY')"
+            )
+        )
+        await index_reader.execute(
+            text(
+                "UPDATE pg_temp.agent_drafts SET body = 'DRAFT_CANARY', "
+                "final_body = 'SIGNATURE_CANARY'"
+            )
+        )
+        await index_reader.execute(text("UPDATE pg_temp.domains SET host = 'SITE_CANARY'"))
+    capsys.readouterr()
+    caplog.set_level(logging.DEBUG)
+    caplog.clear()
+    args = (index_reader, frozenset(), kpi_export.DEFAULT_PERIOD)
+    assert await kpi_export._write_export(*args) == 0
+    captured = capsys.readouterr()
+    assert captured.err == ""
+    assert all(marker not in captured.out + captured.err + caplog.text for marker in markers)
+    payload = json.loads(captured.out)
+    assert set(payload) == {"period", "categories"}
+    assert payload["period"] == {"from": "2026-12-01", "to": "2026-12-27"}
+    categories = payload["categories"]
+    assert [entry["code"] for entry in categories] == [group.value for group in kpi_export.Group]
+    index_rows = await _compare_samples(index_reader, [20] * 5)
+    exported = []
+    for code, entry in enumerate(categories, start=1):
+        assert set(entry) == {"code", "total", "step", "shortage", "items", "reserve"}
+        assert (entry["total"], entry["step"], entry["shortage"]) == (20, 2, 0)
+        assert len(entry["items"]) == len(entry["reserve"]) == 10
+        items = entry["items"] + entry["reserve"]
+        for place, (item, i) in enumerate(zip(items, DRAW, strict=True), start=1):
+            expected = _expected(code, place, i)
+            assert set(item) == {"result_id", "date", "verdict", "kind", "issues"}
+            assert item["result_id"] == expected[2]
+            assert item["date"].replace("-", "") == str(expected[3])
+            verdicts = ("accept", "review", "reject")
+            assert item["verdict"] == (verdicts[expected[8] - 1] if code == 1 else None)
+            assert item["kind"] == (KINDS[expected[8] - 1] if code == 4 else None)
+            assert item["issues"] == (["not_sent"] if code == 5 else [])
+            day = int(item["date"].replace("-", ""))
+            exported.append((code, place, item["result_id"], day))
+    assert exported == [row[:4] for row in index_rows]
+    assert not index_reader.in_transaction()
+
+    async with index_reader.begin():
+        await index_reader.execute(
+            text("ALTER TABLE pg_temp.replies RENAME COLUMN model_parse TO saved_parse")
+        )
+    assert await kpi_export._write_export(*args) == 1
+    failed = capsys.readouterr()
+    assert failed.out == ""
+    assert failed.err == "Отсутствуют объекты схемы: столбец replies.model_parse\n"
+    assert all(marker not in failed.out + failed.err + caplog.text for marker in markers)
+    assert not index_reader.in_transaction()
+
+    async with index_reader.begin():
+        await index_reader.execute(
+            text("ALTER TABLE pg_temp.replies RENAME COLUMN saved_parse TO model_parse")
+        )
+        await index_reader.execute(
+            text("ALTER TABLE pg_temp.messages DROP COLUMN subject, DROP COLUMN body")
+        )
+        await index_reader.execute(text("ALTER TABLE pg_temp.replies DROP COLUMN raw_body"))
+        await index_reader.execute(
+            text("ALTER TABLE pg_temp.agent_drafts DROP COLUMN body, DROP COLUMN final_body")
+        )
+        await index_reader.execute(text("ALTER TABLE pg_temp.domains DROP COLUMN host"))
+    assert await kpi_export._write_export(*args) == 0
+    reduced = capsys.readouterr()
+    assert reduced.out == captured.out
+    assert reduced.err == ""
+    assert all(marker not in reduced.out + reduced.err + caplog.text for marker in markers)
+    assert await _compare_samples(index_reader, [20] * 5) == index_rows
+    assert not index_reader.in_transaction()
 
 
 async def test_index_returns_only_integer_columns(index_reader: AsyncSession) -> None:
