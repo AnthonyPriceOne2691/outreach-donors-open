@@ -114,10 +114,20 @@ def problem(body: str, found: Sender) -> str | None:
 
 
 def answered(body: str, found: Sender) -> str:
-    """Ответ лиду, каким его увидит лид: текст и блок настроек. Блок уже в конце (ответ
-    отправляют повторно) — второй раз не дописывается."""
+    """Ответ подписываем заново из авторского текста при каждой попытке.
+
+    Готовый ответ с адресом оставляем для сверки `answer_problem`. Общая подпись
+    может быть последним абзацем прежней подписи языка, поэтому по совпадению
+    окончания нельзя определить границу авторского текста. Устаревший ответ
+    требует повторной сборки из исходного текста (`answers.answer_reply`).
+    """
     text = body.rstrip()
-    return text if text.endswith(f"\n\n{block(found)}") else signed(text, found)
+    if text.endswith(f"\n\n{block(found)}"):
+        return text
+    address = (found.values.get("physical_address") or "").strip()
+    if address and text.endswith(f"\n\n{address}"):
+        return text
+    return signed(text, found)
 
 
 def answer_problem(body: str, found: Sender) -> str | None:
@@ -125,11 +135,15 @@ def answer_problem(body: str, found: Sender) -> str | None:
     нынешний, подстановок без значения нет; подпись в тексте — не отказ (см. выше)."""
     if found.missing:
         return f"у отправителя {'; '.join(found.missing)} — {WHERE}"
-    if not body.endswith(f"\n\n{block(found)}"):
+    tail = f"\n\n{block(found)}"
+    if not body.endswith(tail):
         return (
             "подписи и физического адреса из настроек отправителя в конце ответа нет — "
             "настройки сменились после того, как ответ записан: отправьте его заново"
         )
+    address = (found.values.get("physical_address") or "").strip()
+    if address and body.removesuffix(tail).endswith(f"\n\n{address}"):
+        return "в конце ответа два блока с физическим адресом — уберите прежний блок из текста"
     if (left := UNFILLED.search(body)) is not None:
         return f"в ответе подстановка без значения: {left.group(0)}"
     return None
