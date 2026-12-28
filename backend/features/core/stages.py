@@ -44,10 +44,8 @@
 **Пачка продаж** (`check_batch`) спрашивает модуль ещё и о том, можно ли пачкой: пока включена
 автоотправка, первые письма продаж уходят проходом по одному с ящика, и пачка — отказ словами.
 
-**Политика этапа** (`mail_policy`, Ф4) — что почта делает с письмами этапа сверх
-общих правил: окно получателя (4.3). У доноров и рекламодателей — нынешнее
-поведение (`CURRENT`), у продаж — ответ модуля продаж тем же мостом
-(`SalesMail.policy`), а не вторым реестром; поломка модуля и здесь — «не подключены».
+**Политика этапа** (`mail_policy`, Ф4). Доноры и рекламодатели используют `CURRENT`.
+У продаж мост запрашивает `SalesMail.policy` и при сбое сообщает, что продажи не подключены.
 
 **Переписки адресата** (`sales_threads_to`) — стоп-листу: письма продаж уходят адресу лида без
 строки `contacts`, и снять назначенное адресу (`letters/stoplist.stop_pending`) без вопроса модулю
@@ -66,10 +64,9 @@ from collections.abc import Awaitable, Callable, Collection, Sequence
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Literal, Protocol, assert_never, cast
 
-from backend.features.core.box_rules import SoftSignals as SoftSignals
+from backend.features.core import box_rules
+from backend.features.core import mail_policy as _mail_policy
 from backend.features.core.domain import Stage
-from backend.features.core.mail_policy import CURRENT as CURRENT
-from backend.features.core.mail_policy import MailPolicy as MailPolicy
 
 if TYPE_CHECKING:
     from sqlalchemy.ext.asyncio import AsyncSession
@@ -77,6 +74,10 @@ if TYPE_CHECKING:
     from backend.features.core.models.outreach import MessageModel
 
 logger = logging.getLogger(__name__)
+
+SoftSignals = box_rules.SoftSignals
+MailPolicy = _mail_policy.MailPolicy
+CURRENT = _mail_policy.CURRENT
 
 #: Почему почта не делает того, о чём просят, для этапа продаж.
 SALES_NOT_CONNECTED = "продажи к почте ещё не подключены"

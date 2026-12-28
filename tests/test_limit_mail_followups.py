@@ -9,7 +9,7 @@ from importlib import import_module
 import pytest
 from backend.api.settings import limit_panel
 from backend.config import outreach as cfg
-from backend.features.core import stages
+from backend.features.core import box_rules, stages
 from backend.features.core.domain import Stage
 from backend.features.core.limit_rows import LimitRow
 from backend.features.ops import limit_mail
@@ -38,6 +38,8 @@ def test_stages_reexports_mail_policy() -> None:
     assert stages.MailPolicy is policy.MailPolicy
     assert stages.CURRENT is policy.CURRENT
     assert isinstance(stages.CURRENT, stages.MailPolicy)
+    assert stages.SoftSignals is box_rules.SoftSignals
+    assert callable(stages.mail_policy)
 
 
 def _previous(key: str) -> LimitRow:
