@@ -45,7 +45,8 @@
 оба признака сразу — фраза о приёме обращения (`ticket_phrases.TICKET_RECEIPT`) и
 номер заявки в теме или тексте (`ticket_phrases.TICKET_NUMBER_RE`): «письмо получили,
 передал коллеге» пишет и человек, а в заявку с номером отвечает и живой
-сотрудник. Сумма и файл перевешивают, как у робота.
+сотрудник. Содержательное дополнение или номер заказа в подписи исключают
+подтверждение. Сумма и файл перевешивают, как у робота.
 
 **Служба обещает ответить позже** — автоответчик и без номера заявки (проверка прода
 25.11.2026: среди ответов рекламодателей, ждавших человека, — подтверждения служб
@@ -275,14 +276,16 @@ def _ticket_receipt(incoming: Incoming, body: str) -> bool:
     """Подтверждение заявки: фраза о приёме обращения и номер заявки — в теме или в тексте.
 
     Файл перевешивает: прайс приходит и в заявку, и его разбирает модель."""
-    numbered = ticket_phrases.TICKET_NUMBER_RE.search(_subject(incoming)) or (
-        ticket_phrases.TICKET_NUMBER_RE.search(body)
-    )
     return (
-        bool(numbered)
-        and bool(ticket_phrases.TICKET_RECEIPT_RE.search(body))
-        and not incoming.has_price_file
+        not incoming.has_price_file
+        and ticket_phrases.numbered_receipt(_subject(incoming), body)
+        and _receipt_context(body)
     )
+
+
+def _receipt_context(body: str) -> bool:
+    """Сумму по-прежнему разбирает более раннее правило с собственной причиной."""
+    return bool(amounts_in(body)) or ticket_phrases.receipt_only(body)
 
 
 #: Длиннее — уже не подтверждение службы, а деловое письмо: обещание ответить в нём — часть
@@ -301,7 +304,7 @@ def _service_promise(incoming: Incoming, body: str) -> bool:
     той же фразе. Только в коротком письме без файла и без «я»: первое лицо — человек."""
     if incoming.has_price_file or _flat_length(body) > PROMISE_MAX_CHARS:
         return False
-    if ticket_phrases.FIRST_PERSON_RE.search(body):
+    if ticket_phrases.personal_context(body):
         return False
     if ticket_phrases.TICKET_RECEIPT_RE.search(body) and ticket_phrases.ANSWER_LATER_RE.search(
         body
@@ -343,7 +346,7 @@ def _chat_rating(incoming: Incoming, body: str) -> bool:
     return (
         not incoming.has_price_file
         and _flat_length(body) <= RATING_MAX_CHARS
-        and bool(ticket_phrases.CHAT_RATING_RE.search(body))
+        and ticket_phrases.standalone_rating(body)
     )
 
 

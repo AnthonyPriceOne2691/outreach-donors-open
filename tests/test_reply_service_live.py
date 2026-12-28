@@ -1,0 +1,165 @@
+"""Синтетические ответы людей в переписке со службой поддержки."""
+
+from __future__ import annotations
+
+import pytest
+from backend.features.core.domain import ReplyKind, Stage
+from backend.features.replies import classify, outcome, phrases
+from backend.features.replies.inbound import Incoming
+
+# Приём, вопрос, собственное дополнение, заказ, передача, срок, оценка, короткий ответ.
+EXAMPLES = {
+    "en": (
+        "We have received your request.",
+        "Which format do you need?",
+        "The revised draft is ready for publication.",
+        "Order #45678",
+        "We forwarded the draft to our colleague.",
+        "We will reply within 48 hours.",
+        "Rate your conversation",
+        "Thanks, we will review it.",
+    ),
+    "de": (
+        "Wir haben Ihre Anfrage erhalten.",
+        "Welches Format benötigen Sie?",
+        "Der neue Entwurf ist zur Veröffentlichung bereit.",
+        "Bestellung #45678",
+        "Wir haben den Entwurf an eine Kollegin weitergeleitet.",
+        "Wir werden innerhalb von 48 Stunden antworten.",
+        "Bewerten Sie dieses Gespräch",
+        "Danke, wir prüfen das.",
+    ),
+    "fr": (
+        "Nous avons reçu votre demande.",
+        "Quel format souhaitez-vous ?",
+        "La nouvelle version est prête à publier.",
+        "Commande #45678",
+        "Nous avons transmis le texte à notre collègue.",
+        "Nous vous répondrons sous 48 heures.",
+        "Évaluez cette conversation",
+        "Merci, nous allons vérifier.",
+    ),
+    "es": (
+        "Hemos recibido su solicitud.",
+        "¿Qué formato necesitan?",
+        "El nuevo borrador está listo para publicar.",
+        "Pedido #45678",
+        "Hemos enviado el texto a nuestra compañera.",
+        "Responderemos en las próximas 48 horas.",
+        "Valora esta conversación",
+        "Gracias, lo revisaremos.",
+    ),
+    "it": (
+        "Abbiamo ricevuto la sua richiesta.",
+        "Quale formato preferite?",
+        "La nuova bozza è pronta per la pubblicazione.",
+        "Ordine #45678",
+        "Abbiamo inoltrato il testo a un collega.",
+        "Risponderemo entro 48 ore.",
+        "Valuta questa conversazione",
+        "Grazie, controlleremo.",
+    ),
+    "pt": (
+        "Recebemos a sua solicitação.",
+        "Qual formato preferem?",
+        "A nova versão está pronta para publicação.",
+        "Pedido #45678",
+        "Enviamos o texto a uma colega.",
+        "Responderemos em até 48 horas.",
+        "Avalie esta conversa",
+        "Obrigado, vamos analisar.",
+    ),
+    "nl": (
+        "Wij hebben uw aanvraag ontvangen.",
+        "Welk formaat wilt u?",
+        "De nieuwe tekst is klaar voor publicatie.",
+        "Bestelling #45678",
+        "Wij hebben de tekst naar een collega doorgestuurd.",
+        "Wij zullen binnen 48 uur reageren.",
+        "Beoordeel dit gesprek",
+        "Dank u, we bekijken het.",
+    ),
+    "pl": (
+        "Otrzymaliśmy Twoje zgłoszenie.",
+        "Jaki format wybieracie?",
+        "Nowa wersja jest gotowa do publikacji.",
+        "Zamówienie #45678",
+        "Przekazaliśmy tekst koledze i koleżance.",
+        "Odpowiemy w ciągu 48 godzin.",
+        "Oceń tę rozmowę",
+        "Dziękujemy, sprawdzimy.",
+    ),
+    "ru": (
+        "Ваше обращение получено.",
+        "Какой формат вам нужен?",
+        "Новая версия готова к публикации.",
+        "Заказ № 45678",
+        "Передали текст коллеге.",
+        "Ответим в течение 48 часов.",
+        "Оцените этот чат",
+        "Спасибо, посмотрим.",
+    ),
+}
+
+
+def _letter(subject: str, text: str) -> Incoming:
+    return Incoming(
+        message_id="<live@support.example>",
+        to=("inbox@publisher.example",),
+        from_email="support@publisher.example",
+        subject=subject,
+        text=text,
+        headers={},
+    )
+
+
+def _cases(lang: str) -> tuple[tuple[str, str], ...]:
+    receipt, question, own, order, colleague, promise, rating, short = EXAMPLES[lang]
+    ticket = "Re: [#54321]"
+    plain = "Re: Draft"
+    return (
+        (ticket, f"{receipt} {question}"),
+        (ticket, f"{receipt}\n{own}"),
+        (plain, f"{receipt}\n{order}"),
+        (plain, f"{receipt} {colleague} {promise}"),
+        (plain, f"{own}\n{rating}"),
+        (ticket, f"{short}\n\n> {receipt}\n> {promise}"),
+        (ticket, f"{own}\n{receipt}"),
+    )
+
+
+def test_live_matrix_covers_every_language() -> None:
+    assert set(EXAMPLES) == set(phrases.LANGUAGES)
+    cases = [case for lang in phrases.LANGUAGES for case in _cases(lang)]
+    assert len(set(cases)) == len(cases) >= 60
+
+
+@pytest.mark.parametrize("lang", phrases.LANGUAGES)
+@pytest.mark.parametrize(
+    "index",
+    range(7),
+    ids=["question", "addition", "order", "handoff", "rating", "quote", "preface"],
+)
+def test_live_service_reply(lang: str, index: int) -> None:
+    subject, text = _cases(lang)[index]
+    got = classify.classify(_letter(subject, text))
+    assert got.kind is ReplyKind.HUMAN, got.rule
+    assert got.reason is None
+    assert classify.stops_chain(got.kind)
+    for stage in Stage:
+        decision = outcome.decide(got.kind, stage=stage)
+        assert decision.stop_chain
+        assert decision.needs_review
+
+
+@pytest.mark.parametrize("lang", phrases.LANGUAGES)
+def test_standalone_receipt_and_rating_are_still_automatic(lang: str) -> None:
+    receipt, _, _, _, _, _, rating, _ = EXAMPLES[lang]
+    for subject, text, rule in (
+        ("Re: [#54321]", receipt, "подтверждение заявки"),
+        ("Re: Draft", rating, "оценка разговора"),
+    ):
+        got = classify.classify(_letter(subject, text))
+        assert got.kind is ReplyKind.AUTO_REPLY
+        assert got.rule == rule
+        assert not classify.stops_chain(got.kind)

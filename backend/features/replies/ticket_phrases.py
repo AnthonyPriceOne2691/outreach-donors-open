@@ -375,3 +375,67 @@ CHAT_RATING_RE = compiled(CHAT_RATING)
 #: 25.11.2026). «I» — только заглавное: строчное «i» — польское «и» и итальянский артикль; «ja»
 #: не берём — это и немецкое, и нидерландское «да».
 FIRST_PERSON_RE = re.compile(r"\bI\b|(?i:\b(?:ich|je|ik|eu|io|yo|я)\b|\bj['’])")
+
+# Номер заказа не подтверждает регистрацию обращения.
+_ORDER_NUMBER_RE = re.compile(
+    r"\b(?:order|bestellung|bestellnummer|commande|pedido|ordine|bestelling|"
+    r"ordernummer|zamówieni[ae]|заказ[а]?)\s*(?:no\.?|nr\.?|id|number|номер)?"
+    r"\s*[:№#-]*\s*\d{3,}\b",
+    re.I,
+)
+_COLLEAGUE_RE = re.compile(
+    r"\b(?:colleagues?|kolleg(?:e|en|in|innen)|collègues?|compañer[oa]s?|"
+    r"colleg[ahoie]+|colegas?|collega(?:['’]s)?|koleg\w*|koleż\w*|коллег\w*)\b",
+    re.I,
+)
+# В ссылке на опрос вопросительный знак открывает параметры адреса.
+_WEB_LINK_RE = re.compile(r"<?https?://[^\s<>]+>?", re.I)
+_PARTS_RE = re.compile(r"(?<=[.!])\s+|\n{2,}")
+_GREETING_RE = re.compile(
+    r"(?:hello|hi|dear\s+\w+|thanks?\s+for\s+(?:writing\s+in|contacting\s+[^.!?]+)|"
+    r"thank\s+you\s+for\s+contacting\s+[^.!?]+|vielen\s+dank|bonjour|hola|gentile\s+cliente|"
+    r"olá|beste|dzień\s+dobry|здравствуйте|спасибо\s+за\s+письмо)[,.! ]*",
+    re.I,
+)
+_SERVICE_FOLLOWUP_RE = re.compile(
+    r"(?:you\s+will\s+be\s+notified\b|если\s+предложение\s+заинтересует\b|"
+    r"пожалуйста,?\s+оцените\b|please\s+rate\b|your\s+ticket\s+id\b)",
+    re.I,
+)
+
+
+def numbered_receipt(subject: str, body: str) -> bool:
+    """Проверяем номер вне реквизитов заказа, сохраняя исходную тему письма."""
+    if not TICKET_RECEIPT_RE.search(body):
+        return False
+    return any(TICKET_NUMBER_RE.search(_ORDER_NUMBER_RE.sub("", part)) for part in (subject, body))
+
+
+def personal_context(body: str) -> bool:
+    """Вопрос или передача коллеге важнее совпадения со сроком ответа службы."""
+    text = _WEB_LINK_RE.sub("", body)
+    return bool(FIRST_PERSON_RE.search(text) or _COLLEAGUE_RE.search(text) or "?" in text)
+
+
+def _service_part(part: str) -> bool:
+    """Отдельная содержательная фраза не должна исчезнуть за номером заявки."""
+    text = part.strip(" \t\r\n\u200b.!к".removesuffix("к"))
+    if not text or _GREETING_RE.fullmatch(text):
+        return True
+    if TICKET_RECEIPT_RE.search(text) or _SERVICE_FOLLOWUP_RE.match(text):
+        return True
+    return bool(TICKET_NUMBER_RE.fullmatch(text) or ANSWER_LATER_RE.search(text))
+
+
+def receipt_only(body: str) -> bool:
+    """Номер и подтверждение не перекрывают личный ответ в том же диалоге."""
+    if personal_context(body) or _ORDER_NUMBER_RE.search(body):
+        return False
+    text = _WEB_LINK_RE.sub("", body)
+    return all(_service_part(part) for part in _PARTS_RE.split(text))
+
+
+def standalone_rating(body: str) -> bool:
+    """Оценка чата образует самостоятельное уведомление, возможно со ссылкой."""
+    text = SURVEY_LINK_RE.sub("", body.strip()).rstrip(".!? \t\r\n")
+    return CHAT_RATING_RE.fullmatch(text) is not None
