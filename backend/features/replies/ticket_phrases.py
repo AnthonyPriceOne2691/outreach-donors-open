@@ -25,10 +25,15 @@ Table = dict[str, tuple[str, ...]]
 #: Проверка прода 06–09.11.2026 выявила служебные подтверждения с `support@` среди живых ответов.
 #: Для подтверждения нужны фраза приёма и номер заявки (`TICKET_NUMBER_RE`).
 #: Сумма и файл важнее. О получении письма и передаче коллеге сообщает и человек.
+# Между названием заявки и подтверждением допустим её номер без свободного текста.
+_RECEIPT_ID = (
+    r"(?:\s*[(\[]?\s*(?:(?:id|no\.?|nr\.?|n[°º]|номер)\s*[:#]?\s*)?"
+    r"(?:[#№]\s*)?(?:[a-z]{1,6}-)?\d{3,}(?:-[a-z]+)?\s*[)\]]?)?\s+"
+)
 TICKET_RECEIPT: Table = {
     "en": (
         r"\byour\s+(?:support\s+)?(?:request|ticket|case|enquiry|inquiry|message|e-?mail|query)\b"
-        r"[^.!?]{0,60}?\b(?:has|have|was|were|is)\s+(?:been\s+|now\s+)?"
+        rf"{_RECEIPT_ID}\b(?:has|have|was|were|is)\s+(?:been\s+|now\s+)?"
         r"(?:received|created|logged|registered|opened|forwarded|assigned|escalated|submitted)\b",
         r"\bwe(?:\s+have|['’]ve)\s+(?:successfully\s+)?received\s+your\s+(?:support\s+)?"
         r"(?:request|ticket|case|enquiry|inquiry|message|e-?mail|query)\b",
@@ -43,15 +48,16 @@ TICKET_RECEIPT: Table = {
         r"\bthank(?:s|\s+you)\s+for\s+opening\s+a\s+new\s+(?:support\s+)?(?:ticket|case|request)\b",
     ),
     "de": (
-        r"\bihre?\s+(?:anfrage|nachricht|e-?mail|ticket|meldung|support-?anfrage)\b[^.!?]{0,60}?"
-        r"\b(?:ist|wurde|wird)\b[^.!?]{0,30}?"
+        r"\bihre?\s+(?:anfrage|nachricht|e-?mail|ticket|meldung|support-?anfrage)\b"
+        rf"{_RECEIPT_ID}(?:ist|wurde|wird)\s+(?:(?:bei\s+uns|erfolgreich)\s+)?"
         r"\b(?:eingegangen|erhalten|registriert|angelegt|erfasst|weitergeleitet|zugewiesen)\b",
         r"\bwir\s+haben\s+ihre?\s+(?:anfrage|nachricht|e-?mail)\s+(?:erhalten|bekommen)\b",
         r"\b(?:ticket|vorgangs|anfrage)-?\s*(?:nummer|nr\.)",
         r"\bbewerten\s+sie\s+(?:unseren?\s+|den\s+)?(?:service|support|kundenservice)\b",
     ),
     "fr": (
-        r"\bvotre\s+(?:demande|message|ticket|requête|e-?mail|dossier)\b[^.!?]{0,60}?"
+        r"\bvotre\s+(?:demande|message|ticket|requête|e-?mail|dossier)\b"
+        rf"{_RECEIPT_ID}(?:d['’]assistance\s+)?"
         r"\b(?:a\s+(?:bien\s+)?été|est)\s+(?:bien\s+)?"
         r"(?:reçue?|enregistrée?|créée?|transmise?|prise?\s+en\s+compte|attribuée?)",
         r"\bnous\s+avons\s+(?:bien\s+)?reçu\s+votre\s+(?:demande|message|e-?mail|requête)\b",
@@ -59,14 +65,16 @@ TICKET_RECEIPT: Table = {
         r"\b(?:évaluez|notez)\s+(?:notre|le)\s+(?:service|support)\b",
     ),
     "es": (
-        r"\bsu\s+(?:solicitud|mensaje|consulta|ticket|caso|petición|correo)\b[^.!?]{0,60}?"
+        r"\bsu\s+(?:solicitud|mensaje|consulta|ticket|caso|petición|correo)\b"
+        rf"{_RECEIPT_ID}(?:de\s+soporte\s+)?"
         r"\b(?:ha\s+sido|fue)\s+(?:recibid[oa]|registrad[oa]|cread[oa]|asignad[oa]|remitid[oa])\b",
         r"\bhemos\s+recibido\s+su\s+(?:solicitud|mensaje|consulta|correo|petición)\b",
         r"\bnúmero\s+de\s+(?:ticket|caso|solicitud|incidencia)\b",
         r"\bvalore\s+(?:nuestr[oa]\s+|el\s+|la\s+)?(?:servicio|soporte|atención)\b",
     ),
     "it": (
-        r"\bla\s+(?:sua|tua|vostra)\s+(?:richiesta|segnalazione|e-?mail|pratica)\b[^.!?]{0,60}?"
+        r"\bla\s+(?:sua|tua|vostra)\s+(?:richiesta|segnalazione|e-?mail|pratica)\b"
+        rf"{_RECEIPT_ID}(?:di\s+assistenza\s+)?"
         r"(?:\bè|\be['’])\s+stata\s+(?:ricevuta|registrata|presa\s+in\s+carico|inoltrata|assegnata)\b",
         r"\babbiamo\s+ricevuto\s+(?:la\s+|il\s+)?(?:sua|tua|vostra|suo|tuo|vostro)\s+"
         r"(?:richiesta|e-?mail|segnalazione|messaggio)\b",
@@ -75,14 +83,15 @@ TICKET_RECEIPT: Table = {
     ),
     "pt": (
         r"\b(?:sua|seu)\s+(?:solicitação|solicitacao|pedido|chamado|mensagem|ticket|e-?mail)\b"
-        r"[^.!?]{0,60}?\b(?:foi|está)\s+(?:recebid[oa]|registrad[oa]|criad[oa]|encaminhad[oa]|atribuíd[oa])\b",
+        rf"{_RECEIPT_ID}(?:de\s+suporte\s+)?(?:foi|está)\s+"
+        r"(?:recebid[oa]|registrad[oa]|criad[oa]|encaminhad[oa]|atribuíd[oa])\b",
         r"\brecebemos\s+(?:a\s+sua|o\s+seu|sua|seu)\s+(?:solicitação|pedido|mensagem|e-?mail|chamado)\b",
         r"\bnúmero\s+do\s+(?:chamado|ticket|protocolo|pedido)\b",
         r"\bavalie\s+(?:o\s+)?(?:nosso\s+)?(?:atendimento|suporte|serviço)\b",
     ),
     "nl": (
-        r"\buw\s+(?:verzoek|aanvraag|bericht|e-?mail|ticket|melding|vraag)\b[^.!?]{0,60}?"
-        r"\b(?:is|werd)\s+(?:in\s+goede\s+orde\s+)?"
+        r"\buw\s+(?:verzoek|aanvraag|bericht|e-?mail|ticket|melding|vraag)\b"
+        rf"{_RECEIPT_ID}(?:is|werd)\s+(?:in\s+goede\s+orde\s+)?"
         r"(?:ontvangen|geregistreerd|aangemaakt|doorgestuurd|toegewezen)\b",
         r"\b(?:wij|we)\s+hebben\s+uw\s+(?:verzoek|aanvraag|bericht|e-?mail|vraag)\s+"
         r"(?:in\s+goede\s+orde\s+)?ontvangen\b",
@@ -90,14 +99,15 @@ TICKET_RECEIPT: Table = {
         r"\bbeoordeel\s+(?:onze|de)\s+(?:service|klantenservice|dienstverlening)\b",
     ),
     "pl": (
-        r"\b(?:twoje|pana|pani|państwa)\s+zgłoszenie\b[^.!?]{0,60}?"
+        rf"\b(?:twoje|pana|pani|państwa)\s+zgłoszenie\b{_RECEIPT_ID}"
         r"\bzostało\s+(?:przyjęte|zarejestrowane|utworzone|przekazane|przydzielone)\b",
         r"\botrzymaliśmy\s+(?:twoje|pana|pani|państwa)\s+(?:zgłoszenie|wiadomość|zapytanie)\b",
         r"\bnumer\s+zgłoszenia\b",
         r"\boceń\s+(?:naszą\s+)?(?:obsługę|pomoc)\b",
     ),
     "ru": (
-        r"\bваш[еаи]?\s+(?:обращение|заявка|запрос|письмо|сообщение|вопрос)\b[^.!?]{0,60}?"
+        r"\bваш[еаи]?\s+(?:обращение|заявка|запрос|письмо|сообщение|вопрос)\b"
+        rf"{_RECEIPT_ID}(?:в\s+службу\s+поддержки\s+)?"
         r"\b(?:был[аои]?\s+)?(?:получен|принят|зарегистрирован|передан|направлен|создан)[аоы]?\b",
         r"\bприсвоен[оа]?\s+(?:номер|№)",
         r"\bномер\s+(?:вашего\s+|вашей\s+)?(?:обращения|заявки|запроса|тикета)\b",

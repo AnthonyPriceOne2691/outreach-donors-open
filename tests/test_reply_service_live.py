@@ -139,6 +139,39 @@ def test_reply_function_complexity(filename: str, limit: int) -> None:
     assert metrics.complexity <= limit, metrics
 
 
+@pytest.mark.parametrize(
+    ("start", "end", "addition"),
+    [
+        ("Your request", "has been received", "we can publish on Tuesday"),
+        ("Ihre Anfrage", "ist bei uns eingegangen", "Dienstag passt uns"),
+        ("Votre demande", "a été reçue", "mardi nous convient"),
+        ("Su solicitud", "ha sido recibida", "el martes nos viene bien"),
+        ("La sua richiesta", "è stata ricevuta", "martedì va bene"),
+        ("Sua solicitação", "foi recebida", "terça-feira funciona para nós"),
+        ("Uw aanvraag", "is ontvangen", "dinsdag komt ons uit"),
+        ("Twoje zgłoszenie", "zostało przyjęte", "wtorek nam odpowiada"),
+        ("Ваше обращение", "получено", "публикация во вторник согласована"),
+    ],
+)
+def test_personal_text_inside_receipt(start: str, end: str, addition: str) -> None:
+    subject = "Re: [#87324]"
+    for middle in ("", " (#87324)", " #87324"):
+        service = classify.classify(_letter(subject, f"{start}{middle} {end}."))
+        assert service.kind is ReplyKind.AUTO_REPLY, service.rule
+        assert service.rule == "подтверждение заявки"
+        assert not classify.stops_chain(service.kind)
+
+    for middle in (f"({addition})", f"#87324 ({addition})", f"— {addition} —"):
+        human = classify.classify(_letter(subject, f"{start} {middle} {end}."))
+        assert human.kind is ReplyKind.HUMAN, human.rule
+        assert human.reason is None
+        assert classify.stops_chain(human.kind)
+        for stage in Stage:
+            decision = outcome.decide(human.kind, stage=stage)
+            assert decision.stop_chain
+            assert decision.needs_review
+
+
 def test_polish_handoff_to_one_colleague() -> None:
     subject = "Re: Publikacja"
     promise = "Nasz zespół wsparcia odpowie w ciągu 48 godzin."
