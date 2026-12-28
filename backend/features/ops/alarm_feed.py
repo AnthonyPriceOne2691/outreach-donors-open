@@ -39,10 +39,12 @@
 процессом лента попробует следующим проходом, записать своё — тоже.
 
 **Резерв перед отправкой.** Настроенный бот ждёт чтения сказанного и подтверждения
-собственного резерва каждого кода. При отказе до исполнения записи следующий проход может
-получить новый резерв. При потере ответа об исполнении код ждёт сверки без повторной попытки,
-даже если в Redis нет записи. Эта неопределённость хранится в памяти экземпляра ленты.
-Режим журнала без настроенного бота сохраняет прежнее поведение.
+собственного резерва каждого кода. Подготовка имеет срок в UTC. После его истечения другой
+обработчик может забрать подготовку под WATCH. Перед HTTP лента сверяет владельцев всей группы
+и фиксирует фазу отправки в Redis. Обрыв в этой фазе сохраняет запрет повтора до сверки даже
+после перезапуска. Успех или подтверждённый отказ освобождает обе записи своего владельца.
+Потеря ответа на первоначальную запись резерва блокирует повтор в памяти экземпляра ленты,
+даже если в Redis нет записи. Режим журнала без настроенного бота сохраняет прежнее поведение.
 
 **Заметки — рядом, своим хэшем** (`notes_key`): с какого времени тревога идёт, её род и имя в
 списке рода — JSON на код, той же транзакцией, что сказанное. Хэш сказанного остался «код →
@@ -148,7 +150,7 @@ def notes_key(name: str = UNNAMED) -> str:
 
 
 def pending_key(name: str = UNNAMED) -> str:
-    """Владелец незавершённого уведомления по каждому коду ленты и канала."""
+    """Владелец и срок подготовки уведомления по каждому коду ленты и канала."""
     return f"{told_key(name)}:pending"
 
 
@@ -225,9 +227,10 @@ class Feed:
             if code in self._release:
                 continue
             if code not in self.uncertain:
-                owner = uuid4().hex
+                now = wall_clock()
+                owner = alarm_redis.reservation(uuid4().hex, now)
                 result = _store(self.name).claim(
-                    code, owner, known_here=code in self.told, closing=closing
+                    code, owner, known_here=code in self.told, closing=closing, now=now
                 )
                 if result is _Claim.CONFIRMED:
                     allowed[code] = owner
@@ -239,6 +242,14 @@ class Feed:
                     )
                 elif result is _Claim.UNKNOWN:
                     self.uncertain[code] = owner
+                elif result is _Claim.REVIEW:
+                    self.uncertain[code] = "sending"
+            if self.uncertain.get(code) == "sending":
+                logger.warning(
+                    "лента тревог: исход отправки для %s неизвестен, нужна сверка",
+                    code.partition(":")[0],
+                )
+                continue
             if code in self.uncertain:
                 logger.warning(
                     "лента тревог: резерв не подтверждён для %s, исход записи резерва "
@@ -247,6 +258,26 @@ class Feed:
                     self.uncertain[code],
                 )
         return allowed
+
+    async def _deliver(self, text: str, reserved: Mapping[str, str]) -> bool | None:
+        """None оставляет резерв до истечения подготовки или сверки отправки."""
+        if not _bot_set():
+            return await _said(text)
+        if not _store(self.name).begin_send(reserved, wall_clock()):
+            return None
+        completed = False
+        try:
+            sent = await _said(text)
+            completed = True
+            return sent
+        finally:
+            if not completed:
+                for code in reserved:
+                    self.uncertain[code] = "sending"
+                    logger.warning(
+                        "лента тревог: исход отправки для %s неизвестен, нужна сверка",
+                        code.partition(":")[0],
+                    )
 
     async def tell(self, found: Sequence[Alarm], *, unseen: Collection[str] = ()) -> None:
         """Сказать о новых тревогах сразу и о прошедших — когда их нет `QUIET_PASSES` проходов
@@ -272,7 +303,9 @@ class Feed:
             if not reserved:
                 continue
             raised = [Raised(self._screened(now[code]), self._since(code)) for code in reserved]
-            sent = await _said(alarm_words.alarmed(raised, at))
+            sent = await self._deliver(alarm_words.alarmed(raised, at), reserved)
+            if sent is None:
+                continue
             if sent:
                 self._remember(raised)
                 skipped.difference_update(reserved)
@@ -339,7 +372,9 @@ class Feed:
             if not reserved:
                 continue
             ended = [self._ended_as(code, at) for code in reserved]
-            sent = await _said(alarm_words.passed(ended, at))
+            sent = await self._deliver(alarm_words.passed(ended, at), reserved)
+            if sent is None:
+                continue
             if sent:
                 for code in reserved:
                     self._forget(code)

@@ -14,6 +14,7 @@
 from __future__ import annotations
 
 import ast
+import asyncio
 import json
 import logging
 from collections.abc import Iterator
@@ -24,7 +25,7 @@ from pathlib import Path
 import httpx
 import pytest
 from backend.config import alerts as alerts_cfg
-from backend.features.ops import alarm_feed
+from backend.features.ops import alarm_feed, alarm_redis
 from backend.features.ops.alarm_feed import Feed
 from backend.features.ops.alarms import Alarm, Kind, cause, no_cause
 from backend.features.sales.agent import notify
@@ -763,6 +764,116 @@ async def test_serp_lost_reserve_for_recovery_keeps_confirmed_alarm(
     assert told_redis.hashes[alarm_feed.notes_key()] == saved
     pending = feed.uncertain if applied else {}
     assert told_redis.hashes.get(alarm_feed.pending_key(), {}) == pending
+
+
+async def test_expired_preparation_retries_once_after_restart(
+    told_redis: FakeRedis, bot_requests: BotRequests, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    start = alarm_feed.wall_clock()
+    deadline = start + timedelta(seconds=alarm_redis.RESERVATION_SEC)
+    feed = Feed()
+    pending = alarm_feed.pending_key()
+
+    def stop_before_send(*_args: object) -> bool:
+        raise asyncio.CancelledError
+
+    with monkeypatch.context() as patch:
+        patch.setattr(alarm_redis.Store, "begin_send", stop_before_send)
+        with pytest.raises(asyncio.CancelledError):
+            await feed.tell([SERP])
+    assert bot_requests == []
+    assert len(told_redis.claims) == 1
+    code, original = told_redis.claims[0]
+    assert code == SERP.code
+    assert told_redis.hashes == {pending: {code: original}}
+    assert not alarm_redis.expired(original, start)
+    assert alarm_redis.expired(original, deadline)
+    first, second = _restarted(feed), _restarted(feed)
+    monkeypatch.setattr(alarm_feed, "wall_clock", lambda: deadline - timedelta(seconds=1))
+    await first.tell([SERP])
+    await second.tell([SERP])
+    assert bot_requests == []
+    assert told_redis.hashes == {pending: {code: original}}
+    monkeypatch.setattr(alarm_feed, "wall_clock", lambda: deadline)
+    await first.tell([SERP])
+    await second.tell([SERP])
+    await _restarted(first).tell([SERP])
+    assert len(bot_requests) == 1
+    assert len(told_redis.claims) == 2
+    assert told_redis.claims[-1][1] != original
+    assert bot_requests[0][1] == {code: told_redis.claims[-1][1]}
+    assert told_redis.hashes[alarm_feed.told_key()] == {code: SERP.title}
+    assert pending not in told_redis.hashes
+    assert f"{pending}:sending" not in told_redis.hashes
+
+
+@pytest.mark.parametrize("closing", [False, True], ids=["raised", "gone"])
+async def test_unknown_delivery_requires_review_after_expiry(
+    told_redis: FakeRedis,
+    bot_requests: BotRequests,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+    *,
+    closing: bool,
+) -> None:
+    feed = Feed()
+    start = alarm_feed.wall_clock()
+    pending = alarm_feed.pending_key()
+    if closing:
+        await feed.tell([SERP])
+        for _ in range(alarm_feed.QUIET_PASSES - 1):
+            await feed.tell([])
+    found = [] if closing else [SERP]
+    before = len(bot_requests)
+    calls: list[str] = []
+
+    async def lose_answer(text: str) -> bool:
+        calls.append(text)
+        held = told_redis.hashes[pending]
+        assert held == {SERP.code: told_redis.claims[-1][1]}
+        assert told_redis.hashes[f"{pending}:sending"] == held
+        raise asyncio.CancelledError
+
+    monkeypatch.setattr(alarm_feed, "send_alert", lose_answer)
+    with pytest.raises(asyncio.CancelledError):
+        await feed.tell(found)
+    assert len(calls) == 1
+    assert SERP.code in feed.uncertain
+    snapshot = {key: dict(values) for key, values in told_redis.hashes.items()}
+    later = start + timedelta(seconds=alarm_redis.RESERVATION_SEC + 1)
+    monkeypatch.setattr(alarm_feed, "wall_clock", lambda: later)
+    caplog.clear()
+    restarted = _restarted(feed)
+    for _ in range(alarm_feed.QUIET_PASSES + 1):
+        await restarted.tell(found)
+        await feed.tell(found)
+    assert SERP.code in restarted.uncertain
+    assert "нужна сверка" in caplog.text
+    assert len(calls) == 1
+    assert len(bot_requests) == before
+    assert told_redis.hashes == snapshot
+    assert restarted.told == ({SERP.code: SERP.title} if closing else {})
+
+
+async def test_changed_owner_before_send_blocks_old_worker(
+    told_redis: FakeRedis, bot_requests: BotRequests, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    pending = alarm_feed.pending_key()
+    other = alarm_redis.reservation("a" * 32, alarm_feed.wall_clock())
+    execute = FakePipeline.execute
+
+    def replace_owner(pipe: FakePipeline) -> list[object]:
+        if pipe.claim is None and pending in pipe.watched:
+            pipe.redis.hashes[pending][SERP.code] = other
+        return execute(pipe)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(FakePipeline, "execute", replace_owner)
+        await Feed().tell([SERP])
+    await Feed().tell([SERP])
+    assert bot_requests == []
+    assert told_redis.hashes == {pending: {SERP.code: other}}
+    assert len(told_redis.claims) == 1
 
 
 async def test_serp_stale_feed_preserves_another_workers_result(

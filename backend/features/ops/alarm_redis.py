@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import logging
+import re
 from collections.abc import Callable, Iterable, Mapping, Set
 from dataclasses import dataclass
 from datetime import UTC, datetime
@@ -18,6 +19,20 @@ from backend.config import storage
 
 logger = logging.getLogger(__name__)
 _CLAIM_REPLIES = 2
+RESERVATION_SEC = 120
+_RESERVED = re.compile(r"reserved:([0-9]{1,16}):[0-9a-f]{32}")
+
+
+def reservation(owner: str, now: datetime) -> str:
+    """Срок подготовки в UTC и уникальный владелец одной попытки."""
+    deadline = int(now.timestamp() * 1000) + RESERVATION_SEC * 1000
+    return f"reserved:{deadline}:{owner}"
+
+
+def expired(raw: object, now: datetime) -> bool:
+    """Старые и повреждённые записи не дают права на повтор."""
+    match = _RESERVED.fullmatch(_text(raw))
+    return match is not None and int(match[1]) <= int(now.timestamp() * 1000)
 
 
 def connect(client: type[Redis], timeout: float) -> Redis:
@@ -36,6 +51,7 @@ class Claim(Enum):
     BUSY = auto()
     REFUSED = auto()
     UNKNOWN = auto()
+    REVIEW = auto()
 
 
 @dataclass(frozen=True, slots=True)
@@ -68,16 +84,29 @@ class Store:
     pending: str
     escalated: str
 
-    def claim(self, code: str, owner: str, *, known_here: bool, closing: bool) -> Claim:
-        """После начала EXEC потеря ответа запрещает новую попытку до сверки."""
+    @property
+    def sending(self) -> str:
+        """После перехода в эту фазу истечение срока требует сверки."""
+        return f"{self.pending}:sending"
+
+    def claim(
+        self, code: str, owner: str, *, known_here: bool, closing: bool, now: datetime
+    ) -> Claim:
+        """Заменяем только просроченную подготовку под наблюдением за обеими фазами."""
         executing = False
         try:
             with self.connection() as redis:
                 redis.set_retry(Retry(NoBackoff(), 0))
-                if redis.hget(self.pending, code) is not None:
-                    return Claim.BUSY
                 with redis.pipeline() as pipe:
-                    pipe.watch(self.key, self.escalated)
+                    pipe.watch(self.key, self.escalated, self.pending, self.sending)
+                    held = pipe.hget(self.pending, code)
+                    sending = pipe.hget(self.sending, code)
+                    if sending is not None:
+                        if held is None or sending != held or expired(sending, now):
+                            return Claim.REVIEW
+                        return Claim.BUSY
+                    if held is not None and not expired(held, now):
+                        return Claim.BUSY
                     known = pipe.hget(self.key, code)
                     if (known is not None) != known_here:
                         return Claim.BUSY
@@ -88,10 +117,16 @@ class Store:
                     ):
                         return Claim.BUSY
                     pipe.multi()
+                    if held is not None:
+                        pipe.hdel(self.pending, code)
                     pipe.hsetnx(self.pending, code, owner)
                     pipe.hget(self.pending, code)
                     executing = True
                     reply = pipe.execute()
+                    if held is not None:
+                        if not isinstance(reply, list) or reply[:1] != [1]:
+                            return Claim.UNKNOWN
+                        reply = reply[1:]
         except ExecAbortError as exc:
             logger.warning("лента тревог: резерв Redis, отмена EXEC (%s)", type(exc).__name__)
             return Claim.REFUSED
@@ -100,6 +135,37 @@ class Store:
             logger.warning("лента тревог: резерв Redis, %s (%s)", step, type(exc).__name__)
             return Claim.UNKNOWN if executing else Claim.REFUSED
         return _claim_result(reply, owner)
+
+    def begin_send(self, owners: Mapping[str, str], now: datetime) -> bool:
+        """Зафиксировать начало отправки всей группы до обращения к транспорту."""
+        if not owners or any(expired(owner, now) for owner in owners.values()):
+            return False
+        try:
+            with self.connection() as redis:
+                redis.set_retry(Retry(NoBackoff(), 0))
+                with redis.pipeline() as pipe:
+                    pipe.watch(self.pending, self.sending)
+                    for code, owner in owners.items():
+                        if _text(pipe.hget(self.pending, code)) != owner:
+                            return False
+                        if pipe.hget(self.sending, code) is not None:
+                            return False
+                    pipe.multi()
+                    pipe.hset(self.sending, mapping=dict(owners))
+                    for code in owners:
+                        pipe.hget(self.sending, code)
+                    reply = pipe.execute()
+        except RedisError as exc:
+            logger.warning(
+                "лента тревог: начало отправки не подтверждено (%s)", type(exc).__name__
+            )
+            return False
+        if not isinstance(reply, list) or len(reply) != len(owners) + 1:
+            return False
+        return all(
+            isinstance(value, (str, bytes)) and _text(value) == owner
+            for value, owner in zip(reply[1:], owners.values(), strict=True)
+        )
 
     def read(self) -> tuple[dict[str, str], dict[str, Note]] | None:
         """Прочитать сказанное и заметки. При отказе лента повторит чтение позже."""
@@ -138,19 +204,29 @@ class Store:
         """Изменить поля и снять собственные резервы одной транзакцией."""
         with self.connection() as redis, redis.pipeline() as pipe:
             held: dict[str, str] = {}
+            sending: dict[str, str] = {}
             if bot_set or changes.release:
-                pipe.watch(self.pending)
+                pipe.watch(self.pending, self.sending)
                 raw = pipe.hgetall(self.pending)
-                if not isinstance(raw, dict):
+                active = pipe.hgetall(self.sending)
+                if not isinstance(raw, dict) or not isinstance(active, dict):
                     logger.warning("лента тревог: не удалось сверить владельцев резервов")
                     return False
                 held = {_text(k): _text(v) for k, v in _pairs(raw)}
+                sending = {_text(k): _text(v) for k, v in _pairs(active)}
                 pipe.multi()
-            owned = {code for code, owner in changes.release.items() if held.get(code) == owner}
+            owned = {
+                code
+                for code, owner in changes.release.items()
+                if held.get(code) == owner and sending.get(code) == owner
+            }
             if changes.release.keys() - owned:
                 logger.warning("лента тревог: сменился владелец резерва")
             changed = {
-                code for code in changes.changed if held.get(code) == changes.release.get(code)
+                code
+                for code in changes.changed
+                if code in owned
+                or (code not in changes.release and code not in held and code not in sending)
             }
             titles = {code: changes.told[code] for code in changed if code in changes.told}
             notes = {
@@ -171,6 +247,7 @@ class Store:
                 pipe.hdel(self.noted, *unnoted)
             if owned:
                 pipe.hdel(self.pending, *owned)
+                pipe.hdel(self.sending, *owned)
             pipe.execute()
         return True
 
