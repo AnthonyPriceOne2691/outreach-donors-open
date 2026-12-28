@@ -542,6 +542,109 @@ async def test_total_deadline_after_apply_rolls_back_rows_and_journal(
     assert await _journal(session) == []
 
 
+@pytest.mark.parametrize("pause_at", ["scan", "audit"])
+async def test_hold_timeout_releases_table_and_rolls_back(
+    pause_at: str, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Срок под замком истекает при втором чтении или после записи аудита."""
+    assert 0 < judge_normalize.HOLD_SECONDS < judge_normalize.TOTAL_SECONDS
+    monkeypatch.setattr(judge_normalize, "HOLD_SECONDS", 1)
+    async with committed_sessions() as factory, factory() as command, factory() as peer:
+        before = await _seed(peer)
+        locations = await _locations(peer)
+        peer_pid = await peer.scalar(text("SELECT pg_backend_pid()"))
+        scan = judge_normalize._scan
+        apply = judge_normalize._apply
+        scans = 0
+        observed: list[str] = []
+        pause = asyncio.Event()
+
+        async def stalled_scan(active: AsyncSession) -> judge_normalize._Plan:
+            nonlocal scans
+            scans += 1
+            if scans == 2 and pause_at == "scan":
+                assert await active.scalar(text("SELECT pg_backend_pid()")) != peer_pid
+                observed.append("scan")
+                await pause.wait()
+            return await scan(active)
+
+        async def stalled_apply(active: AsyncSession, plan: judge_normalize._Plan) -> None:
+            await apply(active, plan)
+            expected = deepcopy(before)
+            for index in (0, 3):
+                expected[index]["facts"]["verdict"] = ""
+            assert await _snapshot(active, original=True) == expected
+            assert len(await _journal(active)) == 1
+            assert await _snapshot(peer, original=True) == before
+            assert await _journal(peer) == []
+            observed.append("audit")
+            await pause.wait()
+
+        monkeypatch.setattr(judge_normalize, "_scan", stalled_scan)
+        monkeypatch.setattr(judge_normalize, "_apply", stalled_apply)
+        async with asyncio.timeout(10):
+            result = await _run_committed(command, monkeypatch)
+
+        assert scans == 2
+        assert observed == [pause_at]
+        assert result == judge_normalize.EXIT_HOLD_TIMEOUT == 7
+        assert not command.in_transaction()
+        printed = capsys.readouterr()
+        assert printed.out == ""
+        assert printed.err == "Истёк срок удержания таблицы. Изменения отменены.\n"
+        await peer.execute(text("LOCK TABLE advertiser_judgements IN ROW EXCLUSIVE MODE NOWAIT"))
+        assert await _snapshot(peer, original=True) == before
+        assert await _locations(peer) == locations
+        assert await _journal(peer) == []
+        async with asyncio.timeout(3):
+            changed = await peer.scalar(
+                text("UPDATE advertiser_judgements SET seen = :value WHERE id = :id RETURNING id"),
+                {"value": "Запись после отката", "id": before[0]["id"]},
+            )
+            assert changed == before[0]["id"]
+            await peer.commit()
+        expected = deepcopy(before)
+        expected[0]["seen"] = "Запись после отката"
+        assert await _snapshot(command, original=True) == expected
+        assert await _journal(command) == []
+
+
+async def test_hold_deadline_checked_before_commit(
+    session: AsyncSession, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """После записи время истекло до следующего переключения задач."""
+    before = await _seed(session)
+    locations = await _locations(session)
+    await session.commit()
+    loop = asyncio.get_running_loop()
+    offset = 0
+    clock = SimpleNamespace(time=lambda: loop.time() + offset)
+    local_asyncio = SimpleNamespace(
+        get_running_loop=lambda: clock,
+        timeout_at=asyncio.timeout_at,
+        sleep=asyncio.sleep,
+    )
+    apply = judge_normalize._apply
+    observed: list[int] = []
+
+    async def expire_hold(active: AsyncSession, plan: judge_normalize._Plan) -> None:
+        nonlocal offset
+        await apply(active, plan)
+        observed.append(len(await _journal(active)))
+        offset = judge_normalize.HOLD_SECONDS + 1
+
+    monkeypatch.setattr(judge_normalize, "asyncio", local_asyncio)
+    monkeypatch.setattr(judge_normalize, "_apply", expire_hold)
+    assert await _run(session, monkeypatch, "--apply") == 7
+    assert observed == [1]
+    printed = capsys.readouterr()
+    assert printed.out == ""
+    assert printed.err == "Истёк срок удержания таблицы. Изменения отменены.\n"
+    assert await _snapshot(session, original=True) == before
+    assert await _locations(session) == locations
+    assert await _journal(session) == []
+
+
 async def test_busy_table_refuses_after_lock_timeout(
     monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:

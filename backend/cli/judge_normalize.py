@@ -26,9 +26,11 @@ from backend.features.crawl.judge_normalize import classify_facts
 
 TOTAL_SECONDS = 60
 LOCK_SECONDS = 5
+HOLD_SECONDS = 10
 AUDIT_TARGET = "advertisers:judge-normalize"
 EXIT_REFUSED = 1
 EXIT_FAILED = 2
+EXIT_HOLD_TIMEOUT = 7
 
 
 @dataclass(slots=True)
@@ -40,6 +42,10 @@ class _Plan:
 
 class _RefusedError(ValueError):
     """Безопасное сообщение об отказе без значений из базы."""
+
+
+class _HoldTimeoutError(TimeoutError):
+    """Истёк срок работы после получения блокировки таблицы."""
 
 
 class _NormalizationError(RuntimeError):
@@ -120,6 +126,33 @@ async def _apply(session: AsyncSession, plan: _Plan) -> None:
     await session.flush()
 
 
+def _check_deadlines(deadline: float, hold_deadline: float) -> None:
+    now = asyncio.get_running_loop().time()
+    if now >= deadline:
+        raise TimeoutError
+    if now >= hold_deadline:
+        raise _HoldTimeoutError
+
+
+async def _apply_locked(session: AsyncSession, deadline: float) -> _Plan:
+    """Один срок на повторную проверку, исправление и аудит под замком."""
+    hold_deadline = asyncio.get_running_loop().time() + HOLD_SECONDS
+    timer = asyncio.timeout_at(hold_deadline)
+    try:
+        async with timer:
+            # Предварительный подсчёт мог устареть до получения замка.
+            plan = await _scan(session)
+            _check_deadlines(deadline, hold_deadline)
+            await _apply(session, plan)
+            # Срок мог истечь без передачи управления циклу событий.
+            _check_deadlines(deadline, hold_deadline)
+    except TimeoutError as exc:
+        if not timer.expired():
+            raise
+        raise _HoldTimeoutError from exc
+    return plan
+
+
 async def run_judge_normalize(session: AsyncSession, args: argparse.Namespace) -> int:
     """Команда получает отдельную сессию и управляет всей транзакцией."""
     deadline = asyncio.get_running_loop().time() + TOTAL_SECONDS
@@ -141,9 +174,7 @@ async def run_judge_normalize(session: AsyncSession, args: argparse.Namespace) -
             await session.execute(
                 text("LOCK TABLE advertiser_judgements IN SHARE ROW EXCLUSIVE MODE")
             )
-            # Предварительный подсчёт мог устареть до получения замка.
-            plan = await _scan(session)
-            await _apply(session, plan)
+            plan = await _apply_locked(session, deadline)
         if asyncio.get_running_loop().time() >= deadline:
             raise TimeoutError
 
@@ -173,6 +204,9 @@ async def cmd_judge_normalize(args: argparse.Namespace) -> int:
     except _RefusedError as exc:
         print(str(exc), file=sys.stderr)
         return EXIT_REFUSED
+    except _HoldTimeoutError:
+        print("Истёк срок удержания таблицы. Изменения отменены.", file=sys.stderr)
+        return EXIT_HOLD_TIMEOUT
     except TimeoutError:
         print("Истёк предел времени нормализации. Сверьте журнал действий.", file=sys.stderr)
         return EXIT_FAILED
