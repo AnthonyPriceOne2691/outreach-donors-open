@@ -19,10 +19,12 @@
 
 from __future__ import annotations
 
+import asyncio
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field
 from datetime import datetime
 from typing import Any, Protocol
+from weakref import WeakValueDictionary
 
 from backend.config import filters as filters_cfg
 from backend.features.ahrefs.units import COUNTRY_CALL_SHARE, RunEstimate, estimate_run
@@ -30,7 +32,15 @@ from backend.features.core.domain import Stage
 from backend.features.donors.host import normalize_host
 from backend.features.runs.budget import CapExceededError
 from backend.features.runs.exclusions import ExclusionReason, counts
-from backend.features.serp.protocol import SerpProvider, SerpWatch, keyword_key
+from backend.features.serp.protocol import (
+    SerpProvider,
+    SerpResult,
+    SerpRows,
+    SerpWatch,
+    distinct_keywords,
+    keyword_key,
+    refusal_scope,
+)
 
 
 class FreshnessSource(Protocol):
@@ -157,6 +167,21 @@ class Candidates:
     """Откуда кандидаты, если не из выдачи: журнал ссылок конкурентов (`runs/competitors.py`) —
     что спросили, что пришло, во что обошлось и что выброшено почему. Пусто — выдача."""
 
+    refused_keywords: list[str] = field(default_factory=list)
+    """Ключи, по которым источник явно отказал."""
+
+    unparsed_results: int = 0
+    """Ошибки разбора ответа или отдельных позиций до нормализации адресов."""
+
+    @property
+    def serp_summary(self) -> dict[str, int]:
+        """Пустые выдачи и отказы считаются по ключам, ошибки — по элементам."""
+        return {
+            "empty": len(self.empty_keywords),
+            "refused": len(self.refused_keywords),
+            "unparsed": self.unparsed_results,
+        }
+
     @property
     def trim(self) -> str:
         """Чем сократить прогон в отказе сметы — по источнику кандидатов (`SOURCE_TRIMS`)."""
@@ -176,6 +201,8 @@ class Candidates:
             "keywords": self.keywords,
             "results": self.results,
             "empty_keywords": list(self.empty_keywords),
+            "refused_keywords": list(self.refused_keywords),
+            "unparsed_results": self.unparsed_results,
             "lost_keywords": list(self.lost_keywords),
             "dropped": self.dropped,
             # Цена сохраняется ради отчёта, а не ради повторной записи:
@@ -201,6 +228,8 @@ class Candidates:
             keywords=int(payload["keywords"]),
             results=int(payload["results"]),
             empty_keywords=list(payload.get("empty_keywords", ())),
+            refused_keywords=list(payload.get("refused_keywords", ())),
+            unparsed_results=int(payload.get("unparsed_results", 0)),
             lost_keywords=list(payload.get("lost_keywords", ())),
             dropped=int(payload.get("dropped", 0)),
             texts={
@@ -255,6 +284,46 @@ class RunPlan:
         return counts(self.excluded)
 
 
+@dataclass(slots=True)
+class _SearchResults:
+    """Позиции и счётчики одной покупки в порядке ответа источника."""
+
+    best_positions: dict[str, int] = field(default_factory=dict)
+    texts: dict[str, SerpText] = field(default_factory=dict)
+    found_by: dict[str, list[str]] = field(default_factory=dict)
+    results: int = 0
+    dropped: int = 0
+    empty: list[str] = field(default_factory=list)
+    unparsed: int = 0
+
+    def add_keyword(self, keyword: str, rows: list[SerpResult], refused: set[str]) -> None:
+        errors = rows.unparsed if isinstance(rows, SerpRows) else 0
+        self.unparsed += errors
+        if not rows and not errors and keyword_key(keyword) not in refused:
+            self.empty.append(keyword)
+        for row in rows:
+            self._add_row(keyword, row)
+
+    def _add_row(self, keyword: str, row: SerpResult) -> None:
+        self.results += 1
+        host = normalize_host(row.url)
+        if not host:
+            self.dropped += 1
+            return
+        keys = self.found_by.setdefault(host, [])
+        if keyword not in keys:
+            keys.append(keyword)
+        # Лучшая позиция может прийти позже. При равенстве оставляем первую страницу.
+        if host not in self.best_positions or row.position < self.best_positions[host]:
+            self.best_positions[host] = row.position
+            self.texts[host] = SerpText(url=row.url, title=row.title, description=row.description)
+
+
+# Накопительный счётчик принадлежит экземпляру источника. Блокировка живёт,
+# пока есть покупатель или ожидающие его прогоны, и не удерживает сам источник.
+_purchase_locks: WeakValueDictionary[int, asyncio.Lock] = WeakValueDictionary()
+
+
 async def gather_candidates(
     provider: SerpProvider,
     keywords: Sequence[str],
@@ -271,51 +340,37 @@ async def gather_candidates(
     и номера задач (`serp.protocol.SerpWatch`), `start_page` — первая покупаемая
     страница (`serp.protocol.SerpPages`).
     """
-    before = getattr(provider, "spent", 0.0)
-    answer = await provider.search(
-        keywords, country, depth_pages=depth_pages, **_named(watch, start_page)
-    )
-    # Цена берётся разницей, а не полем: один адаптер живёт дольше одного
-    # прогона, и его накопленный расход — это расход всех прогонов сразу.
-    cost = max(0.0, getattr(provider, "spent", 0.0) - before)
+    # Оба замера и покупка должны относиться к одному прогону. Другие экземпляры
+    # источника и параллельные запросы внутри самой покупки остаются независимыми.
+    lock = _purchase_locks.setdefault(id(provider), asyncio.Lock())
+    async with lock:
+        before = getattr(provider, "spent", 0.0)
+        with refusal_scope() as refused:
+            answer = await provider.search(
+                keywords, country, depth_pages=depth_pages, **_named(watch, start_page)
+            )
+        cost = max(0.0, getattr(provider, "spent", 0.0) - before)
+    refused_keys = [key for key in distinct_keywords(keywords) if keyword_key(key) in refused]
+    # При отказе на постановке источник может не добавить ключ в словарь выдачи.
+    answered = {keyword_key(key) for key in answer}
+    missing_refusals = [key for key in refused_keys if keyword_key(key) not in answered]
 
-    seen: dict[str, None] = {}
-    texts: dict[str, SerpText] = {}
-    found_by: dict[str, list[str]] = {}
-    results = 0
-    dropped = 0
-    empty: list[str] = []
-
+    collected = _SearchResults()
     for keyword, rows in answer.items():
-        if not rows:
-            empty.append(keyword)
-        for row in rows:
-            results += 1
-            host = normalize_host(row.url)
-            if not host:
-                dropped += 1
-                continue
-            seen.setdefault(host, None)
-            keys = found_by.setdefault(host, [])
-            if keyword not in keys:
-                keys.append(keyword)
-            # Текст берётся от ПЕРВОЙ встреченной позиции домена, то есть
-            # от самой высокой: порядок выдачи здесь сохранён. Ниже по
-            # списку тот же домен встречается служебными страницами,
-            # и судить по ним значит судить не то.
-            if host not in texts:
-                texts[host] = SerpText(url=row.url, title=row.title, description=row.description)
+        collected.add_keyword(keyword, rows, refused)
 
     return Candidates(
-        hosts=list(seen),
-        keywords=len(answer),
-        results=results,
-        empty_keywords=empty,
-        lost_keywords=_lost(keywords, answer),
-        dropped=dropped,
+        hosts=list(collected.best_positions),
+        keywords=len(answer) + len(missing_refusals),
+        results=collected.results,
+        empty_keywords=collected.empty,
+        refused_keywords=refused_keys,
+        unparsed_results=collected.unparsed,
+        lost_keywords=[key for key in _lost(keywords, answer) if keyword_key(key) not in refused],
+        dropped=collected.dropped,
         cost_usd=cost,
-        texts=texts,
-        found_by=found_by,
+        texts=collected.texts,
+        found_by=collected.found_by,
     )
 
 

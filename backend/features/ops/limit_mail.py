@@ -31,6 +31,7 @@ from backend.features.core.domain import Stage
 from backend.features.core.models.outreach import MessageModel, SenderModel, SendingDomainModel
 from backend.features.core.window import SendWindow
 from backend.features.letters import autosend_window
+from backend.features.ops import mail_caps
 from backend.features.ops.limit_fields import BLANK, OUTREACH, SALES
 from backend.features.outreach import capacity, followup_caps, limits
 from backend.features.outreach import senders as rules
@@ -242,9 +243,15 @@ def _box_row(lane: _Lane, own: Sequence[SenderModel], facts: _Facts) -> LimitRow
     )
 
 
-def _followup_row(lane: _Lane, own: Sequence[SenderModel], facts: _Facts) -> LimitRow:
-    """Добивки с одного ящика: свои потолки, часовой и суточный, — дневной лимит первых писем их
-    не считает. Выбрано — у самого занятого ящика, как в строке ящика: потолок у каждого свой."""
+async def _followup_row(
+    session: AsyncSession, lane: _Lane, own: Sequence[SenderModel], facts: _Facts
+) -> LimitRow:
+    """Суточный предел берём из политики этапа тем же правилом, что и при отправке.
+
+    Часовой предел общий. Выбрано — у самого занятого ящика этапа.
+    """
+    hourly_source = ".env OUTREACH_FOLLOWUP_PER_SENDER_PER_HOUR"
+    daily, daily_source = await mail_caps.followup_daily(session, lane.stage)
     return replace(
         BLANK,
         key=f"{lane.prefix}.followup",
@@ -255,16 +262,18 @@ def _followup_row(lane: _Lane, own: Sequence[SenderModel], facts: _Facts) -> Lim
         unit=UNIT,
         per_session=cfg.FOLLOWUP_PER_SENDER_PER_HOUR,
         session_hours=1,
-        per_day=cfg.FOLLOWUP_PER_SENDER_PER_DAY,
+        per_day=daily,
         used_day=max((facts.chained.get(box.id, 0) for box in own), default=0),
         cost_note=COST_NOTE,
         now=_joined(
             "В лимит первых писем не входят: свой час и свои сутки",
-            "Сверх суточного потолка добивка ждёт завтра",
+            f"Суточный предел неизвестен, {daily_source}"
+            if daily is None
+            else "Сверх суточного потолка добивка ждёт завтра",
             "Выбрано — самый занятый ящик",
             NEVER,
         ),
-        source=".env OUTREACH_FOLLOWUP_PER_SENDER_PER_HOUR, OUTREACH_FOLLOWUP_PER_SENDER_PER_DAY",
+        source=f"{hourly_source}, {daily_source}",
     )
 
 
@@ -274,7 +283,7 @@ async def _lane_rows(session: AsyncSession, lane: _Lane, facts: _Facts) -> list[
     return [
         _first_row(lane, own, found, facts),
         _box_row(lane, own, facts),
-        _followup_row(lane, own, facts),
+        await _followup_row(session, lane, own, facts),
     ]
 
 
