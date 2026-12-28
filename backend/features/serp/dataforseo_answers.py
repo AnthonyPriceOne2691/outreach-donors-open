@@ -95,6 +95,14 @@ def checked(response: httpx.Response, *, paid: bool) -> dict[str, Any]:
         raise SerpError(
             f"Провайдер отказал: {body.get('status_code')} {body.get('status_message')}"
         )
+    # bool наследует int. Убираем ложную цену до подсчёта постановки и забора.
+    if isinstance(body.get("cost"), bool):
+        del body["cost"]
+    tasks = body.get("tasks")
+    if isinstance(tasks, list):
+        for task in tasks:
+            if isinstance(task, dict) and isinstance(task.get("cost"), bool):
+                del task["cost"]
     return body
 
 
@@ -132,7 +140,7 @@ def organic_results(items: Sequence[Any], wanted: int, *, skipped: int = 0) -> l
     """
     shift = rank_shift(skipped)
     out = SerpRows()
-    if isinstance(items, _UnreadableItems):
+    if isinstance(items, _UnreadableItems | str):
         out.unparsed = 1
         return out
     hidden = 0
@@ -246,9 +254,13 @@ def sort_posted(
             # Строка без ключа: в ответе её не к чему привязать — причина под пустым ключом.
             refused[""] = f"строка ответа не разобрана: {task!r:.60}"
             continue
-        keyword = str((task.get("data") or {}).get("tag") or "")
+        data = task.get("data")
+        if not isinstance(data, dict):
+            refused[""] = "строка ответа не разобрана из-за неверного типа data"
+            continue
+        keyword = str(data.get("tag") or "")
         cost = task.get("cost")
-        if isinstance(cost, int | float):
+        if isinstance(cost, int | float) and not isinstance(cost, bool):
             costs[keyword] = float(cost)
         if task.get("status_code") == TASK_CREATED and task.get("id"):
             created[keyword] = str(task["id"])

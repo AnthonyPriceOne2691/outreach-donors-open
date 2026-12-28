@@ -19,10 +19,12 @@
 
 from __future__ import annotations
 
+import asyncio
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field
 from datetime import datetime
 from typing import Any, Protocol
+from weakref import WeakValueDictionary
 
 from backend.config import filters as filters_cfg
 from backend.features.ahrefs.units import COUNTRY_CALL_SHARE, RunEstimate, estimate_run
@@ -281,6 +283,11 @@ class RunPlan:
         return counts(self.excluded)
 
 
+# Накопительный счётчик принадлежит экземпляру источника. Блокировка живёт,
+# пока есть покупатель или ожидающие его прогоны, и не удерживает сам источник.
+_purchase_locks: WeakValueDictionary[int, asyncio.Lock] = WeakValueDictionary()
+
+
 async def gather_candidates(
     provider: SerpProvider,
     keywords: Sequence[str],
@@ -297,20 +304,22 @@ async def gather_candidates(
     и номера задач (`serp.protocol.SerpWatch`), `start_page` — первая покупаемая
     страница (`serp.protocol.SerpPages`).
     """
-    before = getattr(provider, "spent", 0.0)
-    with refusal_scope() as refused:
-        answer = await provider.search(
-            keywords, country, depth_pages=depth_pages, **_named(watch, start_page)
-        )
+    # Оба замера и покупка должны относиться к одному прогону. Другие экземпляры
+    # источника и параллельные запросы внутри самой покупки остаются независимыми.
+    lock = _purchase_locks.setdefault(id(provider), asyncio.Lock())
+    async with lock:
+        before = getattr(provider, "spent", 0.0)
+        with refusal_scope() as refused:
+            answer = await provider.search(
+                keywords, country, depth_pages=depth_pages, **_named(watch, start_page)
+            )
+        cost = max(0.0, getattr(provider, "spent", 0.0) - before)
     refused_keys = [key for key in distinct_keywords(keywords) if keyword_key(key) in refused]
     # При отказе на постановке источник может не добавить ключ в словарь выдачи.
     answered = {keyword_key(key) for key in answer}
     missing_refusals = [key for key in refused_keys if keyword_key(key) not in answered]
-    # Цена берётся разницей, а не полем: один адаптер живёт дольше одного
-    # прогона, и его накопленный расход — это расход всех прогонов сразу.
-    cost = max(0.0, getattr(provider, "spent", 0.0) - before)
 
-    seen: dict[str, None] = {}
+    best_positions: dict[str, int] = {}
     texts: dict[str, SerpText] = {}
     found_by: dict[str, list[str]] = {}
     results = 0
@@ -329,19 +338,17 @@ async def gather_candidates(
             if not host:
                 dropped += 1
                 continue
-            seen.setdefault(host, None)
             keys = found_by.setdefault(host, [])
             if keyword not in keys:
                 keys.append(keyword)
-            # Текст берётся от ПЕРВОЙ встреченной позиции домена, то есть
-            # от самой высокой: порядок выдачи здесь сохранён. Ниже по
-            # списку тот же домен встречается служебными страницами,
-            # и судить по ним значит судить не то.
-            if host not in texts:
+            # Верхняя позиция может прийти позже, в том числе по другому ключу.
+            # При равенстве сохраняем первую страницу и порядок появления доменов.
+            if host not in best_positions or row.position < best_positions[host]:
+                best_positions[host] = row.position
                 texts[host] = SerpText(url=row.url, title=row.title, description=row.description)
 
     return Candidates(
-        hosts=list(seen),
+        hosts=list(best_positions),
         keywords=len(answer) + len(missing_refusals),
         results=results,
         empty_keywords=empty,
