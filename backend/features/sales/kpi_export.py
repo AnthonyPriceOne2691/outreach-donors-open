@@ -288,7 +288,9 @@ async def _agents(session: AsyncSession, period: Period = DEFAULT_PERIOD) -> lis
     for key, at, status, reply, message, answer, sent, stage in (
         await session.execute(query)
     ).tuples():
-        issues = _delivery_issues(status, reply, message, answer, sent, stage, period, created_at=at)
+        issues = _delivery_issues(
+            status, reply, message, answer, sent, stage, period, created_at=at
+        )
         rows.append(KpiRow(Group.AGENT, key, at, issues=issues))
     return rows
 
