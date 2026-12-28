@@ -5,18 +5,140 @@ from __future__ import annotations
 import json
 import logging
 from dataclasses import replace
+from datetime import UTC, datetime
+from unittest.mock import Mock
 
 import pytest
-from backend.features.ops import alarm_feed
+from backend.features.ops import alarm_feed, alarm_redis
 from backend.features.ops.alarm_feed import Feed
 from backend.shared import alerts
+from redis.exceptions import ConnectionError as RedisConnectionError
+from redis.exceptions import WatchError
 from tests import test_alarm_feed as feed_cases
+from tests.test_alarm_redis_fakes import FakePipeline
 from tests.test_alarm_feed import SERP, BotRequests, _assert_confirmed
 from tests.test_mail_watch_seams import QUIET, TOLD, FakeRedis
 
 # Общие фикстуры ленты с изолированным Redis и подставным HTTP-транспортом.
 told_redis = feed_cases.told_redis
 bot_requests = feed_cases.bot_requests
+
+NOW = datetime(2026, 12, 27, 12, tzinfo=UTC)
+
+
+def _store(redis: FakeRedis) -> alarm_redis.Store:
+    return alarm_redis.Store(
+        connection=Mock(return_value=redis),
+        key="test:told",
+        noted="test:notes",
+        pending="test:pending",
+        escalated="test:escalated",
+    )
+
+
+@pytest.mark.parametrize("applied", [False, True], ids=["not-written", "written"])
+def test_exec_disconnect_wrapped_by_watch_is_unknown(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture, *, applied: bool
+) -> None:
+    """Поломка — обрыв EXEC под WATCH считается обычным конфликтом и разрешает повтор."""
+    redis = FakeRedis()
+    store = _store(redis)
+    owner = alarm_redis.reservation("a" * 32, NOW)
+    redis.lose_reply[SERP.code] = applied
+    execute = FakePipeline.execute
+
+    def disconnected(pipe: FakePipeline) -> list[object]:
+        try:
+            return execute(pipe)
+        except RedisConnectionError as exc:
+            raise WatchError("synthetic-disconnect") from exc
+
+    monkeypatch.setattr(FakePipeline, "execute", disconnected)
+    caplog.set_level(logging.WARNING, logger=alarm_redis.__name__)
+    result = store.claim(SERP.code, owner, known_here=False, closing=False, now=NOW)
+    assert result is alarm_redis.Claim.UNKNOWN
+    assert redis.prepared == redis.claims == [(SERP.code, owner)]
+    assert redis.writes == 1
+    assert redis.hashes == ({store.pending: {SERP.code: owner}} if applied else {})
+    [record] = [item for item in caplog.records if item.name == alarm_redis.__name__]
+    assert record.levelno == logging.WARNING
+    assert "EXEC" in record.getMessage()
+    assert "WatchError" in record.getMessage()
+    assert record.exc_info is None
+    assert "synthetic-disconnect" not in caplog.text
+    assert owner not in caplog.text
+
+
+def test_changed_owner_blocks_entire_group_before_send() -> None:
+    """Поломка — смена владельца одного резерва допускает отправку всей группы."""
+    redis = FakeRedis()
+    store = _store(redis)
+    first = alarm_redis.reservation("a" * 32, NOW)
+    second = alarm_redis.reservation("b" * 32, NOW)
+    foreign = alarm_redis.reservation("c" * 32, NOW)
+    owners = {SERP.code: first, QUIET.code: second}
+    for code, owner in owners.items():
+        result = store.claim(code, owner, known_here=False, closing=False, now=NOW)
+        assert result is alarm_redis.Claim.CONFIRMED
+    redis.hashes[store.pending][QUIET.code] = foreign
+    assert store.begin_send(owners, NOW) is False
+    assert redis.writes == 2
+    assert redis.hashes == {store.pending: {SERP.code: first, QUIET.code: foreign}}
+    assert store.begin_send({SERP.code: first}, NOW) is True
+    assert redis.hashes[store.sending] == {SERP.code: first}
+    assert redis.hashes[store.pending][QUIET.code] == foreign
+
+
+@pytest.mark.parametrize("phase", ["pending", "sending"])
+def test_owner_changes_during_result_write(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture, phase: str
+) -> None:
+    """Поломка — после конфликта WATCH старый владелец снимает чужой резерв или пишет итог."""
+    redis = FakeRedis()
+    store = _store(redis)
+    first = alarm_redis.reservation("a" * 32, NOW)
+    second = alarm_redis.reservation("b" * 32, NOW)
+    foreign = alarm_redis.reservation("c" * 32, NOW)
+    owners = {SERP.code: first, QUIET.code: second}
+    for code, owner in owners.items():
+        result = store.claim(code, owner, known_here=False, closing=False, now=NOW)
+        assert result is alarm_redis.Claim.CONFIRMED
+    assert store.begin_send(owners, NOW) is True
+    assert redis.writes == 3
+    changed_key = store.pending if phase == "pending" else store.sending
+    execute = FakePipeline.execute
+    attempts: list[set[str]] = []
+
+    def change_owner(pipe: FakePipeline) -> list[object]:
+        attempts.append(set(pipe.watched))
+        if len(attempts) == 1:
+            redis.hashes[changed_key][SERP.code] = foreign
+        return execute(pipe)
+
+    monkeypatch.setattr(FakePipeline, "execute", change_owner)
+    caplog.set_level(logging.WARNING, logger=alarm_redis.__name__)
+    changes = alarm_redis.Changes(
+        told={SERP.code: SERP.title, QUIET.code: QUIET.title},
+        notes={code: alarm_redis.Note(since=NOW, item=code) for code in owners},
+        changed=set(owners),
+        release=owners,
+        escalations=set(owners),
+    )
+    assert store.write(changes, bot_set=True) is True
+    assert attempts == [{store.pending, store.sending}] * 2
+    assert redis.writes == 5
+    assert "конфликт записи результата" in caplog.text
+    assert "сменился владелец резерва" in caplog.text
+    assert redis.hashes[store.pending] == {SERP.code: foreign if phase == "pending" else first}
+    assert redis.hashes[store.sending] == {SERP.code: foreign if phase == "sending" else first}
+    assert redis.hashes[store.key] == {QUIET.code: QUIET.title}
+    assert redis.hashes[store.escalated] == {QUIET.code: "1"}
+    assert set(redis.hashes[store.noted]) == {QUIET.code}
+    assert store.read(bot_set=True) == (
+        {QUIET.code: QUIET.title},
+        {QUIET.code: alarm_redis.Note(since=NOW, item=QUIET.code)},
+        set(),
+    )
 
 
 def _assert_refused(feed: Feed, redis: FakeRedis, requests: BotRequests) -> None:
