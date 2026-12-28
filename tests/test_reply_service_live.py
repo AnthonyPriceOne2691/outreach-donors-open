@@ -348,13 +348,56 @@ def test_conjunction_before_service_promise(
 
 
 @pytest.mark.parametrize(
+    ("lang", "personal"),
+    [
+        ("en", "We will reply with the revised publication schedule within 48 hours."),
+        ("de", "Wir werden innerhalb von 48 Stunden zu den Vertragsbedingungen antworten."),
+        ("fr", "Nous vous répondrons au sujet du devis sous 48 heures."),
+        ("es", "Responderemos sobre el nuevo contrato en las próximas 48 horas."),
+        ("it", "Risponderemo sul calendario editoriale entro 48 ore."),
+        ("pt", "Responderemos sobre a nova proposta em até 48 horas."),
+        ("nl", "Wij zullen binnen 48 uur op het nieuwe voorstel reageren."),
+        ("pl", "Odpowiemy w sprawie terminu publikacji w ciągu 48 godzin."),
+        ("ru", "Ответим по условиям размещения и пришлём макет в течение 48 часов."),
+    ],
+)
+@pytest.mark.parametrize(
+    ("subject", "rule"),
+    [
+        ("Re: [#87322]", "подтверждение заявки"),
+        ("Re: Calendar", "служба обещает ответить"),
+    ],
+)
+def test_personal_text_inside_service_promise(
+    lang: str, personal: str, subject: str, rule: str
+) -> None:
+    receipt, _, _, _, _, promise, _, _ = EXAMPLES[lang]
+    service = classify.classify(_letter(subject, f"{receipt} {promise}"))
+    assert service.kind is ReplyKind.AUTO_REPLY, service.rule
+    assert service.rule == rule
+    assert service.reason == rule
+    assert not classify.stops_chain(service.kind)
+
+    for separator in (". ", ", "):
+        text = f"{receipt.rstrip('.')}{separator}{personal}"
+        human = classify.classify(_letter(subject, text))
+        assert human.kind is ReplyKind.HUMAN, human.rule
+        assert human.reason is None
+        assert classify.stops_chain(human.kind)
+        for stage in Stage:
+            decision = outcome.decide(human.kind, stage=stage)
+            assert decision.stop_chain
+            assert decision.needs_review
+
+
+@pytest.mark.parametrize(
     "followup",
     [
         "Thank you for your email",
         "Thanks for contacting Example Support",
         "Your enquiry is important to us",
         "You will be notified via email once an agent responds",
-        "Our average response time is two business days".replace("two", "2"),
+        "Our average response time is 2 business days",
         "Kind regards, Example Support Team",
     ],
 )

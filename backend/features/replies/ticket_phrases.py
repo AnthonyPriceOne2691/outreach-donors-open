@@ -353,7 +353,9 @@ CHAT_RATING: Table = {
 
 
 def _either_order(verb: str, time: str) -> str:
-    return rf"\b(?:{verb})\b[^.!?]{{0,60}}?\b(?:{time})|\b(?:{time})\b[^.!?]{{0,60}}?\b(?:{verb})\b"
+    forward = r"\s+(?:(?:with\s+a\s+response|uns|con\s+usted|вам|с\s+вами)\s+)?"
+    reverse = r"\s+(?:(?:bei\s+ihnen|stunden?|tagen?|uur|dagen|час(?:а|ов)?|дн(?:я|ей))\s+)?"
+    return rf"\b(?:{verb}){forward}(?:{time})\b|\b(?:{time}){reverse}(?:{verb})\b"
 
 
 SERVICE_TEAM_RE = compiled(SERVICE_TEAM)
@@ -369,11 +371,9 @@ ANSWER_LATER_RE = re.compile(
 )
 CHAT_RATING_RE = compiled(CHAT_RATING)
 
-#: Первое лицо единственного числа — пишет человек: служба о себе говорит «мы» и «команда».
-#: «Thanks, I've forwarded your email to our support team and I'll get back to you shortly»,
-#: «ich habe es an unser Support-Team weitergeleitet, wir melden uns bald» (ревью продаж
-#: 25.11.2026). «I» — только заглавное: строчное «i» — польское «и» и итальянский артикль; «ja»
-#: не берём — это и немецкое, и нидерландское «да».
+#: Первое лицо единственного числа указывает на человека (ревью продаж 25.11.2026).
+#: «I» — только заглавное, строчное «i» бывает польским союзом и итальянским артиклем.
+#: «ja» исключено, поскольку означает «да» в немецком и нидерландском.
 FIRST_PERSON_RE = re.compile(r"\bI\b|(?i:\b(?:ich|je|ik|eu|io|yo|я)\b|\bj['’])")
 
 # Номер заказа не подтверждает регистрацию обращения.
