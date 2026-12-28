@@ -398,7 +398,7 @@ _RATING_OPTION_RE = re.compile(
 _PARTS_RE = re.compile(r"(?<=[.!])\s+|\n{2,}")
 _SALUTATION_RE = re.compile(r"^(?:dear\s+\w+|hello|hi),\s+", re.I)
 _PROMISE_START_RE = re.compile(
-    r"(?:(?:and|und|et|y|e|en|i|и)\s+)?(?:we(?:['’]ll|\s+will)?|will|our\s+team\s+will|"
+    r"(?:(?:and|und|et|y|e|en|i|и)(?:\s+|\Z))?(?:we(?:['’]ll|\s+will)?|will|our\s+team\s+will|"
     r"wir\s+werden|nous\s+vous|le|wij\s+zullen|nemen|мы|to\s+an\s+agent\s+who\s+will|"
     r"(?:once\s+you\s+share\s+these\s+details,\s+)?team\s+will"
     r"(?:\s+review\s+your\s+request\s+and)?)?",

@@ -303,3 +303,45 @@ def test_inline_receipt_and_promise_without_personal_text(lang: str) -> None:
     assert got.kind is ReplyKind.AUTO_REPLY, got.rule
     assert got.rule == "подтверждение заявки"
     assert not classify.stops_chain(got.kind)
+
+
+@pytest.mark.parametrize(
+    ("lang", "continuation"),
+    [
+        ("de", "und melden uns bald"),
+        ("pt", "e responderemos em breve"),
+        ("pl", "i odpowiemy wkrótce"),
+    ],
+)
+@pytest.mark.parametrize(
+    ("subject", "rule"),
+    [
+        ("Re: Calendar", "служба обещает ответить"),
+        ("Re: [#86420]", "подтверждение заявки"),
+    ],
+)
+def test_conjunction_before_service_promise(
+    lang: str, continuation: str, subject: str, rule: str
+) -> None:
+    receipt, _, own, _, _, _, _, _ = EXAMPLES[lang]
+    start = receipt.rstrip(".")
+    service = classify.classify(_letter(subject, f"{start} {continuation}."))
+    assert service.kind is ReplyKind.AUTO_REPLY, service.rule
+    assert service.rule == rule
+    assert service.reason == rule
+    assert not classify.stops_chain(service.kind)
+
+    addition = own.rstrip(".")
+    for text in (
+        f"{addition}, {start} {continuation}.",
+        f"{start}, {addition} {continuation}.",
+        f"{start} {continuation}, {addition}.",
+    ):
+        human = classify.classify(_letter(subject, text))
+        assert human.kind is ReplyKind.HUMAN, human.rule
+        assert human.reason is None
+        assert classify.stops_chain(human.kind)
+        for stage in Stage:
+            decision = outcome.decide(human.kind, stage=stage)
+            assert decision.stop_chain
+            assert decision.needs_review
