@@ -36,6 +36,27 @@ async def test_empty_sources_have_four_zero_counts(session: AsyncSession) -> Non
     assert await _counts(session) == {1: 0, 2: 0, 3: 0, 4: 0}
 
 
+async def test_repeated_domain_with_multiple_trailing_dots(session: AsyncSession) -> None:
+    # Удаление только одной конечной точки оставит лишний домен в обоих источниках.
+    session.add_all(
+        [
+            _sender(1, "repeat.example"),
+            _sender(2, " REPEAT.EXAMPLE... "),
+            _domain("repeat.example.."),
+            _domain("repeat.example"),
+        ]
+    )
+    assert await _counts(session) == {1: 1, 2: 1, 3: 1, 4: 0}
+
+
+async def test_empty_normalized_list_keeps_only_missing_senders(session: AsyncSession) -> None:
+    # NULLIF до удаления точек превратит пустой список в один фиктивный домен.
+    session.add_all([_sender(1, "."), _sender(2, " ... ")])
+    assert await _counts(session) == {1: 0, 2: 0, 3: 0, 4: 2}
+    session.add(_domain("..."))
+    assert await _counts(session) == {1: 0, 2: 0, 3: 0, 4: 2}
+
+
 async def test_union_normalizes_domains_and_keeps_subdomains(session: AsyncSession) -> None:
     session.add_all(
         [

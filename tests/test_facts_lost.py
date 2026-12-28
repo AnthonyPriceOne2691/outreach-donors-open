@@ -84,6 +84,27 @@ async def test_counts_rows_and_separates_facts_and_reserves(session: AsyncSessio
     assert await _rows(session) == _calendar({16: (2, 0, 1, 3, 0, 4)})
 
 
+async def test_midnight_reserves_belong_to_one_day_only(session: AsyncSession) -> None:
+    # Включительная верхняя граница суток посчитает полночь дважды.
+    await session.execute(text("SET LOCAL TIME ZONE 'Asia/Kathmandu'"))
+    midnight = END - timedelta(days=1)
+    for moment in (midnight - TICK, midnight, midnight + TICK):
+        row = usage.record(session, operation="contacts_verify", units=2)
+        row.created_at = moment
+        row.state = USAGE_RESERVED
+    assert await _rows(session) == _calendar({26: (0, 0, 0, 0, 0, 1), 27: (0, 0, 0, 0, 0, 2)})
+
+
+async def test_zero_units_still_count_in_each_state(session: AsyncSession) -> None:
+    # Фильтр units > 0 или сумма единиц вместо числа записей обнулит эти показатели.
+    for operation in ("sales_verify", "contacts_verify"):
+        for state in ("fact", USAGE_ESTIMATED, USAGE_RESERVED):
+            row = usage.record(session, operation=operation, units=0)
+            row.created_at = CHANGE
+            row.state = state
+    assert await _rows(session) == _calendar({16: (1, 1, 1, 1, 1, 1)})
+
+
 async def test_excludes_other_operations_and_systems(session: AsyncSession) -> None:
     for operation in ("contacts_search", "serp_search", "sales_serp"):
         row = usage.record(session, operation=operation, units=1)

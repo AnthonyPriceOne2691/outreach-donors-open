@@ -84,6 +84,39 @@ async def test_cycle_boundaries_in_utc(session: AsyncSession) -> None:
     assert (found[21], found[121]) == (0, 0)
 
 
+async def test_cycle_start_clamps_to_leap_day(session: AsyncSession) -> None:
+    # Отсчёт 31 дня вместо календарного месяца захватит ещё и 28 февраля.
+    start = datetime(2024, 2, 29, tzinfo=UTC)
+    reset = datetime(2024, 3, 30, tzinfo=UTC)
+    tick = timedelta(microseconds=1)
+    await remember(session, _account(), at=start)
+    await session.flush()
+    await session.execute(
+        text("UPDATE hunter_account_snapshot SET reset_on = DATE '2024-03-30' WHERE id = 1")
+    )
+    _spend(session, "contacts_verify", 100, at=start - tick)
+    _spend(session, "contacts_verify", 3, at=start)
+    _spend(session, "contacts_verify", 5, at=reset - tick)
+    _spend(session, "contacts_verify", 200, at=reset)
+    found = await _report(session)
+    assert (found[21], found[121]) == (2, 8)
+
+
+async def test_zero_fallback_cap_keeps_snapshot_and_usage(
+    session: AsyncSession, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # NULLIF(fallback_cap, 0) потеряет известный предел при пустой истории настроек.
+    monkeypatch.setattr(sales_cfg, "VERIFIER_MONTH_CAP", "0")
+    await remember(session, _account(), at=NOW)
+    _spend(session, "sales_verify", 4)
+    found = await _report(session)
+    assert found[1] == 0
+    assert await hunter_cap.verify_month_cap(session) == 0
+    assert (found[2], found[3], found[4]) == (25050, 100000, 74950)
+    assert (found[11], found[111]) == (1, 4)
+    assert len(found) == 22
+
+
 async def test_no_snapshot_keeps_only_known_cap(session: AsyncSession) -> None:
     _spend(session, "contacts_verify", 8)
     assert await _report(session) == {}
