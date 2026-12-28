@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from datetime import UTC, date, datetime, timedelta
 
+import pytest
 from backend.features.core.models.outreach import ReplyModel
 from backend.features.sales.ooo import Postponed, postpone, return_date
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -67,6 +68,97 @@ async def test_quoted_date_is_ignored(session: AsyncSession) -> None:
     assert result.until == datetime(2026, 10, 14, tzinfo=UTC)
     assert result.moved == 1
     assert letter.next_action_at == result.until
+
+
+@pytest.mark.parametrize(
+    ("text", "received", "expected"),
+    [
+        ("December 10–18", date(2026, 12, 1), date(2026, 12, 18)),
+        ("10–18 December", date(2026, 12, 1), date(2026, 12, 18)),
+        ("from Dec 28 to Jan 5", date(2026, 12, 20), date(2027, 1, 5)),
+        ("from Dec 28 to Jan 5", date(2027, 1, 2), date(2027, 1, 5)),
+        ("December 10–18", date(2026, 12, 15), date(2026, 12, 18)),
+        ("December 10–18", date(2026, 12, 18), date(2026, 12, 18)),
+        ("December 10–18", date(2026, 12, 19), None),
+        ("Dec. 10th - 18th, 2026", date(2026, 12, 1), date(2026, 12, 18)),
+        ("December 10–18, 2025", date(2026, 12, 1), None),
+        ("December 10–32", date(2026, 12, 1), None),
+        ("December 18–10", date(2026, 12, 1), None),
+        ("February 20–29", date(2027, 12, 15), date(2028, 2, 29)),
+        ("February 20–29", date(2026, 12, 15), None),
+        ("Back December 10", date(2026, 12, 1), date(2026, 12, 10)),
+        ("Back December 10–18. Also back Dec 22.", date(2026, 12, 1), date(2026, 12, 22)),
+    ],
+)
+def test_english_return_range_end(text: str, received: date, expected: date | None) -> None:
+    assert return_date(text, received) == expected
+
+
+def test_range_end_respects_return_window() -> None:
+    end = date(2026, 12, 18)
+    assert return_date("December 10–18", end - timedelta(days=120)) == end
+    assert return_date("December 10–18", end - timedelta(days=121)) is None
+
+
+@pytest.mark.parametrize(
+    ("text", "back"),
+    [
+        ("Out December 10–18", date(2026, 12, 18)),
+        ("Out 10–18 December", date(2026, 12, 18)),
+        ("Out from Dec 28 to Jan 5", date(2027, 1, 5)),
+        ("Out December 10–18\n\n> Back January 20", date(2026, 12, 18)),
+        ("Back December 12\n\n> Out December 20–28", date(2026, 12, 12)),
+        ("Out of office\n\n> Out December 20–28", None),
+        ("> Out December 20–28", None),
+        ("Back December 12", date(2026, 12, 12)),
+    ],
+)
+async def test_range_postpones_only_from_authored_text(
+    session: AsyncSession, text: str, back: date | None
+) -> None:
+    received = datetime(2026, 12, 1, 11, 30, tzinfo=UTC)
+    letter = await sales_letter(session)
+    assert letter.thread_id is not None
+    letter.next_action_at = received + timedelta(days=1)
+    await session.flush()
+    reply = ReplyModel(thread_id=letter.thread_id, raw_body=text, created_at=received)
+    expected = (
+        datetime.combine(back, datetime.min.time(), tzinfo=UTC)
+        if back is not None
+        else received + timedelta(days=7)
+    )
+
+    result = await postpone(session, reply, delay_days=7, now=received + timedelta(hours=2))
+
+    await session.flush()
+    await session.refresh(letter)
+    assert result.back == back
+    assert result.until == expected
+    assert result.moved == 1
+    assert letter.next_action_at == expected
+
+
+async def test_range_preserves_later_due_date(session: AsyncSession) -> None:
+    received = datetime(2026, 12, 1, 11, 30, tzinfo=UTC)
+    later = datetime(2026, 12, 22, 16, 45, tzinfo=UTC)
+    letter = await sales_letter(session)
+    assert letter.thread_id is not None
+    letter.next_action_at = later
+    await session.flush()
+    reply = ReplyModel(
+        thread_id=letter.thread_id,
+        raw_body="Out December 10–18",
+        created_at=received,
+    )
+
+    result = await postpone(session, reply, delay_days=7, now=received)
+
+    await session.flush()
+    await session.refresh(letter)
+    assert result.back == date(2026, 12, 18)
+    assert result.until == datetime(2026, 12, 18, tzinfo=UTC)
+    assert result.moved == 0
+    assert letter.next_action_at == later
 
 
 def test_explicit_non_leap_year_is_not_replaced() -> None:

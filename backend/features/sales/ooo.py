@@ -12,8 +12,9 @@
 по-английски, по-русски и по-немецки: «14 October», «October 14th»,
 «14 октября», «14. Oktober». Неоднозначное (10/11 — октябрь или ноябрь?)
 и даты вне окна от дня автоответа до 120 дней вперёд не берутся: тогда — срок
-по умолчанию. Дат несколько («с 10.10 по 14.10») — берётся поздняя: это и есть
-возвращение. Читается написанное рукой, без цитаты: в цитате — наше письмо.
+по умолчанию. Для диапазонов «December 10–18», «10–18 December» и
+«from Dec 28 to Jan 5» берётся конечная дата. Из нескольких допустимых дат
+берётся поздняя. Если письмо целиком состоит из цитаты, действует срок по умолчанию.
 
 **Дата возвращения — начало её дня по UTC, а не по поясу лида** (решение владельца 13.10,
 хвост B6 ревью стыков): срок шага — «не раньше», а в часы лида письмо ставит окно отправки
@@ -35,7 +36,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from backend.features.core.models.outreach import MessageModel, ReplyModel
 from backend.features.replies.inbound import MAX_TEXT_CHARS
-from backend.features.replies.quoting import written_by_hand
+from backend.features.replies.quoting import own_text
 
 #: Дальше этого дата в автоответе — не возвращение, а опечатка или чужое число.
 WINDOW_DAYS = 120
@@ -57,7 +58,13 @@ MONTHS: dict[str, int] = {
 _MONTH = "|".join(sorted(MONTHS, key=len, reverse=True))
 _DAY = r"(\d{1,2})(?:st|nd|rd|th)?\.?"
 _DAY_MONTH = re.compile(rf"(?<!\d){_DAY}\s+(?:of\s+)?({_MONTH})\.?(?:,?\s+(\d{{4}}))?\b", re.I)
-_MONTH_DAY = re.compile(rf"\b({_MONTH})\.?\s+{_DAY}(?:,?\s+(\d{{4}}))?(?!\d)", re.I)
+_RANGE = r"(?:\s*[-–—]\s*|\s+to\s+)"
+_MONTH_DAY = re.compile(
+    rf"\b({_MONTH})\.?\s+{_DAY}"
+    rf"(?:{_RANGE}(?:({_MONTH})\.?\s+)?{_DAY}(?![\d:]))?"
+    rf"(?:,?\s+(\d{{4}}))?(?!\d)",
+    re.I,
+)
 _ISO = re.compile(r"(?<!\d)(20\d{2})-(\d{1,2})-(\d{1,2})(?!\d)")
 _DOTTED = re.compile(r"(?<![\d.])(\d{1,2})\.(\d{1,2})(?:\.(\d{4}|\d{2}))?(?![\d.]*\d)")
 _SLASHED = re.compile(r"(?<![\d/])(\d{1,2})/(\d{1,2})(?:/(\d{4}|\d{2}))?(?![\d/]*\d)")
@@ -74,8 +81,12 @@ def _candidates(text: str) -> Iterator[tuple[int, int, int | None]]:
     """(день, месяц, год или None) — всё, что похоже на дату, без проверки окна."""
     for day, month, year in _DAY_MONTH.findall(text):
         yield int(day), MONTHS[month.lower()], _full_year(year)
-    for month, day, year in _MONTH_DAY.findall(text):
-        yield int(day), MONTHS[month.lower()], _full_year(year)
+    for month, day, end_month, end_day, year in _MONTH_DAY.findall(text):
+        # В записи «10–18 December» конечный день уже находит _DAY_MONTH.
+        # При месяце перед диапазоном начало не должно подменять неверный конец.
+        if end_day and not end_month and int(end_day) < int(day):
+            continue
+        yield int(end_day or day), MONTHS[(end_month or month).lower()], _full_year(year)
     for year, month, day in _ISO.findall(text):
         yield int(day), int(month), int(year)
     for day, month, year in _DOTTED.findall(text):
@@ -135,7 +146,7 @@ async def postpone(
 ) -> Postponed:
     """Перенести следующий шаг диалога автоответа — только вперёд, никогда не в пустоту."""
     received = reply.created_at or now
-    back = return_date(written_by_hand(reply.raw_body[:MAX_TEXT_CHARS]), received.date())
+    back = return_date(own_text(reply.raw_body[:MAX_TEXT_CHARS]), received.date())
     until = (
         datetime.combine(back, time.min, tzinfo=UTC)  # день по UTC, не по поясу лида — см. шапку
         if back
