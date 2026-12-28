@@ -7,8 +7,9 @@
 `uq_lead_kommo_thread`), задача очереди продаж, повтор — проход reaper.
 
 **Выключена по умолчанию** (`OUTREACH_LEAD_KOMMO_AUTO`, `config/reply_kind.py`), и без тега сделки
-(`OUTREACH_LEAD_KOMMO_TAG`) не уходит ничего. Вид — только «интерес» (`KINDS`): вопрос о цене и их
-прайс — следующим шагом, со своей границей видов.
+(`OUTREACH_LEAD_KOMMO_TAG`) не уходит ничего. Кроме интереса (`KINDS`), передаём подтверждённый
+вопрос о цене или предложении, тариф рекламодателя и смешанный запрос. Для ценовых видов проверяем
+цитату модели по собственным словам автора. Вопрос в процитированном письме решения не даёт.
 
 **Когда не передаёт, хотя модель назвала интерес**, — ответ ждёт человека, как ждал, а в снимке —
 почему (`hand_held`): рубильник выключен, тега нет, вид не уверенный; в диалоге решал человек, мы уже
@@ -23,6 +24,8 @@
 from __future__ import annotations
 
 import logging
+import re
+from collections.abc import Iterator
 from dataclasses import dataclass
 from datetime import datetime
 
@@ -52,8 +55,56 @@ __all__ = [
 
 logger = logging.getLogger(__name__)
 
-#: Виды ответа, по которым лид уходит в Kommo без человека.
+#: Виды, которым не нужна дополнительная проверка темы вопроса.
 KINDS = frozenset({Kind.INTERESTED})
+
+_PLACEMENT = (
+    r"(?:(?:a|an|the|this|your) )?"
+    r"(?:placement|sponsored (?:post|article)|guest post|link insertion|publication|offer|proposal)"
+)
+_PRICE = r"(?:price|price list|pricing|cost|fees?|rates?|rate card)"
+_PRICE_QUESTION = re.compile(
+    rf"(?:(?:what(?: is| are|'s| would be) (?:the|your) {_PRICE}|how much do you charge)"
+    rf"(?: (?:for|of) {_PLACEMENT})?"
+    rf"|how much (?:does|would|will) (?:{_PLACEMENT}|it) cost"
+    rf"|(?:can|could|would) you (?:please )?(?:send|share|tell|give) (?:me |us )?"
+    rf"(?:the|your) {_PRICE}(?: for {_PLACEMENT})?"
+    r"|сколько (?:стоит|будет стоить) (?:у вас )?(?:такое |это |ваше )?"
+    r"(?:размещение|публикация|статья|реклама|пост|размещение ссылки|размещение статьи)"
+    r"|(?:какая|какова) (?:у вас |ваша )?(?:цена|стоимость)"
+    r"(?: (?:на |за )?(?:размещение|публикацию|пост|статью|размещения|публикации|статьи))?"
+    r"|можете (?:ли вы )?(?:прислать|отправить) (?:ваш )?прайс(?:-лист)?)"
+)
+_OFFER_QUESTION = re.compile(
+    r"(?:what (?:exactly )?(?:are you (?:offering|proposing)|do you (?:offer|propose))"
+    r"|what (?:exactly )?(?:does (?:your|the|this) (?:offer|proposal) (?:include|involve|mean)"
+    r"|is included in (?:your|the|this) (?:offer|proposal))"
+    r"|what (?:is|are) (?:the (?:details|terms|essence) of )?(?:your|the|this) "
+    r"(?:offer|proposal)(?: about)?"
+    r"|how does (?:your|the|this) (?:offer|proposal) work"
+    r"|(?:can|could|would) you (?:please )?(?:explain|clarify|describe) "
+    r"(?:(?:your|the|this) (?:offer|proposal)|what you are (?:offering|proposing))"
+    r"(?: in (?:more )?detail)?"
+    r"|что (?:именно )?вы (?:нам )?предлагаете"
+    r"|в ч[её]м (?:заключается )?(?:суть )?(?:вашего предложения|ваше предложение)"
+    r"|что (?:именно )?входит в (?:ваше |это )?предложение"
+    r"|можете (?:ли вы )?(?:пояснить|уточнить|объяснить) (?:суть вашего предложения|"
+    r"ваше предложение|что (?:именно )?вы предлагаете))"
+)
+_AMOUNT = r"\d{1,9}(?:[.,]\d{1,2})?"
+_CURRENCY = r"(?:[$€£₽]|usd|eur|gbp|rub|руб(?:лей|ля|ль)?)"
+_RATE = re.compile(rf"(?:{_CURRENCY} *{_AMOUNT}|{_AMOUNT} *{_CURRENCY})")
+_RATE_CARD = re.compile(
+    rf"(?:(?:(?:our|my) )?(?:{_PRICE}|{_PLACEMENT})(?: (?:for|of) {_PLACEMENT})?"
+    r"|we charge|(?:наш[аи]? )?(?:прайс(?:-лист)?|цена|тариф|стоимость|размещение|публикация)"
+    r"(?: (?:за )?(?:размещение|размещения|публикацию|публикации|пост|статью))?)"
+    rf"(?: is| are| costs)? *(?:[:—–-] *)?{_RATE.pattern}"
+    rf"(?: (?:per|for) {_PLACEMENT}| за (?:размещение|публикацию|статью|пост))?"
+)
+_CONFLICT = re.compile(
+    r"\b(?:not interested|no longer interested|no(?:\s*,\s*|\s+)thank(?:s|\s+you)|"
+    r"unsubscribe|do not contact|не интересует|не заинтересованы|не пишите|отпишите)\b"
+)
 
 SWITCHED_OFF = "автопередача в Kommo выключена рубильником"
 KOMMO_OFF = "передача лидов в Kommo не включена: тег сделки не задан"
@@ -69,9 +120,70 @@ class Handed:
     row_id: int
 
 
-def leads(read: Read) -> bool:
-    """Ведёт ли вид ответа к автопередаче."""
-    return read.kind in KINDS
+def _question_parts(parts: list[str]) -> Iterator[str]:
+    """Сохраняем вопрос с переносами строк, в том числе после нескольких строк прайса."""
+    for part in parts:
+        yield part
+        if "\n" not in part:
+            continue
+        lines = part.splitlines()
+        yield from lines
+        start = 0
+        for index, line in enumerate(lines, start=1):
+            if _RATE.search(line):
+                start = index
+        if start and len(lines) - start > 1:
+            yield " ".join(lines[start:])
+
+
+def _confirmed_question(sentence: str, evidence: str, *, quoted_rate: bool) -> bool:
+    """В смешанном ответе модель может процитировать тариф перед вопросом."""
+    if not sentence.endswith("?"):
+        return False
+    question = sentence[:-1].strip()
+    # Последняя запятая отделяет вопрос от тарифа и сохраняет дробную часть суммы.
+    tariff, comma, tail = question.rpartition(",")
+    if comma and _RATE_CARD.fullmatch(tariff.rstrip()):
+        question = tail.lstrip()
+    if not (_PRICE_QUESTION.fullmatch(question) or _OFFER_QUESTION.fullmatch(question)):
+        return False
+    words = evidence.removesuffix("?").strip()
+    return quoted_rate or question in evidence or (len(words.split()) >= 2 and words in question)
+
+
+def _price_lead(text: str, quote: str, kind: Kind) -> bool:
+    """Проверяем цитату по тексту автора и ищем законченную фразу о предложении или тарифе."""
+    body = text.casefold()
+    evidence = " ".join(quote.casefold().split())
+    normalized = " ".join(body.split())
+    if not evidence or evidence not in normalized or _CONFLICT.search(normalized):
+        return False
+    parts = re.split(r"(?<=[.!?;])\s+|\n[^\S\n]*\n+", body)
+    quoted_rate = _RATE.search(evidence) is not None
+    standalone = kind is Kind.THEIR_PRICE and quoted_rate and "?" not in body
+    for part in _question_parts(parts):
+        sentence = " ".join(part.split())
+        sentence = re.sub(r"^(?:hi|hello|здравствуйте|добрый день)[,!] +", "", sentence)
+        if _confirmed_question(sentence, evidence, quoted_rate=quoted_rate):
+            return True
+        if (
+            standalone
+            and _RATE_CARD.fullmatch(sentence.rstrip(".!"))
+            and (evidence.rstrip(".!") in sentence or sentence.rstrip(".!") in evidence)
+        ):
+            return True
+    return False
+
+
+def leads(read: Read, *, text: str | None = None) -> bool:
+    """Для ценовых видов проход передаёт собственный текст автора, включая пустую строку."""
+    if read.kind in KINDS:
+        return True
+    if read.kind not in (Kind.PRICE_QUESTION, Kind.THEIR_PRICE):
+        return False
+    if not read.quote or read.trouble or read.retry or read.refuses:
+        return False
+    return _price_lead(read.quote if text is None else text, read.quote, read.kind)
 
 
 def gate(read: Read) -> str | None:

@@ -12,16 +12,15 @@
 у шлюза нет, и дубль сделки в Kommo не отзывается. Новое письмо лида в сделку не ложится — примечаний к
 заведённой сделке у шлюза нет; ссылка на переписку есть в первом примечании.
 
-**Исходы — по классу отказа клиента (`sales/kommo_types.py`), как у продаж (`sales/handoff_kommo.py`).**
-Шлюз не ответил — `retry`: проход по расписанию повторит (`due`, `jobs.retry_pass`).
-Запрос ушёл, а ответ потерян, 5xx или ответ без номера — `unconfirmed`: сделка могла создаться, повтора
-вслепую нет, проверяет человек. Отказ ключа, формы, настройки — `failed`: повтор не поможет, но «Передать
-в CRM ещё раз» после починки — новая попытка. Тег не задан — строки нет вовсе: в Kommo не уходит.
-Смена состояния на отказ — тревога владельцу с пометкой, что делать (`ops/alarms.py`); тот же отказ на
-каждом круге тревогу не повторяет. Ключа нет ни в словах, ни в журнале — их чистит шлюз.
+**До обращения к шлюзу** перечитываем строку под блокировкой и фиксируем номер попытки,
+время захвата и `unconfirmed`. При откате этой транзакции шлюз ещё не вызван. Откат результата
+после отправки сохраняет запрет повтора, даже когда срок захвата истёк. Нужна ручная сверка.
+Во время обращения к шлюзу транзакция базы закрыта.
 
-**Захват.** Задача берёт строку (`claimed_at`); вторая задача на ту же строку ждёт, пока захват не
-устареет (`HANDOFF_CLAIM_SEC` продаж).
+**Исходы** определяются договором клиента (`sales/kommo_types.py`). Подтверждённая временная
+недоставка допускает повтор по расписанию. Явный отказ требует исправления и ручного повтора.
+Потерянный ответ и неизвестный исход оставляют `unconfirmed`. Тревогу отправляем после фиксации
+исхода. Повтор задачи и кнопка проверяют одну строку переписки.
 """
 
 from __future__ import annotations
@@ -33,7 +32,6 @@ from enum import StrEnum
 
 from sqlalchemy import or_, select, update
 from sqlalchemy.dialects.postgresql import insert
-from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from backend.config import outreach as cfg
@@ -46,9 +44,8 @@ from backend.features.sales.handoff_text import dialog_link
 from backend.features.sales.kommo import KommoClient
 from backend.features.sales.kommo_types import (
     KommoError,
-    KommoFormatError,
+    KommoRefusedError,
     KommoUnavailableError,
-    KommoUnconfirmedError,
     NewLead,
 )
 
@@ -125,15 +122,18 @@ async def start(
         )
         .on_conflict_do_nothing(constraint="uq_lead_kommo_thread")
     )
-    return await of_thread(session, reply.thread_id)
+    return await of_thread(session, reply.thread_id, lock=True)
 
 
-async def of_thread(session: AsyncSession, thread_id: int) -> LeadKommoModel | None:
-    """Строка передачи переписки, если она есть."""
+async def of_thread(
+    session: AsyncSession, thread_id: int, *, lock: bool = False
+) -> LeadKommoModel | None:
+    """Перед изменением перечитываем строку под блокировкой, включая данные из кэша сессии."""
+    query = select(LeadKommoModel).where(LeadKommoModel.thread_id == thread_id)
+    if lock:
+        query = query.with_for_update()
     found: LeadKommoModel | None = await session.scalar(
-        select(LeadKommoModel)
-        .where(LeadKommoModel.thread_id == thread_id)
-        .execution_options(populate_existing=True)
+        query.execution_options(populate_existing=True)
     )
     return found
 
@@ -141,8 +141,10 @@ async def of_thread(session: AsyncSession, thread_id: int) -> LeadKommoModel | N
 def again(row: LeadKommoModel, *, now: datetime) -> bool:
     """«Передать в CRM ещё раз»: отказ или повтор — снова в работу. Сделка есть или запись не
     подтверждена — нет: вторая сделка в Kommo не отзывается. Ждёт задачи — работа уже есть."""
+    if row.claimed_at is not None or row.kommo_lead_id is not None:
+        return False
     if row.state in (State.FAILED.value, State.RETRY.value):
-        row.state, row.claimed_at = State.PENDING.value, None
+        row.state = State.PENDING.value
     if row.state != State.PENDING.value:
         return False
     row.due_at = now + timedelta(seconds=sales_cfg.HANDOFF_RETRY_SEC)
@@ -160,6 +162,7 @@ async def due(session: AsyncSession, *, now: datetime, limit: int = PASS_LIMIT) 
             select(LeadKommoModel.id)
             .where(
                 LeadKommoModel.state.in_(WORK),
+                LeadKommoModel.kommo_lead_id.is_(None),
                 LeadKommoModel.due_at <= now,
                 or_(LeadKommoModel.claimed_at.is_(None), LeadKommoModel.claimed_at < stale),
             )
@@ -186,61 +189,71 @@ async def process(
     *,
     now: datetime | None = None,
 ) -> dict[str, object]:
-    """Задача: сделка через шлюз. Отказ шлюза — состояние и тревога, а не исключение; исключение —
-    чужой сбой (база, ошибка кода): захват снимается, очередь повторит задачу. Коммитит."""
+    """Решение о передаче принимается под блокировкой. Исход фиксируется до тревоги."""
     at = now or datetime.now(UTC)
-    row = await _claim(session, row_id, at)
+    notice = None
     try:
-        if row.state in WORK:
-            await _write(session, row, kommo, alert, State(row.state), at)
-        row.claimed_at = None
+        row = await _claim(session, row_id, at)
+        if row.state in WORK and row.kommo_lead_id is None:
+            notice = await _write(session, row, kommo, State(row.state), at)
+            row.claimed_at = None
+        result: dict[str, object] = {
+            "lead_kommo": row_id,
+            "state": row.state,
+            "kommo_lead_id": row.kommo_lead_id,
+        }
         await session.commit()
     except Exception:
-        await _release_after_failure(session, row_id)
+        await session.rollback()
         raise
-    return {"lead_kommo": row_id, "state": row.state, "kommo_lead_id": row.kommo_lead_id}
+    if notice:
+        await alert(notice)
+    return result
 
 
 async def _write(
     session: AsyncSession,
     row: LeadKommoModel,
     kommo: KommoClient,
-    alert: Alert,
     before: State,
     at: datetime,
-) -> None:
-    """Сделка по карточке лида; номер — в строку сразу. Отказ — состояние и тревога при смене."""
+) -> str | None:
+    """Фиксируем намерение до вызова шлюза. Возвращаем текст тревоги для отправки после коммита."""
     lead = await new_lead(session, row)
     if lead is None:
         _refused(
             row, State.FAILED, "ответ больше не лид (в отказе или не ответ человека) — не передаём"
         )
-        return
+        return None
     row.attempts += 1
+    row.claimed_at = at
+    _refused(row, State.UNCONFIRMED, "Нет подтверждённого результата. Нужна сверка с Kommo.")
+    await session.commit()
     try:
         created = await kommo.create_complex_lead(lead)
     except KommoError as exc:
         state = _refusal_state(exc)
         _refused(row, state, f"Kommo: {exc}")
+        if state is State.RETRY:
+            row.due_at = at + timedelta(seconds=sales_cfg.HANDOFF_RETRY_SEC)
         logger.warning(
             "лиды: Kommo не принял лид рекламодателя",
             extra={"lead_kommo": row.id, "thread_id": row.thread_id, "state": state.value},
         )
         if state is not before:
-            await alert(marked(f"{headline(row)}: {_alert_words(state, exc)}", REFUSALS[state]))
-        return
+            return marked(f"{headline(row)}: {_alert_words(state, exc)}", REFUSALS[state])
+        return None
     row.kommo_lead_id, row.state, row.done_at = created.id, State.DONE.value, at
     row.due_at, row.last_error = None, None
     logger.info(
         "лиды: сделка в Kommo заведена", extra={"lead_kommo": row.id, "kommo_lead_id": created.id}
     )
     if before is State.RETRY:
-        await alert(
-            marked(
-                f"{headline(row)}: сделка заведена после повтора, попыток — {row.attempts}",
-                RECOVERED,
-            )
+        return marked(
+            f"{headline(row)}: сделка заведена после повтора, попыток — {row.attempts}",
+            RECOVERED,
         )
+    return None
 
 
 async def new_lead(session: AsyncSession, row: LeadKommoModel) -> NewLead | None:
@@ -308,13 +321,12 @@ def _refused(row: LeadKommoModel, state: State, words: str) -> None:
 
 
 def _refusal_state(exc: KommoError) -> State:
-    """Класс отказа клиента → состояние. Потерянный ответ и ответ без номера — сделка могла
-    создаться, а поиска у шлюза нет: `unconfirmed`, как у продаж (`handoff_kommo._after_lost_answer`)."""
+    """Повтор разрешён только при известной недоставке или явном отказе клиента."""
     if isinstance(exc, KommoUnavailableError):
         return State.RETRY
-    if isinstance(exc, (KommoUnconfirmedError, KommoFormatError)):
-        return State.UNCONFIRMED
-    return State.FAILED
+    if isinstance(exc, KommoRefusedError):
+        return State.FAILED
+    return State.UNCONFIRMED
 
 
 def _alert_words(state: State, exc: KommoError) -> str:
@@ -327,38 +339,13 @@ def _alert_words(state: State, exc: KommoError) -> str:
 
 
 async def _claim(session: AsyncSession, row_id: int, now: datetime) -> LeadKommoModel:
-    """Захватить строку. Занята живой задачей — `LeadKommoBusyError`; нет — `LeadKommoGoneError`."""
-    stale = now - timedelta(seconds=sales_cfg.HANDOFF_CLAIM_SEC)
-    taken = await session.scalar(
-        update(LeadKommoModel)
-        .where(
-            LeadKommoModel.id == row_id,
-            or_(LeadKommoModel.claimed_at.is_(None), LeadKommoModel.claimed_at < stale),
-        )
-        .values(claimed_at=now)
-        .returning(LeadKommoModel.id)
-    )
-    await session.commit()
-    row = await session.get(LeadKommoModel, row_id, populate_existing=True)
+    """Сериализуем решение с кнопкой повтора и другими задачами одной переписки."""
+    row = await session.get(LeadKommoModel, row_id, populate_existing=True, with_for_update=True)
     if row is None:
         raise LeadKommoGoneError(f"строки лида в Kommo №{row_id} нет — делать нечего")
-    if taken is None:
-        raise LeadKommoBusyError(f"строку лида в Kommo №{row_id} держит другая задача — позже")
+    if row.state in WORK and row.claimed_at is not None:
+        # Старая версия могла отправить запрос, оставив только время захвата.
+        if row.claimed_at >= now - timedelta(seconds=sales_cfg.HANDOFF_CLAIM_SEC):
+            raise LeadKommoBusyError(f"строку лида в Kommo №{row_id} держит другая задача — позже")
+        _refused(row, State.UNCONFIRMED, "Прерванная передача. Нужна сверка с Kommo.")
     return row
-
-
-async def _release_after_failure(session: AsyncSession, row_id: int) -> None:
-    """Снять захват после чужого сбоя; не вышло — строка в журнал, исходная причина всё равно
-    поднимается выше, а захват истечёт сам."""
-    try:
-        if session.in_transaction():
-            await session.rollback()
-        await session.execute(
-            update(LeadKommoModel).where(LeadKommoModel.id == row_id).values(claimed_at=None)
-        )
-        await session.commit()
-    except SQLAlchemyError as exc:
-        logger.error(  # noqa: TRY400 — исходную трассировку поднимет вызывающий
-            "лиды: захват строки Kommo не снят — истечёт сам",
-            extra={"lead_kommo": row_id, "error": str(exc)},
-        )
