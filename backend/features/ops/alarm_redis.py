@@ -12,6 +12,7 @@ from enum import Enum, auto
 
 from redis import Redis
 from redis.backoff import NoBackoff
+from redis.client import Pipeline
 from redis.exceptions import ExecAbortError, RedisError, WatchError
 from redis.retry import Retry
 
@@ -98,6 +99,25 @@ class Changes:
     release: Mapping[str, str]
     escalations: Set[str]
 
+    def writable(
+        self, held: Mapping[str, str], sending: Mapping[str, str]
+    ) -> tuple[set[str], set[str]]:
+        """Снять можно только свой резерв с совпадающим владельцем в обеих фазах."""
+        owned = {
+            code
+            for code, owner in self.release.items()
+            if held.get(code) == owner and sending.get(code) == owner
+        }
+        if self.release.keys() - owned:
+            logger.warning("лента тревог: сменился владелец резерва")
+        changed = {
+            code
+            for code in self.changed
+            if code in owned
+            or (code not in self.release and code not in held and code not in sending)
+        }
+        return changed, owned
+
 
 @dataclass(frozen=True, slots=True)
 class Store:
@@ -114,6 +134,13 @@ class Store:
         """После перехода в эту фазу истечение срока требует сверки."""
         return f"{self.pending}:sending"
 
+    def _can_claim(self, pipe: Pipeline, code: str, *, known_here: bool, closing: bool) -> bool:
+        """Под WATCH сверить состояние тревоги и уже подтверждённое повышение."""
+        known = pipe.hget(self.key, code)
+        if (known is not None) != known_here:
+            return False
+        return closing or known is None or pipe.hget(self.escalated, code) is None
+
     def claim(
         self, code: str, owner: str, *, known_here: bool, closing: bool, now: datetime
     ) -> Claim:
@@ -129,14 +156,7 @@ class Store:
                     blocked = _reservation_state(held, sending, now)
                     if blocked is not None:
                         return blocked
-                    known = pipe.hget(self.key, code)
-                    if (known is not None) != known_here:
-                        return Claim.BUSY
-                    if (
-                        not closing
-                        and known is not None
-                        and pipe.hget(self.escalated, code) is not None
-                    ):
+                    if not self._can_claim(pipe, code, known_here=known_here, closing=closing):
                         return Claim.BUSY
                     pipe.multi()
                     if held is not None:
@@ -180,12 +200,7 @@ class Store:
                 type(exc).__name__,
             )
             return False
-        if not isinstance(reply, list) or len(reply) != len(owners) + 1:
-            return False
-        return all(
-            isinstance(value, (str, bytes)) and _text(value) == owner
-            for value, owner in zip(reply[1:], owners.values(), strict=True)
-        )
+        return _send_confirmed(reply, owners)
 
     def read(
         self,
@@ -248,41 +263,40 @@ class Store:
                 held = {_text(k): _text(v) for k, v in _pairs(raw)}
                 sending = {_text(k): _text(v) for k, v in _pairs(active)}
                 pipe.multi()
-            owned = {
-                code
-                for code, owner in changes.release.items()
-                if held.get(code) == owner and sending.get(code) == owner
-            }
-            if changes.release.keys() - owned:
-                logger.warning("лента тревог: сменился владелец резерва")
-            changed = {
-                code
-                for code in changes.changed
-                if code in owned
-                or (code not in changes.release and code not in held and code not in sending)
-            }
-            titles = {code: changes.told[code] for code in changed if code in changes.told}
-            notes = {
-                code: _dumped(changes.notes[code])
-                for code in titles
-                if changes.notes[code] != Note()
-            }
-            if titles:
-                pipe.hset(self.key, mapping=titles)
-            if notes:
-                pipe.hset(self.noted, mapping=notes)
-            if escalated := changes.escalations & titles.keys():
-                pipe.hset(self.escalated, mapping=dict.fromkeys(escalated, "1"))
-            if gone := changed - titles.keys():
-                pipe.hdel(self.key, *gone)
-                pipe.hdel(self.escalated, *gone)
-            if unnoted := changed - notes.keys():
-                pipe.hdel(self.noted, *unnoted)
+            changed, owned = changes.writable(held, sending)
+            self._queue_changes(pipe, changes, changed)
             if owned:
                 pipe.hdel(self.pending, *owned)
                 pipe.hdel(self.sending, *owned)
             pipe.execute()
         return True
+
+    def _queue_changes(self, pipe: Pipeline, changes: Changes, changed: set[str]) -> None:
+        """Поставить запись состояния в ту же транзакцию, что и снятие резервов."""
+        titles = {code: changes.told[code] for code in changed if code in changes.told}
+        by_code = changes.notes
+        notes = {code: _dumped(by_code[code]) for code in titles if by_code[code] != Note()}
+        if titles:
+            pipe.hset(self.key, mapping=dict(titles.items()))
+        if notes:
+            pipe.hset(self.noted, mapping=dict(notes.items()))
+        if escalated := changes.escalations & titles.keys():
+            pipe.hset(self.escalated, mapping=dict.fromkeys(escalated, "1"))
+        if gone := changed - titles.keys():
+            pipe.hdel(self.key, *gone)
+            pipe.hdel(self.escalated, *gone)
+        if unnoted := changed - notes.keys():
+            pipe.hdel(self.noted, *unnoted)
+
+
+def _send_confirmed(reply: object, owners: Mapping[str, str]) -> bool:
+    """Проверить все ответы чтения владельцев после записи фазы отправки."""
+    if not isinstance(reply, list) or len(reply) != len(owners) + 1:
+        return False
+    return all(
+        isinstance(value, (str, bytes)) and _text(value) == owner
+        for value, owner in zip(reply[1:], owners.values(), strict=True)
+    )
 
 
 def _claim_result(reply: object, owner: str) -> Claim:
