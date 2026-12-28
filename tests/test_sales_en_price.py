@@ -119,6 +119,44 @@ async def test_en_price_question_builds_one_brief_even_on_replay(
     assert await session.scalar(outgoing) is None
 
 
+@pytest.mark.parametrize("suffix", ["", " for the full package."])
+def test_price_ending_exactly_at_fact_limit(suffix: str) -> None:
+    assert facts.MAX_FACT_CHARS == 1500
+    amount = "$5000"
+    prefix = "x" * (1500 - len(amount) - 1) + " "
+    complete = prefix + amount
+    assert len(complete) == 1500
+    result = facts._cut(complete + suffix)
+    assert result == complete + ("…" if suffix else "")
+    assert reading.amounts_in(result) == {Decimal("5000")}
+    assert reading.numbers_in(result) == {Decimal("5000")}
+
+
+@pytest.mark.parametrize("offset", [0, 1])
+def test_price_starting_after_fact_limit(offset: int) -> None:
+    assert facts.MAX_FACT_CHARS == 1500
+    prefix = "x" * 1499 + " "
+    text = prefix + " " * offset + "$5000 for the full package."
+    assert text.index("$") == 1500 + offset
+    result = facts._cut(text)
+    assert result == prefix.rstrip() + "…"
+    assert not reading.amounts_in(result)
+    assert not reading.numbers_in(result)
+
+
+@pytest.mark.parametrize("amount", ["$5000", "$1,250", "$1 250", "$1\u202f250", "$50.75"])
+def test_price_crossing_fact_limit_leaves_no_partial_number(amount: str) -> None:
+    assert facts.MAX_FACT_CHARS == 1500
+    prefix = "x" * (1500 - len(amount)) + " "
+    text = prefix + amount
+    assert len(text) == 1501
+    assert text[:1500].endswith(amount[:-1])
+    result = facts._cut(text)
+    assert result == prefix.rstrip() + "…"
+    assert not reading.amounts_in(result)
+    assert not reading.numbers_in(result)
+
+
 async def test_en_price_cut_does_not_authorize_a_partial_amount(
     session: AsyncSession, llm: Plug
 ) -> None:
