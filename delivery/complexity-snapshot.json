@@ -3897,7 +3897,7 @@
       "worst": "refer:96"
     },
     "backend/features/sales/replies.py": {
-      "lines": 493,
+      "lines": 495,
       "complexity": 8,
       "worst": "handle:197"
     },
@@ -3912,9 +3912,14 @@
       "worst": "temper:294"
     },
     "backend/features/sales/reply_routes.py": {
-      "lines": 132,
+      "lines": 144,
       "complexity": 5,
-      "worst": "decide:101"
+      "worst": "decide:102"
+    },
+    "backend/features/sales/reply_second_look.py": {
+      "lines": 72,
+      "complexity": 6,
+      "worst": "_asks:59"
     },
     "backend/features/sales/reply_sender.py": {
       "lines": 42,
