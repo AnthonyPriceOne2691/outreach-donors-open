@@ -27,6 +27,7 @@ from sqlalchemy import func, select
 
 from backend.config import outreach as cfg
 from backend.config import sales as sales_cfg
+from backend.features.core import stages
 from backend.features.core.domain import Stage
 from backend.features.core.models.outreach import MessageModel, SenderModel, SendingDomainModel
 from backend.features.core.window import SendWindow
@@ -242,9 +243,28 @@ def _box_row(lane: _Lane, own: Sequence[SenderModel], facts: _Facts) -> LimitRow
     )
 
 
-def _followup_row(lane: _Lane, own: Sequence[SenderModel], facts: _Facts) -> LimitRow:
-    """Добивки с одного ящика: свои потолки, часовой и суточный, — дневной лимит первых писем их
-    не считает. Выбрано — у самого занятого ящика, как в строке ящика: потолок у каждого свой."""
+async def _followup_row(
+    session: AsyncSession, lane: _Lane, own: Sequence[SenderModel], facts: _Facts
+) -> LimitRow:
+    """Суточный предел берём из политики этапа тем же правилом, что и при отправке.
+
+    Часовой предел общий. Выбрано — у самого занятого ящика этапа.
+    """
+    hourly_source = ".env OUTREACH_FOLLOWUP_PER_SENDER_PER_HOUR"
+    daily: int | None
+    try:
+        policy = await stages.mail_policy(session, lane.stage, "Лимит добивок с ящика")
+    except stages.SalesNotConnectedError:
+        daily = None
+        daily_source = "политика этапа недоступна"
+    else:
+        cap = policy.followup_per_sender_per_day
+        daily = followup_caps.daily_cap(cap)
+        daily_source = (
+            "OUTREACH_FOLLOWUP_PER_SENDER_PER_DAY"
+            if cap is None
+            else "политика этапа MailPolicy.followup_per_sender_per_day"
+        )
     return replace(
         BLANK,
         key=f"{lane.prefix}.followup",
@@ -255,16 +275,18 @@ def _followup_row(lane: _Lane, own: Sequence[SenderModel], facts: _Facts) -> Lim
         unit=UNIT,
         per_session=cfg.FOLLOWUP_PER_SENDER_PER_HOUR,
         session_hours=1,
-        per_day=cfg.FOLLOWUP_PER_SENDER_PER_DAY,
+        per_day=daily,
         used_day=max((facts.chained.get(box.id, 0) for box in own), default=0),
         cost_note=COST_NOTE,
         now=_joined(
             "В лимит первых писем не входят: свой час и свои сутки",
-            "Сверх суточного потолка добивка ждёт завтра",
+            "Суточный предел неизвестен, политика этапа недоступна"
+            if daily is None
+            else "Сверх суточного потолка добивка ждёт завтра",
             "Выбрано — самый занятый ящик",
             NEVER,
         ),
-        source=".env OUTREACH_FOLLOWUP_PER_SENDER_PER_HOUR, OUTREACH_FOLLOWUP_PER_SENDER_PER_DAY",
+        source=f"{hourly_source}, {daily_source}",
     )
 
 
@@ -274,7 +296,7 @@ async def _lane_rows(session: AsyncSession, lane: _Lane, facts: _Facts) -> list[
     return [
         _first_row(lane, own, found, facts),
         _box_row(lane, own, facts),
-        _followup_row(lane, own, facts),
+        await _followup_row(session, lane, own, facts),
     ]
 
 
