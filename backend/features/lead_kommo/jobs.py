@@ -1,9 +1,10 @@
 """Задача лида рекламодателя в Kommo (`handoff.py`): очередь продаж, своя сессия и свой httpx.
 
 Очередь продаж (`worker-sales`), а не быстрая: сеть и учётка шлюза Kommo — там же, где у передачи лидов
-продаж. Повтор, когда шлюз не ответил, — проход по расписанию (`retry_pass`, круг повторов процесса
-разбора `workers/reaper.retry_handoffs`); чужой сбой (база, Redis) — повтор очереди (`with_retries`);
-постоянный отказ — итог задачи, а не повтор.
+продаж. Подтверждённую временную недоставку повторяет проход по расписанию (`retry_pass`).
+При сбое базы очередь может повторить задачу. Перед отправкой `handoff.process` фиксирует попытку
+и состояние `unconfirmed`. Повтор задачи перечитывает его и оставляет передачу на сверку.
+Постоянный отказ требует исправления причины.
 
 **Учётка — шлюза продаж, тег — свой** (`lead_gateway`): воронка, этап и источник те же, что у лидов
 продаж. Модуль продаж здесь только читается: его правка — их работа.
@@ -133,8 +134,8 @@ async def retry_pass(*, now: datetime | None = None) -> list[int]:
     if not enabled():
         return []
     engine = create_async_engine(storage.DSN)
-    factory = async_sessionmaker(engine, expire_on_commit=False)
     try:
+        factory = async_sessionmaker(engine, expire_on_commit=False)
         async with factory() as session:
             rows = await due(session, now=now or datetime.now(UTC))
     finally:
@@ -155,12 +156,17 @@ async def retry_pass(*, now: datetime | None = None) -> list[int]:
 
 
 async def run(row_id: int) -> dict[str, object]:
-    """Одна строка: своя сессия и свой httpx на задачу."""
+    """Каждый запуск перечитывает строку в собственной сессии.
+
+    При аварии закрытие сессии откатывает только незавершённую транзакцию.
+    Зафиксированная до отправки попытка остаётся видна следующей задаче.
+    """
     engine = create_async_engine(storage.DSN)
-    factory = async_sessionmaker(engine, expire_on_commit=False)
     try:
+        factory = async_sessionmaker(engine, expire_on_commit=False)
         async with _http() as http, factory() as session:
-            return await process(session, row_id, lead_client(http), send_alert)
+            client = lead_client(http)
+            return await process(session, row_id, client, send_alert)
     finally:
         await engine.dispose()
 

@@ -42,7 +42,10 @@ import json
 import logging
 import re
 import unicodedata
-from collections.abc import Sequence
+from collections import Counter
+from collections.abc import AsyncIterator, Sequence
+from contextlib import asynccontextmanager
+from contextvars import ContextVar
 from dataclasses import dataclass
 from typing import Any
 
@@ -51,6 +54,38 @@ from backend.shared.quote import MIN_QUOTE_WORDS, quote_words, unlabeled
 from backend.shared.text import normalize
 
 logger = logging.getLogger(__name__)
+
+_FACT_WARNING = "судья рекламодателей: факты строки суда не той формы"
+_skipped_rows: ContextVar[dict[int, str] | None] = ContextVar("judge_skipped_rows", default=None)
+
+
+@asynccontextmanager
+async def fact_warning_scope(*, reuse: bool = False) -> AsyncIterator[None]:
+    """Одна сводка за проход. Вложенное чтение пересчёта использует счётчик команды."""
+    if reuse and _skipped_rows.get() is not None:
+        yield
+        return
+    skipped: dict[int, str] = {}
+    token = _skipped_rows.set(skipped)
+    try:
+        yield
+    finally:
+        _skipped_rows.reset(token)
+        if skipped:
+            logger.warning(
+                _FACT_WARNING,
+                extra={"skipped": len(skipped), "reasons": dict(Counter(skipped.values()))},
+            )
+
+
+def _warn_fact(row_id: int | None, reason: str) -> None:
+    """В сводке строка учитывается один раз. Без номера объединять чтения нельзя."""
+    skipped = _skipped_rows.get()
+    if skipped is not None and row_id is not None:
+        skipped.setdefault(row_id, reason)
+        return
+    logger.warning(_FACT_WARNING, extra={"skipped": 1, "reasons": {reason: 1}})
+
 
 #: Признаки анкора — по нашей строке анкора: цитата статьи им не нужна.
 ANCHOR_FLAGS = ("money_anchor", "keyword_anchor", "brand_anchor")
@@ -177,17 +212,17 @@ class LinkFacts:
         return {key: value for key, value in body.items() if key not in SECOND_KEYS}
 
     @classmethod
-    def from_json(cls, data: object) -> LinkFacts | None:
+    def from_json(cls, data: object, *, row_id: int | None = None) -> LinkFacts | None:
         """Факты из строки суда; не той формы (правили руками, старая версия фактов) — `None`, громко
         в лог: модель спросят снова, а не решат по обломку."""
         if not isinstance(data, dict):
-            logger.warning("судья рекламодателей: факты строки суда не той формы")
+            _warn_fact(row_id, "факты не объект")
             return None
         # Строка суда до общего ответа модели — без него: совет по ней ставит одна таблица.
         ours = (*CODE_FLAGS, *SECOND_KEYS)
         said = {"verdict": ""} | {k: v for k, v in data.items() if k not in ours}
-        if _broken(said) is not None:
-            logger.warning("судья рекламодателей: факты строки суда не той формы")
+        if reason := _broken(said, stored=True):
+            _warn_fact(row_id, reason)
             return None
         code: dict[str, Any] = {key: bool(data.get(key)) for key in CODE_FLAGS}
         # Строка без второго круга — без его полей; не строка (правили руками) — как без него.
@@ -213,15 +248,18 @@ def _same_owner(donor_host: str, home: Sequence[str]) -> bool:
     return re.search(rf"(?<![a-z0-9]){re.escape(name)}(?![a-z0-9])", text) is not None
 
 
-def _broken(body: dict[str, Any]) -> str | None:
-    """Почему объект — не ответ строгой формы, словами; `None` — форма та."""
+def _broken(body: dict[str, Any], *, stored: bool = False) -> str | None:
+    """В диагностике сохранённых фактов допустимы только имена полей из схемы."""
+    prefix = "" if stored else "в ответе модели "
     if missing := [key for key in KEYS if key not in body]:
-        return f"в ответе модели нет поля «{missing[0]}»"
-    if extra := sorted(key for key in body if key not in KEYS):
-        return f"в ответе модели лишнее поле «{str(extra[0])[:40]}»"
+        return f"{prefix}нет поля «{missing[0]}»"
+    if extra := [key for key in body if key not in KEYS]:
+        if stored:
+            return "лишнее поле"
+        return f"в ответе модели лишнее поле «{str(min(extra))[:40]}»"
     for key, kind in _TYPES.items():
         if not isinstance(body[key], kind):
-            return f"в ответе модели поле «{key}» не того типа"
+            return f"{prefix}поле «{key}» не того типа"
     return None
 
 

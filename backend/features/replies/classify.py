@@ -316,6 +316,28 @@ def _service_promise(incoming: Incoming, body: str) -> bool:
     )
 
 
+def _support_notice(incoming: Incoming, body: str, pattern: re.Pattern[str]) -> bool:
+    """Короткое самостоятельное уведомление службы без содержательного дополнения."""
+    if incoming.has_price_file or _flat_length(body) > PROMISE_MAX_CHARS:
+        return False
+    text = body.strip()
+    if pattern is ticket_phrases.SUPPORT_SURVEY_RE:
+        text = ticket_phrases.SURVEY_LINK_RE.sub("", text)
+    return pattern.fullmatch(text.rstrip(".!? \t\r\n")) is not None
+
+
+def _support_receipt(incoming: Incoming, body: str) -> bool:
+    return _support_notice(incoming, body, ticket_phrases.SUPPORT_RECEIPT_RE)
+
+
+def _support_delay(incoming: Incoming, body: str) -> bool:
+    return _support_notice(incoming, body, ticket_phrases.SUPPORT_DELAY_RE)
+
+
+def _support_survey(incoming: Incoming, body: str) -> bool:
+    return _support_notice(incoming, body, ticket_phrases.SUPPORT_SURVEY_RE)
+
+
 def _chat_rating(incoming: Incoming, body: str) -> bool:
     """Оценка разговора в чате поддержки — письмо из одной строки."""
     return (
@@ -344,6 +366,9 @@ _SERVICE_PHRASES: tuple[_Check, ...] = (
     _absent_in_text,
     _ticket_receipt,
     _service_promise,
+    _support_receipt,
+    _support_delay,
+    _support_survey,
     _chat_rating,
 )
 
@@ -415,6 +440,9 @@ RULES: tuple[tuple[str, ReplyKind, _Check], ...] = (
     ("автоответчик по тексту", ReplyKind.AUTO_REPLY, _absent_in_text),
     ("подтверждение заявки", ReplyKind.AUTO_REPLY, _ticket_receipt),
     ("служба обещает ответить", ReplyKind.AUTO_REPLY, _service_promise),
+    ("приём обращения службой поддержки", ReplyKind.AUTO_REPLY, _support_receipt),
+    ("задержка обработки обращения", ReplyKind.AUTO_REPLY, _support_delay),
+    ("опрос удовлетворённости поддержкой", ReplyKind.AUTO_REPLY, _support_survey),
     ("оценка разговора", ReplyKind.AUTO_REPLY, _chat_rating),
     ("письмо из знаков препинания", ReplyKind.AUTO_REPLY, _only_punctuation),
     ("письмо робота без суммы и файла", ReplyKind.AUTO_REPLY, _robot_without_file),

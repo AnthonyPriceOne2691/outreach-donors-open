@@ -63,7 +63,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from backend.features.core import stages, window
 from backend.features.core.domain import MessageStatus, Stage
 from backend.features.core.models.domain import DomainModel
-from backend.features.core.models.outreach import CampaignModel, MessageModel
+from backend.features.core.models.outreach import CampaignModel, MessageModel, SenderModel
 from backend.features.core.stages import SALES_NOT_CONNECTED, SalesNotConnectedError
 from backend.features.letters import (
     compose,
@@ -369,7 +369,21 @@ class Chain:
 
     async def day_wait(self, sender_id: int) -> timedelta | None:
         """Ящик выбрал суточный потолок добивок — сколько ждать до завтра; `None` — не выбрал."""
-        return await followup_caps.wait(self._session, sender_id, self.moment())
+        rule = self._rest.by_box.get(sender_id) if self._rest is not None else None
+        if rule is None:
+            # Отдельный вызов Chain без предварительной загрузки ящиков.
+            stage = await self._session.scalar(
+                select(SenderModel.stage).where(SenderModel.id == sender_id)
+            )
+            policy = (
+                stages.CURRENT
+                if stage is None
+                else await stages.mail_policy(self._session, stage, "Суточный лимит добивок")
+            )
+            cap = policy.followup_per_sender_per_day
+        else:
+            cap = rule.cap
+        return await followup_caps.wait(self._session, sender_id, self.moment(), cap=cap)
 
     async def _host(self, domain_id: int) -> str:
         host = await self._session.scalar(
@@ -390,6 +404,20 @@ class Chain:
 DEFERRED = 1000
 
 
+async def _followup_policies(session: AsyncSession) -> dict[Stage, stages.MailPolicy]:
+    """Получить правила до захвата. При отказе моста сроки Продаж остаются целыми."""
+    what = "Правила добивок"
+    policies: dict[Stage, stages.MailPolicy] = {}
+    for stage in template.CHAINED:
+        policies[stage] = await stages.mail_policy(session, stage, what)
+    if await stages.sales_connected(session):
+        try:
+            policies[Stage.SALES] = await stages.mail_policy(session, Stage.SALES, what)
+        except SalesNotConnectedError as exc:
+            logger.warning("добивки: проход без продаж — %s", exc)
+    return policies
+
+
 async def send_due(
     session: AsyncSession,
     *,
@@ -406,10 +434,10 @@ async def send_due(
     потолки ящика) в него не идут — до `deferred` за проход: 17.11.2026 добивки вне окна шли малыми
     порциями в минуту, и сторож назвал ящики молчащими. С ящика — не больше добивки за проход
     и пауза `gaps` после его последнего письма (по умолчанию — из настроек, `followup_pace.py`)."""
-    # Продажи — только подключённые: иначе срок их добивки цел и назван вслух.
-    sales = (Stage.SALES,) if await stages.sales_connected(session) else ()
-    found = gaps or followup_pace.gaps()
-    rest = await followup_pace.Rest.load(session, now or datetime.now(UTC), found)
+    policies = await _followup_policies(session)
+    sales = (Stage.SALES,) if Stage.SALES in policies else ()
+    moment = now or datetime.now(UTC)
+    rest = await followup_pace.Rest.load(session, moment, gaps, policies=policies)
     chain = Chain(session, now=now, extra=sales, rest=rest)
     postman = Sending(session, transport, now=now)
     report = PassReport()

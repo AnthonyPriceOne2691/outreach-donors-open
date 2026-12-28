@@ -16,8 +16,8 @@
 подошедшие к тому же часу идут вперемешку с ними (стенд 11.11.2026: большая часть писем вторника —
 перенесённые). Сутки — по UTC, письмо «в полёте» в счёте — как у дневного лимита первых писем
 (`repository.sent_today`): два счёта одного ящика не расходятся в правилах. Перезапрос цены в
-суточный потолок не входит: он уже в дневном лимите первых писем. Потолок один для ящиков всех
-направлений: почтовая платформа у них общая, и всплеск с любого ящика бьёт по той же репутации.
+суточный потолок не входит: он уже в дневном лимите первых писем. Этап может задать собственный
+суточный потолок через `MailPolicy`. Часовой потолок остаётся общим.
 
 Одно правило у прохода добивок (`letters/followup_pace.waits`), у перезапроса цены
 (`letters/recheck_facts.py`), у плана рассылки (`letters/forecast_plan.Chains`) и у панели лимитов
@@ -67,6 +67,25 @@ async def this_hour_of(session: AsyncSession, sender_id: int, now: datetime) -> 
     return int(total or 0)
 
 
+async def hourly_history(
+    session: AsyncSession, now: datetime, boxes: set[int]
+) -> dict[int, list[datetime]]:
+    """Время писем часового счёта для прогноза по тем же условиям, что у this_hour_of."""
+    if not boxes:
+        return {}
+    rows = await session.execute(
+        select(MessageModel.sender_id, MessageModel.sent_at)
+        .where(MessageModel.sender_id.in_(boxes), in_hourly_lane())
+        .where(MessageModel.sent_at >= now - HOUR)
+        .order_by(MessageModel.sent_at)
+    )
+    history: dict[int, list[datetime]] = {}
+    for box, sent_at in rows.tuples():
+        if box is not None and sent_at is not None:
+            history.setdefault(box, []).append(sent_at)
+    return history
+
+
 def day_start(moment: datetime) -> datetime:
     """Начало суток счёта писем: сутки — по UTC, как и всё остальное время в базе."""
     return datetime.combine(moment.date(), time.min, tzinfo=UTC)
@@ -102,10 +121,18 @@ async def today_of(session: AsyncSession, sender_id: int, now: datetime) -> int:
     return int(total or 0)
 
 
-async def wait(session: AsyncSession, sender_id: int, now: datetime) -> timedelta | None:
+def daily_cap(cap: int | None) -> int:
+    """Суточный предел этапа для прохода и прогноза. Ноль удерживает все добивки."""
+    return cfg.FOLLOWUP_PER_SENDER_PER_DAY if cap is None else cap
+
+
+async def wait(
+    session: AsyncSession, sender_id: int, now: datetime, cap: int | None = None
+) -> timedelta | None:
     """Сколько ждать добивке этого ящика из-за суточного потолка — до начала следующих суток;
     `None` — потолок не выбран. Ноль в настройке держит все добивки: так их останавливают, не
     теряя сроков."""
-    if await today_of(session, sender_id, now) < cfg.FOLLOWUP_PER_SENDER_PER_DAY:
+    limit = daily_cap(cap)
+    if limit > 0 and await today_of(session, sender_id, now) < limit:
         return None
     return day_start(now) + DAY - now
