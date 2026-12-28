@@ -34,7 +34,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from backend.features.core.models.advertiser import AdvertiserJudgementModel
 from backend.features.crawl.judge_client import PROMPT_VERSION, prompt_print
-from backend.features.crawl.judge_facts import LinkFacts
+from backend.features.crawl.judge_facts import LinkFacts, fact_warning_scope
 from backend.features.crawl.judge_rules import (
     CARD_FACT,
     RULES,
@@ -181,7 +181,7 @@ async def known(
     if row is None:
         return None
     body, table, number, advice, rule = row
-    facts = LinkFacts.from_json(body)
+    facts = LinkFacts.from_json(body, row_id=number)
     return Known(facts, table, number, advice, rule) if facts is not None else None
 
 
@@ -240,6 +240,7 @@ async def remember(
     )
 
 
+@fact_warning_scope(reuse=True)
 async def _outdated(
     session: AsyncSession, rules: tuple[Rule, ...], version: str, ids: list[int] | None = None
 ) -> list[tuple[int, str, Ruled]]:
@@ -267,7 +268,7 @@ async def _outdated(
     catalogs = Catalogs(session)
     found: list[tuple[int, str, Ruled]] = []
     for number, donor, *print_, table, advice, rule, body in rows:
-        facts = LinkFacts.from_json(body)
+        facts = LinkFacts.from_json(body, row_id=number)
         if facts is None:
             continue
         ruled = advise(facts, rules, catalog_donor=await catalogs.at(Cohort(*print_), donor))
