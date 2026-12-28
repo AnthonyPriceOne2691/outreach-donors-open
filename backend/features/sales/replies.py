@@ -218,7 +218,9 @@ class SalesReplies:
         )
         if isinstance(found, Unanswered):
             return replace(self._unanswered(reply, found), **_forwarded(reply, again))
-        decision, referred = await self._follow(reply, found, decide(found, self._threshold))
+        decision, referred = await self._follow(
+            reply, found, decide(found, self._threshold, text=reply.raw_body)
+        )
         decision, no_draft = await self._no_draft(reply, found, decision)
         reply.model_parse = self._record(snapshot(found, model=self._classifier.model), decision)
         reply.confidence = found.confidence
