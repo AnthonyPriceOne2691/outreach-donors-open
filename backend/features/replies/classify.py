@@ -309,7 +309,7 @@ def _service_promise(incoming: Incoming, body: str) -> bool:
     if ticket_phrases.TICKET_RECEIPT_RE.search(body) and ticket_phrases.ANSWER_LATER_RE.search(
         body
     ):
-        return True
+        return _receipt_context(body)
     # Лицо службы и срок — одной фразой: «Our support team uses a similar tool. We'll get back to
     # you within 2 weeks» — интерес человека, а не подтверждение (ревью продаж 25.11.2026).
     return any(

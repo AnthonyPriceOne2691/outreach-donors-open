@@ -210,3 +210,46 @@ def test_receipt_does_not_hide_personal_details(text: str) -> None:
     got = classify.classify(_letter("Re: [#76543]", text))
     assert got.kind is ReplyKind.HUMAN, got.rule
     assert classify.stops_chain(got.kind)
+
+
+@pytest.mark.parametrize("subject", ["Re: [#76543]", "Re: Calendar"])
+@pytest.mark.parametrize("lang", phrases.LANGUAGES)
+def test_receipt_with_personal_addition_and_deadline(subject: str, lang: str) -> None:
+    receipt, _, own, _, _, promise, _, _ = EXAMPLES[lang]
+    for text in (f"{receipt} {own} {promise}", f"{receipt} {promise} {own}"):
+        got = classify.classify(_letter(subject, text))
+        assert got.kind is ReplyKind.HUMAN, got.rule
+        assert got.reason is None
+        assert classify.stops_chain(got.kind)
+        for stage in Stage:
+            assert outcome.decide(got.kind, stage=stage).needs_review
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "Ваше обращение получено, согласуем дату завтра.",
+        "Ваше обращение получено, перенесли встречу на пятницу.",
+        "We have received your request, Tuesday works for us.",
+        "Ваше обращение получено, согласуем дату завтра. Ответим в течение 48 часов.",
+        "We have received your request, Tuesday works for us. We will reply shortly.",
+    ],
+)
+def test_receipt_keeps_unlisted_personal_continuation(text: str) -> None:
+    got = classify.classify(_letter("Re: [#76543]", text))
+    assert got.kind is ReplyKind.HUMAN, got.rule
+    assert got.reason is None
+    assert classify.stops_chain(got.kind)
+
+
+@pytest.mark.parametrize("lang", phrases.LANGUAGES)
+def test_receipt_and_deadline_without_addition_remain_automatic(lang: str) -> None:
+    receipt, _, _, _, _, promise, _, _ = EXAMPLES[lang]
+    for subject, rule in (
+        ("Re: [#76543]", "подтверждение заявки"),
+        ("Re: Calendar", "служба обещает ответить"),
+    ):
+        got = classify.classify(_letter(subject, f"{receipt} {promise}"))
+        assert got.kind is ReplyKind.AUTO_REPLY, got.rule
+        assert got.rule == rule
+        assert not classify.stops_chain(got.kind)

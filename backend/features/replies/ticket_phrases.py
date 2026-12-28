@@ -413,7 +413,20 @@ _GREETING_RE = re.compile(
 )
 _SERVICE_FOLLOWUP_RE = re.compile(
     r"(?:you\s+will\s+be\s+notified\b|если\s+предложение\s+заинтересует\b|"
-    r"пожалуйста,?\s+оцените\b|please\s+rate\b|your\s+ticket\s+id\b)",
+    r"пожалуйста,?\s+оцените\b|please\s+rate\b|your\s+ticket\s+id\b|"
+    r"your\s+enquiry\s+is\s+important\s+to\s+us\b|in\s+the\s+meantime,?\s+you\s+may\s+find\b|"
+    r"(?:kind\s+regards|cheers),\s+[^.!?]*\bsupport\s+team\b|"
+    r"kind\s+regards,\s+[^.!?]*\bcustomer\s+service\s+team\b|"
+    r"for\s+your\s+security,?\s+please\s+confirm\b|our\s+average\s+response\s+time\b|"
+    r"thank\s+you\s+for\s+your\s+email\b)",
+    re.I,
+)
+_RECEIPT_TAIL_RE = re.compile(
+    r"(?:and\s+a\s+ticket\s+was\s+opened|y\s+será\s+atendida|e\s+retornaremos|"
+    r"в\s+нужный\s+отдел|и\s+зарегистрировано\s+под\s+номером\s+\d+|"
+    r"ответ\s+прид[её]т\s+в\s+ближайшее\s+время|"
+    r"\(#\d+\)\s+based\s+on\s+your\s+email(?:\s+today)?|"
+    r"[№#]?\s*\d{3,}(?:-[a-z]+)?|обслуживания)",
     re.I,
 )
 
@@ -442,12 +455,19 @@ def _service_part(part: str) -> bool:
 
 
 def _service_content(text: str) -> bool:
-    return bool(
-        TICKET_RECEIPT_RE.search(text)
-        or _SERVICE_FOLLOWUP_RE.match(text)
-        or TICKET_NUMBER_RE.fullmatch(text)
-        or ANSWER_LATER_RE.search(text)
-    )
+    if _SERVICE_FOLLOWUP_RE.match(text) or TICKET_NUMBER_RE.fullmatch(text):
+        return True
+    receipt = TICKET_RECEIPT_RE.search(text)
+    if receipt is None:
+        return bool(ANSWER_LATER_RE.search(text))
+    return _service_tail(text[receipt.end() :].strip(" ,;:\t\r\n"))
+
+
+def _service_tail(tail: str) -> bool:
+    """После подтверждения допустимы только служебные уточнения и обещание ответа."""
+    if not tail or _RECEIPT_TAIL_RE.fullmatch(tail):
+        return True
+    return bool(TICKET_NUMBER_RE.fullmatch(tail) or ANSWER_LATER_RE.search(tail))
 
 
 def receipt_only(body: str) -> bool:
