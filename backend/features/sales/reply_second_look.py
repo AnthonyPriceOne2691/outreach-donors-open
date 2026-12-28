@@ -15,7 +15,7 @@ from backend.features.sales.agent.reading import without_links
 #: самостоятельную просьбу или запрет. Перечисление действий с общим
 #: отрицанием («do not send and share») оставляем вместе.
 _CLAUSE = re.compile(
-    r"[.!;,\n]+|(?<=\?)(?!\?)|\b(?:but|however|instead|yet)\b"
+    r"[.!;,:()\n\u2013\u2014]+|(?<=\s)-(?=\s)|(?<=\?)(?!\?)|\b(?:but|however|instead|yet)\b"
     r"|\band\b(?=\s+(?:do\s+not|don['’]?t|never|no\s+need\s+to|"
     r"please|kindly|(?:can|could|would|will|should|do)\s+you|"
     r"(?:i|we)(?:['’]d|\s+would)|what|how)\b)",
@@ -65,7 +65,7 @@ def _asks(clause: str) -> bool:
 
 def needs_second_look(text: str) -> bool:
     """Есть ли у лида самостоятельный вопрос или просьба о сведениях."""
-    words = without_links(own_text(text))
+    words = without_links(own_text(text).replace("\uff1f", "?").replace("\u061f", "?"))
     # Перенос внутри отрицательной просьбы не отделяет глагол от отрицания.
     words = _NEGATIVE.sub(lambda match: " ".join(match.group().split()), words)
     return any(_asks(clause) for clause in _CLAUSE.split(words))

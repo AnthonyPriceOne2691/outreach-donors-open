@@ -67,6 +67,32 @@ CLOSED = (
     "Not interested. Please do not name your price.",
 )
 
+EDGE_MANUAL = (
+    "Not now. Don't call me: what is the price?",
+    "Don't send anything yet – how much is it?",
+    "No calls (what are your rates?)",
+    "Don't call me (what are your rates?)",
+    "Do not send brochures – how much is it?",
+    "Do not send brochures—pricing?",
+    "Don't call me - pricing?",
+    "Not now. Price\uff1f",
+    "No thanks. Rates\u061f",
+    "Don't call me: pricing\uff1f",
+    "Do not send anything (rates\u061f)",
+    "Could you not call me\u061f Pricing\uff1f",
+)
+
+EDGE_CLOSED = (
+    "do not send: not interested",
+    "Don't call me – not now.",
+    "Do not send brochures (not interested).",
+    "Could you not send details\uff1f",
+    "Could you not call me\u061f",
+    "Not now.\n> Rates\uff1f",
+    "No thanks.\n> Pricing\u061f",
+    "Do not send: https://demo.example.test/offer?price=1",
+)
+
 REFUSALS = (SalesKind.NOT_INTERESTED, SalesKind.NOT_NOW)
 
 
@@ -76,7 +102,7 @@ def test_balanced_distinct_letters() -> None:
 
 
 @pytest.mark.parametrize("kind", REFUSALS)
-@pytest.mark.parametrize("text", MANUAL)
+@pytest.mark.parametrize("text", MANUAL + EDGE_MANUAL)
 def test_refusal_with_request_waits(kind: SalesKind, text: str) -> None:
     found = KindFound(kind, 0.95, quote="Not now")
     assert needs_second_look(text)
@@ -88,7 +114,7 @@ def test_refusal_with_request_waits(kind: SalesKind, text: str) -> None:
 
 
 @pytest.mark.parametrize("kind", REFUSALS)
-@pytest.mark.parametrize("text", CLOSED)
+@pytest.mark.parametrize("text", CLOSED + EDGE_CLOSED)
 def test_plain_refusal_stays_closed(kind: SalesKind, text: str) -> None:
     found = KindFound(kind, 0.95, quote="No thanks")
     assert not needs_second_look(text)
