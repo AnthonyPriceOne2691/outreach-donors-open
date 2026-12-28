@@ -196,7 +196,8 @@ async def test_parallel_runs_share_only_the_provider_counter() -> None:
 
 
 def _resume_in_worker(
-    site: dfs.Provider, watch: SerpWatch
+    site: dfs.Provider,
+    watch: SerpWatch,
 ) -> tuple[Candidates, int, list[str]]:
     async def resume() -> Candidates:
         return await gather_candidates(dfs._provider(site), ["key"], "us", watch=watch)
