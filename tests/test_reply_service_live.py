@@ -163,3 +163,50 @@ def test_standalone_receipt_and_rating_are_still_automatic(lang: str) -> None:
         assert got.kind is ReplyKind.AUTO_REPLY
         assert got.rule == rule
         assert not classify.stops_chain(got.kind)
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        (
+            "Здравствуйте. Спасибо за письмо, ваше обращение было передано в нужный отдел.\n\n"
+            "Пожалуйста, оцените качество обслуживания\n"
+            "1\n<https://survey.example/rate/1?choice=1>\n"
+            "2\n<https://survey.example/rate/2?choice=2>"
+        ),
+        (
+            "Dear Member, Thanks for contacting Example Support. "
+            "We have received your message and will get back to you as soon as possible. "
+            "Your ticket ID is 76543-A."
+        ),
+    ],
+)
+def test_numbered_receipt_preserves_service_format(text: str) -> None:
+    got = classify.classify(_letter("Re: [#76543]", text))
+    assert got.kind is ReplyKind.AUTO_REPLY
+    assert got.rule == "подтверждение заявки"
+    assert not classify.stops_chain(got.kind)
+
+
+@pytest.mark.parametrize("lang", phrases.LANGUAGES)
+def test_inline_editorial_addition_stays_human(lang: str) -> None:
+    receipt, _, own, _, _, _, _, _ = EXAMPLES[lang]
+    text = f"{receipt.rstrip('.')}, {own}"
+    got = classify.classify(_letter("Re: [#76543]", text))
+    assert got.kind is ReplyKind.HUMAN, got.rule
+    assert got.reason is None
+    assert classify.stops_chain(got.kind)
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "Your request has been received, the draft is approved.",
+        "Ваше обращение получено, согласовали макет.",
+        "Ваше обращение получено.\n\n2\n\nПришлите договор.",
+    ],
+)
+def test_receipt_does_not_hide_personal_details(text: str) -> None:
+    got = classify.classify(_letter("Re: [#76543]", text))
+    assert got.kind is ReplyKind.HUMAN, got.rule
+    assert classify.stops_chain(got.kind)

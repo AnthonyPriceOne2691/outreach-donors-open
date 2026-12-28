@@ -390,7 +390,21 @@ _COLLEAGUE_RE = re.compile(
 )
 # В ссылке на опрос вопросительный знак открывает параметры адреса.
 _WEB_LINK_RE = re.compile(r"<?https?://[^\s<>]+>?", re.I)
+# Вариант оценки состоит из короткой числовой метки и следующей за ней ссылки.
+_RATING_OPTION_RE = re.compile(
+    r"^[ \t]*(?:10|[0-9])[ \t]*\r?\n[ \t]*<?https?://[^\s<>]+>?[ \t]*\r?$",
+    re.I | re.M,
+)
 _PARTS_RE = re.compile(r"(?<=[.!])\s+|\n{2,}")
+_SALUTATION_RE = re.compile(r"^(?:dear\s+\w+|hello|hi),\s+", re.I)
+_INLINE_BUSINESS_RE = re.compile(
+    r"\b(?:draft|article|publication|publish|editorial|contract|proposal|pricing|"
+    r"entwurf|artikel|veröffentlichung|angebot|brouillon|publier|contrat|"
+    r"borrador|artículo|publicación|bozza|articolo|pubblicazione|"
+    r"rascunho|artigo|publicação|concept|publicatie|artykuł\w*|publikac\w*|"
+    r"черновик\w*|стать[яиюеёй]|публикаци\w*|размещени\w*|договор\w*|макет\w*)\b",
+    re.I,
+)
 _GREETING_RE = re.compile(
     r"(?:hello|hi|dear\s+\w+|thanks?\s+for\s+(?:writing\s+in|contacting\s+[^.!?]+)|"
     r"thank\s+you\s+for\s+contacting\s+[^.!?]+|vielen\s+dank|bonjour|hola|gentile\s+cliente|"
@@ -419,19 +433,28 @@ def personal_context(body: str) -> bool:
 
 def _service_part(part: str) -> bool:
     """Отдельная содержательная фраза не должна исчезнуть за номером заявки."""
-    text = part.strip(" \t\r\n\u200b.!к".removesuffix("к"))
-    if not text or _GREETING_RE.fullmatch(text):
+    text = part.strip(" \t\r\n\u200b.!")
+    if not text or _GREETING_RE.fullmatch(_SALUTATION_RE.sub("", text)):
         return True
-    if TICKET_RECEIPT_RE.search(text) or _SERVICE_FOLLOWUP_RE.match(text):
-        return True
-    return bool(TICKET_NUMBER_RE.fullmatch(text) or ANSWER_LATER_RE.search(text))
+    if _INLINE_BUSINESS_RE.search(text):
+        return False
+    return _service_content(text)
+
+
+def _service_content(text: str) -> bool:
+    return bool(
+        TICKET_RECEIPT_RE.search(text)
+        or _SERVICE_FOLLOWUP_RE.match(text)
+        or TICKET_NUMBER_RE.fullmatch(text)
+        or ANSWER_LATER_RE.search(text)
+    )
 
 
 def receipt_only(body: str) -> bool:
     """Номер и подтверждение не перекрывают личный ответ в том же диалоге."""
     if personal_context(body) or _ORDER_NUMBER_RE.search(body):
         return False
-    text = _WEB_LINK_RE.sub("", body)
+    text = _WEB_LINK_RE.sub("", _RATING_OPTION_RE.sub("", body))
     return all(_service_part(part) for part in _PARTS_RE.split(text))
 
 
