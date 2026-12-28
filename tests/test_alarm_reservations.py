@@ -15,8 +15,8 @@ from backend.shared import alerts
 from redis.exceptions import ConnectionError as RedisConnectionError
 from redis.exceptions import WatchError
 from tests import test_alarm_feed as feed_cases
-from tests.test_alarm_redis_fakes import FakePipeline
 from tests.test_alarm_feed import SERP, BotRequests, _assert_confirmed
+from tests.test_alarm_redis_fakes import FakePipeline
 from tests.test_mail_watch_seams import QUIET, TOLD, FakeRedis
 
 # Общие фикстуры ленты с изолированным Redis и подставным HTTP-транспортом.
