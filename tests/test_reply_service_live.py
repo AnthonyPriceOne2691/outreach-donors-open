@@ -390,6 +390,47 @@ def test_personal_text_inside_service_promise(
             assert decision.needs_review
 
 
+@pytest.mark.parametrize("channel", ["via email", "by email", "via e-mail", "by e-mail"])
+@pytest.mark.parametrize(
+    ("subject", "start", "rule"),
+    [
+        ("Re: Calendar", "Our support team will get back to you", "служба обещает ответить"),
+        ("Re: Calendar", "Our support team will respond", "служба обещает ответить"),
+        (
+            "Re: [#87323]",
+            "We have received your request and will reply",
+            "подтверждение заявки",
+        ),
+        (
+            "Re: Calendar",
+            "We have received your request and will reply",
+            "служба обещает ответить",
+        ),
+    ],
+)
+def test_email_channel_inside_service_promise(
+    channel: str, subject: str, start: str, rule: str
+) -> None:
+    service = classify.classify(_letter(subject, f"{start} {channel} shortly."))
+    assert service.kind is ReplyKind.AUTO_REPLY, service.rule
+    assert service.rule == rule
+    assert service.reason == rule
+    assert not classify.stops_chain(service.kind)
+
+    for detail in (
+        f"{channel} with the revised publication schedule",
+        f"about the proposed contract {channel}",
+    ):
+        human = classify.classify(_letter(subject, f"{start} {detail} shortly."))
+        assert human.kind is ReplyKind.HUMAN, human.rule
+        assert human.reason is None
+        assert classify.stops_chain(human.kind)
+        for stage in Stage:
+            decision = outcome.decide(human.kind, stage=stage)
+            assert decision.stop_chain
+            assert decision.needs_review
+
+
 @pytest.mark.parametrize(
     "followup",
     [

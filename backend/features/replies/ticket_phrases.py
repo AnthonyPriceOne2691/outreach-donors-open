@@ -353,7 +353,8 @@ CHAT_RATING: Table = {
 
 
 def _either_order(verb: str, time: str) -> str:
-    forward = r"\s+(?:(?:with\s+a\s+response|uns|con\s+usted|вам|с\s+вами)\s+)?"
+    channel = r"(?:via|by)\s+e-?mail"
+    forward = rf"\s+(?:(?:{channel}|with\s+a\s+response|uns|con\s+usted|вам|с\s+вами)\s+)?"
     reverse = r"\s+(?:(?:bei\s+ihnen|stunden?|tagen?|uur|dagen|час(?:а|ов)?|дн(?:я|ей))\s+)?"
     return rf"\b(?:{verb}){forward}(?:{time})\b|\b(?:{time}){reverse}(?:{verb})\b"
 
