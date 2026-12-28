@@ -105,10 +105,20 @@ def test_english_return_range_end(text: str, received: date, expected: date | No
         "Back December 10 - 11 a.m.",
         "Back December 10 - 9am",
         "Back December 10 - 12:30 pm",
+        "Back December 10 - 12.30 pm",
+        "Back December 10 - 11.30 am",
+        "Back December 10 - 9.30",
+        "Back December 10 - 14.30",
     ],
 )
 def test_time_after_single_date_is_not_a_range_end(text: str) -> None:
     assert return_date(text, date(2026, 12, 1)) == date(2026, 12, 10)
+
+
+def test_range_end_before_sentence_period() -> None:
+    received = date(2026, 12, 1)
+    assert return_date("Out December 10–18.", received) == date(2026, 12, 18)
+    assert return_date("Out December 10–18. Back soon.", received) == date(2026, 12, 18)
 
 
 def test_ordinal_range_end_before_time() -> None:
