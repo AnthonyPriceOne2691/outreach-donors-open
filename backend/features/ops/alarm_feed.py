@@ -83,7 +83,7 @@ from __future__ import annotations
 
 import logging
 import time
-from collections.abc import Callable, Collection, Hashable, Iterable, Mapping, Sequence
+from collections.abc import Callable, Collection, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime
 from uuid import uuid4
@@ -92,6 +92,7 @@ from redis import Redis
 
 from backend.config import alerts as alerts_cfg
 from backend.features.ops import alarm_redis, alarm_words
+from backend.features.ops.alarm_groups import batches, kind_of
 from backend.features.ops.alarm_redis import Claim as _Claim
 from backend.features.ops.alarm_words import Over, Raised
 from backend.features.ops.alarms import Alarm
@@ -309,7 +310,7 @@ class Feed:
         self.fresh = {code: self.fresh.get(code, at) for code in now if code not in self.told}
         due = [alarm for code, alarm in now.items() if self._due(code, alarm)]
         skipped = {alarm.code for alarm in due}
-        for batch in _batches(due, _kind_of):
+        for batch in batches(due, kind_of):
             reserved = self._reserve(alarm.code for alarm in batch)
             if not reserved:
                 continue
@@ -378,7 +379,7 @@ class Feed:
         """Прошедшие — когда тишина вышла (`_over`); род — одним сообщением. `kept` — коды,
         которые проход видел или о которых не спрашивал: о них «прошло» не говорится."""
         over = [code for code in self.told if code not in kept and self._over(code, moment, at)]
-        for batch in _batches(over, self._kind_told):
+        for batch in batches(over, self._kind_told):
             reserved = self._reserve(batch, closing=True)
             if not reserved:
                 continue
@@ -460,31 +461,6 @@ class Feed:
             self.stalled = True
             return False
         return result
-
-
-def _batches[T](items: Iterable[T], key: Callable[[T], Hashable | None]) -> list[list[T]]:
-    """Сообщения прохода: у кого ключ рода один — одно сообщение, без ключа — по одному; порядок —
-    по первой тревоге сообщения."""
-    found: list[list[T]] = []
-    kinds: dict[Hashable, list[T]] = {}
-    for item in items:
-        mark = key(item)
-        if mark is None:
-            found.append([item])
-        elif mark in kinds:
-            kinds[mark].append(item)
-        else:
-            kinds[mark] = [item]
-            found.append(kinds[mark])
-    return found
-
-
-def _kind_of(alarm: Alarm) -> tuple[str, str] | None:
-    """Ключ сообщения «тревоги» — род и пометка: пометка одна строка, последняя, и тревоги рода с
-    разной пометкой идут разными сообщениями. Без рода — сообщение на тревогу."""
-    if alarm.kind is None:
-        return None
-    return alarm.kind.title, "" if alarm.concern is None else alarm.concern.words
 
 
 def _named(alarm: Alarm) -> tuple[str, str]:
