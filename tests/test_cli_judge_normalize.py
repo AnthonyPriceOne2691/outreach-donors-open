@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 import asyncio
+import logging
 from copy import deepcopy
 from types import FunctionType, SimpleNamespace
 from typing import Any
@@ -234,6 +235,122 @@ def test_only_full_apply_is_accepted() -> None:
         with pytest.raises(SystemExit) as refused:
             parser.parse_args(["judge-normalize", flag])
         assert refused.value.code == 2
+
+
+async def test_failure_on_row_501_restores_scan_and_transaction(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Поломка — сбой в начале второй пачки оставляет фильтр, курсор, замок или часть правок."""
+    async with committed_sessions() as factory, factory() as command, factory() as peer:
+        for number in range(501):
+            row = _examples()[0]
+            row.target_root = f"batch{number:04d}.example"
+            row.context_print = f"{number:064x}"
+            peer.add(row)
+        await peer.flush()
+        before = await _snapshot(peer, original=True)
+        assert len(before) == 501
+        assert all("verdict" not in row["facts"] for row in before)
+        locations = await _locations(peer)
+        await peer.commit()
+        logger = logging.getLogger(judge_normalize.judge_facts.__name__)
+        filters = list(logger.filters)
+        classify = judge_normalize.classify_facts
+        stream = command.stream
+        cursors: list[Any] = []
+        counts: list[int] = []
+
+        async def track_stream(statement: Any) -> Any:
+            cursor = await stream(statement)
+            cursors.append(cursor)
+            counts.append(0)
+            return cursor
+
+        def fail_on_second_batch(body: object) -> Any:
+            counts[-1] += 1
+            if len(counts) == 2 and counts[-1] == 501:
+                raise RuntimeError("batch0500.example")
+            return classify(body)
+
+        with monkeypatch.context() as patch:
+            patch.setattr(command, "stream", track_stream)
+            patch.setattr(judge_normalize, "classify_facts", fail_on_second_batch)
+            assert await _run_committed(command, monkeypatch) == 2
+        assert counts == [501, 501]
+        assert all(cursor.closed for cursor in cursors)
+        assert logger.filters == filters
+        assert not command.in_transaction()
+        printed = capsys.readouterr()
+        assert printed.out == ""
+        assert printed.err == "Ошибка нормализации. Сверьте доступ к базе и журнал действий.\n"
+        await peer.execute(text("LOCK TABLE advertiser_judgements IN ROW EXCLUSIVE MODE NOWAIT"))
+        assert await _snapshot(peer, original=True) == before
+        assert await _locations(peer) == locations
+        assert await _journal(peer) == []
+        await peer.rollback()
+        assert await _run_committed(command, monkeypatch) == 0
+        assert capsys.readouterr().out == "501 501 0\n"
+        expected = deepcopy(before)
+        for item in expected:
+            item["facts"]["verdict"] = ""
+        assert await _snapshot(peer, original=True) == expected
+        [entry] = await _journal(peer)
+        assert entry.details is not None
+        assert entry.details["исправлено"] == 501
+
+
+async def test_repeated_number_is_one_planned_correction(
+    session: AsyncSession, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Поломка — повтор одного номера в потоке увеличивает число исправлений."""
+    before = await _seed(session)
+    stream = session.stream
+
+    async def repeated(_statement: Any) -> Any:
+        return await stream(
+            text(
+                "SELECT id, facts FROM advertiser_judgements UNION ALL "
+                "SELECT id, facts FROM advertiser_judgements WHERE id = :duplicate ORDER BY id"
+            ),
+            {"duplicate": before[0]["id"]},
+        )
+
+    monkeypatch.setattr(session, "stream", repeated)
+    plan = await judge_normalize._scan(session)
+    assert plan.total == 7
+    assert plan.ambiguous == 0
+    assert plan.missing == {before[0]["id"], before[3]["id"]}
+    assert len(plan.missing) == 2
+    assert await _snapshot(session, original=True) == before
+    assert await _journal(session) == []
+
+
+async def test_duplicate_returning_id_rolls_back_real_updates(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Поломка — сравнение одних множеств скрывает повтор номера в результате UPDATE."""
+    async with committed_sessions() as factory, factory() as command, factory() as peer:
+        before = await _seed(peer)
+        locations = await _locations(peer)
+        scalars = command.scalars
+        observed: list[int] = []
+
+        async def duplicate_result(statement: Any) -> list[int]:
+            changed = list(await scalars(statement))
+            observed.extend(changed)
+            return [*changed, changed[0]]
+
+        with monkeypatch.context() as patch:
+            patch.setattr(command, "scalars", duplicate_result)
+            assert await _run_committed(command, monkeypatch) == 1
+        assert sorted(observed) == sorted([before[0]["id"], before[3]["id"]])
+        assert not command.in_transaction()
+        printed = capsys.readouterr()
+        assert printed.out == ""
+        assert printed.err == "Номера исправленных строк не совпали с планом.\n"
+        assert await _snapshot(peer, original=True) == before
+        assert await _locations(peer) == locations
+        assert await _journal(peer) == []
 
 
 async def test_preview_only_counts(
