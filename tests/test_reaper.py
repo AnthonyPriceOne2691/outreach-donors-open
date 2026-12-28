@@ -7,6 +7,7 @@
 
 from __future__ import annotations
 
+import logging
 from contextlib import nullcontext
 from datetime import timedelta
 from typing import Any
@@ -22,7 +23,7 @@ from backend.features.crawl.repository import queue_crawl
 from backend.features.ops import silence
 from backend.features.outreach import domain_day
 from backend.features.outreach.repository import EVERY_STAGE
-from backend.workers import reaper
+from backend.workers import domain_dbl, reaper
 from backend.workers.ticker import Pass
 from sqlalchemy import text
 from tests.conftest import TEST_DSN
@@ -155,12 +156,12 @@ async def test_scheduled_domains_refresh_once_per_moscow_day(
         side_effect=[dns.resolver.NXDOMAIN(), ["127.0.1.2"], dns.resolver.NXDOMAIN()],
     )
     monkeypatch.setattr(reaper, "every", every)
-    monkeypatch.setattr(reaper, "datetime", clock)
-    monkeypatch.setattr(reaper, "connection", lambda: nullcontext(_Redis(board)))
+    monkeypatch.setattr(domain_dbl, "datetime", clock)
+    monkeypatch.setattr(domain_dbl, "connection", lambda: nullcontext(_Redis(board)))
     monkeypatch.setattr(dns.asyncresolver, "resolve", resolve)
     await reaper._loops()
     [tick] = scheduled
-    assert tick is reaper.check_domains
+    assert tick is domain_dbl.check_domains
     first = call("mail.example.dbl.spamhaus.org.", "A", lifetime=5.0)
     added = call("new.example.dbl.spamhaus.org.", "A", lifetime=5.0)
 
@@ -198,7 +199,31 @@ async def test_domain_dns_error_is_not_a_listing(monkeypatch: pytest.MonkeyPatch
     resolve = AsyncMock(return_value=["127.255.255.254"])
     monkeypatch.setattr(dns.asyncresolver, "resolve", resolve)
     with pytest.raises(domain_day.DayError, match="DBL"):
-        await reaper._listed_domains(("mail.example",))
+        await domain_dbl.listed_domains(("mail.example",))
+
+
+async def test_domain_nxdomain_is_logged_and_scan_continues(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    resolve = AsyncMock(side_effect=[dns.resolver.NXDOMAIN(), ["127.0.1.2"]])
+    monkeypatch.setattr(dns.asyncresolver, "resolve", resolve)
+    with caplog.at_level(logging.DEBUG, logger=domain_dbl.__name__):
+        listed = await domain_dbl.listed_domains(("clear.example", "listed.example"))
+    assert listed == ["listed.example"]
+    assert resolve.await_args_list == [
+        call("clear.example.dbl.spamhaus.org.", "A", lifetime=5.0),
+        call("listed.example.dbl.spamhaus.org.", "A", lifetime=5.0),
+    ]
+    assert "NXDOMAIN" in caplog.text
+    assert "clear.example" not in caplog.text
+    assert "listed.example" not in caplog.text
+
+
+async def test_domain_dns_timeout_propagates(monkeypatch: pytest.MonkeyPatch) -> None:
+    resolve = AsyncMock(side_effect=dns.resolver.LifetimeTimeout())
+    monkeypatch.setattr(dns.asyncresolver, "resolve", resolve)
+    with pytest.raises(dns.resolver.LifetimeTimeout):
+        await domain_dbl.listed_domains(("timeout.example",))
 
 
 async def test_reply_kind_pass_waits_for_its_switch(monkeypatch: pytest.MonkeyPatch) -> None:

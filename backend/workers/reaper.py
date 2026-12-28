@@ -65,8 +65,6 @@ from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import Any
 
-import dns.asyncresolver
-import dns.resolver
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
 from backend.config import lead_letters as lead_letters_cfg
@@ -83,7 +81,6 @@ from backend.features.ops import access_watch, silence
 from backend.features.ops.alarm_feed import Feed
 from backend.features.ops.alarms import Alarm
 from backend.features.ops.silence import probe_providers
-from backend.features.outreach import domain_day
 from backend.features.outreach.repository import EVERY_STAGE
 from backend.features.runs.lifecycle import Recovery, recover
 from backend.features.runs.repository import RunRepository
@@ -92,7 +89,6 @@ from backend.shared.queue import (
     CRAWL_QUEUE_NAME,
     RUN_JOB,
     RUN_JOB_TIMEOUT,
-    connection,
     crawl_job_id,
     enqueue_crawl,
     job_alive,
@@ -100,6 +96,7 @@ from backend.shared.queue import (
     runs_queue,
     workers_alive,
 )
+from backend.workers.domain_dbl import check_domains
 from backend.workers.ticker import Pass, every
 
 logger = logging.getLogger(__name__)
@@ -183,8 +180,6 @@ BACKLOG_INTERVAL_SEC = 60.0
 
 #: Интервал сверки даты. Общий захват дня в Redis разрешает один проход за сутки Москвы.
 DOMAIN_POLL_SEC = 600.0
-DBL_ZONE = "dbl.spamhaus.org."
-DBL_LISTED = frozenset(f"127.0.1.{code}" for code in (2, 4, 5, 6, 102, 103, 104, 105, 106))
 
 #: Опрос провайдеров фонового сторожа — с ответом между опросами.
 PROVIDERS = Providers()
@@ -317,20 +312,10 @@ def _told(what: str, outcome: Recovery) -> None:
 async def watch() -> None:
     """Один проход сторожа тишины.
 
-    Живёт в этом же процессе, а не в своём: сторож ничего не чинит
-    и никого не будит — ему нужна только сессия раз в несколько минут.
-    Отдельный процесс ради одного запроса к базе — это ещё один
-    контейнер, который однажды не поднимется, и тогда молчать будет
-    уже сам сторож.
-
-    Сессия — только на чтение тревог. Опрос провайдеров и лента тревог
-    (Telegram, Redis) идут после её закрытия: при открытой транзакции
-    соединение висело бы «idle in transaction» на время чужих ответов.
-
-    Ответы Ahrefs и Hunter из опроса ложатся в снимки второй, короткой сессией —
-    после сети и после ленты: сказанное не ждёт записи, а сбой записи его не
-    съедает (`ops/silence.keep_heard`, 16.10.2026). Свежими снимки держит
-    именно этот проход.
+    Сторож работает в общем процессе. Первую сессию закрываем до опроса
+    провайдеров и отправки тревог, чтобы не удерживать соединение с базой.
+    Снимки Ahrefs и Hunter сохраняем второй короткой сессией после отправки.
+    Сбой сохранения не препятствует уведомлению.
     """
     engine = create_async_engine(storage.DSN)
     factory = async_sessionmaker(engine, expire_on_commit=False)
@@ -346,54 +331,6 @@ async def watch() -> None:
                 await session.commit()
     finally:
         await engine.dispose()
-
-
-async def _listed_domains(domains: tuple[str, ...]) -> list[str]:
-    """Проверить полные имена в DBL. Служебный ответ и сбой DNS оставляют проход неуспешным."""
-    listed: list[str] = []
-    for domain in domains:
-        try:
-            answer = await dns.asyncresolver.resolve(f"{domain}.{DBL_ZONE}", "A", lifetime=5.0)
-        except dns.resolver.NXDOMAIN:
-            continue
-        codes = {str(record) for record in answer}
-        if not codes or not codes <= DBL_LISTED:
-            raise domain_day.DayError("Источник DBL не подтвердил результат проверки")
-        listed.append(domain)
-    return listed
-
-
-async def check_domains() -> None:
-    """Проверить домены за московский день, освободив соединение с базой до опроса DNS."""
-    engine = create_async_engine(storage.DSN)
-    factory = async_sessionmaker(engine, expire_on_commit=False)
-    try:
-        async with factory() as session:
-
-            async def check(domains: tuple[str, ...]) -> list[str]:
-                await session.rollback()
-                return await _listed_domains(domains)
-
-            with connection() as redis:
-                report = await domain_day.run_once(
-                    session,
-                    check,
-                    redis=redis,
-                    now=datetime.now(UTC),
-                )
-    finally:
-        await engine.dispose()
-    if report.state != "done":
-        logger.warning(
-            "Проверка доменов за %s не завершена (%s)", report.day, report.error or report.state
-        )
-    elif not report.repeated:
-        logger.info(
-            "Проверка доменов за %s завершена, проверено %d, в DBL %d",
-            report.day,
-            len(report.domains),
-            len(report.listed or ()),
-        )
 
 
 async def feed_backlog() -> None:

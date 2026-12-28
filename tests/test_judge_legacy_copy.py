@@ -132,6 +132,96 @@ async def _locations(session: AsyncSession) -> dict[int, str]:
     return dict(result.tuples().all())
 
 
+async def test_null_copy_id_refuses_before_writing(session: AsyncSession) -> None:
+    """Пустой номер одной строки исключает исправление всей временной копии."""
+    await _make_copy(session)
+    original = await _snapshot(session, original=True)
+    assert len(original) == 6
+    await session.execute(
+        text("UPDATE pg_temp.judge_copy SET id = NULL WHERE id = :old"),
+        {"old": original[5]["id"]},
+    )
+    before = await _snapshot(session)
+    expected = deepcopy(original)
+    expected[5]["id"] = None
+    assert before == expected
+    assert sum(row["id"] is None for row in before) == 1
+    assert len({row["id"] for row in before}) == 6
+    assert sum("verdict" not in row["facts"] for row in before) == 2
+    query = text("SELECT target_root, CAST(ctid AS text) FROM pg_temp.judge_copy ORDER BY 1")
+    locations = (await session.execute(query)).all()
+
+    with pytest.raises(AmbiguousFactsError) as refused:
+        await normalize_copy(session)
+
+    assert str(refused.value) == "Неоднозначный номер строки суда"
+    assert session.in_transaction()
+    assert not session.in_nested_transaction()
+    assert await _snapshot(session) == before
+    assert (await session.execute(query)).all() == locations
+    assert await _snapshot(session, original=True) == original
+
+
+async def test_duplicate_copy_id_refuses_before_writing(session: AsyncSession) -> None:
+    """Две разные строки временной копии получили одинаковый номер."""
+    await _make_copy(session)
+    original = await _snapshot(session, original=True)
+    await session.execute(
+        text("UPDATE pg_temp.judge_copy SET id = :duplicate WHERE id = :old"),
+        {"duplicate": original[0]["id"], "old": original[5]["id"]},
+    )
+    before = await _snapshot(session)
+    assert len(before) == 6
+    assert before[0]["id"] == before[5]["id"]
+    assert len({row["id"] for row in before}) == 5
+    assert sum("verdict" not in row["facts"] for row in before) == 2
+    # При повторе id физические версии строк сверяем по уникальному домену.
+    query = text("SELECT target_root, CAST(ctid AS text) FROM pg_temp.judge_copy ORDER BY 1")
+    locations = (await session.execute(query)).all()
+
+    with pytest.raises(AmbiguousFactsError) as refused:
+        await normalize_copy(session)
+
+    assert str(refused.value) == "Неоднозначный номер строки суда"
+    assert await _snapshot(session) == before
+    assert (await session.execute(query)).all() == locations
+    assert await _snapshot(session, original=True) == original
+
+
+async def test_changed_copy_ids_roll_back_savepoint(session: AsyncSession) -> None:
+    """Временный триггер меняет номер при UPDATE, и RETURNING расходится с планом."""
+    await _make_copy(session)
+    original = await _snapshot(session, original=True)
+    before = await _snapshot(session)
+    assert before == original
+    assert len(before) == 6
+    assert [i for i, row in enumerate(before) if "verdict" not in row["facts"]] == [0, 3]
+    locations = await _locations(session)
+    await session.execute(
+        text(
+            "CREATE FUNCTION pg_temp.change_copy_id() RETURNS trigger LANGUAGE plpgsql AS $$ "
+            "BEGIN NEW.id := -OLD.id; RETURN NEW; END; $$"
+        )
+    )
+    await session.execute(
+        text(
+            "CREATE TRIGGER change_copy_id BEFORE UPDATE ON pg_temp.judge_copy "
+            "FOR EACH ROW WHEN (OLD.target_root = 'entry4.example') "
+            "EXECUTE FUNCTION pg_temp.change_copy_id()"
+        )
+    )
+
+    with pytest.raises(AmbiguousFactsError) as refused:
+        await normalize_copy(session)
+
+    assert str(refused.value) == "Состав временной копии изменился при записи"
+    assert session.in_transaction()
+    assert not session.in_nested_transaction()
+    assert await _snapshot(session) == before
+    assert await _locations(session) == locations
+    assert await _snapshot(session, original=True) == original
+
+
 async def test_missing_verdict_is_added_once(session: AsyncSession) -> None:
     await _make_copy(session)
     before = await _snapshot(session)

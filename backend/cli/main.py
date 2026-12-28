@@ -25,6 +25,7 @@ from backend.cli.access_admin import add_parser as add_access_parser
 from backend.cli.advertisers import COMMANDS as ADVERTISERS_COMMANDS
 from backend.cli.advertisers import KEPT_ON_INTERRUPT as ADVERTISERS_KEPT
 from backend.cli.advertisers import add_parser as add_advertisers_parser
+from backend.cli.command_menu import add_contacts, add_demo_seed, add_run
 from backend.cli.contact_refind import add_parser as add_contact_refind_parser
 from backend.cli.contact_refind import cmd_contacts_refind
 from backend.cli.contact_search import cmd_contacts
@@ -335,14 +336,7 @@ def build_parser() -> argparse.ArgumentParser:
 
     sub.add_parser("quota", help="остаток юнитов Ahrefs (бесплатно)")
 
-    run = sub.add_parser("run", help="прогон: выдача, отбор доноров, сохранение")
-    run.add_argument("--keywords", required=True, help="файл со списком ключей, по одному в строке")
-    run.add_argument("--country", required=True, help="код страны ISO-2, например us")
-    run.add_argument(
-        "--depth", type=int, default=1, help="страниц выдачи по десять (по умолчанию 1)"
-    )
-    run.add_argument("--cap", type=int, help="потолок расхода на прогон, юнитов")
-    run.add_argument("--yes", action="store_true", help="не спрашивать подтверждения")
+    add_run(sub)
 
     add_access_parser(sub)
     add_keywords_parser(sub)
@@ -351,35 +345,8 @@ def build_parser() -> argparse.ArgumentParser:
     add_review_queue_parser(sub)
     add_doors_parser(sub)
 
-    demo = sub.add_parser(
-        "demo-seed",
-        help="выдуманные домены рассылки и переписка — чтобы посмотреть экраны",
-    )
-    demo.add_argument(
-        "--clear",
-        action="store_true",
-        help="убрать выдуманные данные (всё на .example.test), не трогая остальные",
-    )
-
-    contacts = sub.add_parser("contacts", help="поиск контактов подходящим донорам")
-    contacts.add_argument(
-        "--limit", type=int, default=100, help="сколько доноров взять за раз (по умолчанию 100)"
-    )
-    contacts.add_argument(
-        "--no-paid",
-        action="store_true",
-        help="только бесплатные ступени: MX, страницы (и RDAP, если включена)",
-    )
-    contacts.add_argument(
-        "--browser",
-        action="store_true",
-        help="ступень браузера для сайтов, которые не открылись обычным запросом",
-    )
-    contacts.add_argument(
-        "--paid-first",
-        action="store_true",
-        help="сначала платный сервис, добор скрейпером: быстрее, но платных запросов больше",
-    )
+    add_demo_seed(sub)
+    add_contacts(sub)
 
     add_contact_sweep_parser(sub)
     add_contact_refind_parser(sub)

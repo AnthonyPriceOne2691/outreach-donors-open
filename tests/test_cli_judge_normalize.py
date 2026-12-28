@@ -2,12 +2,15 @@
 
 from __future__ import annotations
 
+import argparse
 import asyncio
 from copy import deepcopy
+from types import FunctionType, SimpleNamespace
 from typing import Any
 
 import pytest
 from backend.cli import judge_normalize
+from backend.cli import main as cli
 from backend.cli.main import _COMMANDS, build_parser
 from backend.features.access.repository import AccessRepository
 from backend.features.core.domain import AuditAction, Stage
@@ -67,6 +70,158 @@ async def _locations(session: AsyncSession) -> dict[int, str]:
         text("SELECT id, CAST(ctid AS text) FROM advertiser_judgements ORDER BY id")
     )
     return dict(rows.tuples().all())
+
+
+def _previous_menu() -> argparse.ArgumentParser:
+    """Меню до переноса. Три изменённых регистрации задаём независимо от command_menu."""
+    parser = argparse.ArgumentParser(prog="outreach", description=cli.__doc__)
+    sub = parser.add_subparsers(dest="command", required=True)
+    sub.add_parser("quota", help="остаток юнитов Ahrefs (бесплатно)")
+    run = sub.add_parser("run", help="прогон: выдача, отбор доноров, сохранение")
+    run.add_argument("--keywords", required=True, help="файл со списком ключей, по одному в строке")
+    run.add_argument("--country", required=True, help="код страны ISO-2, например us")
+    run.add_argument(
+        "--depth", type=int, default=1, help="страниц выдачи по десять (по умолчанию 1)"
+    )
+    run.add_argument("--cap", type=int, help="потолок расхода на прогон, юнитов")
+    run.add_argument("--yes", action="store_true", help="не спрашивать подтверждения")
+    cli.add_access_parser(sub)
+    cli.add_keywords_parser(sub)
+    cli.add_backfill_parser(sub)
+    judge_normalize.add_parser(sub)
+    cli.add_review_queue_parser(sub)
+    cli.add_doors_parser(sub)
+    demo = sub.add_parser(
+        "demo-seed",
+        help="выдуманные домены рассылки и переписка — чтобы посмотреть экраны",
+    )
+    demo.add_argument(
+        "--clear",
+        action="store_true",
+        help="убрать выдуманные данные (всё на .example.test), не трогая остальные",
+    )
+    contacts = sub.add_parser("contacts", help="поиск контактов подходящим донорам")
+    contacts.add_argument(
+        "--limit", type=int, default=100, help="сколько доноров взять за раз (по умолчанию 100)"
+    )
+    contacts.add_argument(
+        "--no-paid",
+        action="store_true",
+        help="только бесплатные ступени: MX, страницы (и RDAP, если включена)",
+    )
+    contacts.add_argument(
+        "--browser",
+        action="store_true",
+        help="ступень браузера для сайтов, которые не открылись обычным запросом",
+    )
+    contacts.add_argument(
+        "--paid-first",
+        action="store_true",
+        help="сначала платный сервис, добор скрейпером: быстрее, но платных запросов больше",
+    )
+    cli.add_contact_sweep_parser(sub)
+    cli.add_contact_refind_parser(sub)
+    cli.add_replies_relabel_parser(sub)
+    cli.add_crawl_parser(sub)
+    cli.add_advertisers_parser(sub)
+    cli.add_letters_parser(sub)
+    cli.add_lead_redirect_parser(sub)
+    cli.add_lead_letters_parser(sub)
+    cli.add_senders_parser(sub)
+    cli.add_domains_parser(sub)
+    cli.add_mail_test_parser(sub)
+    cli.add_prune_parser(sub)
+    cli.geo_shares.add_parser(sub)
+    cli.geo_top5.add_parser(sub)
+    cli.topic_backfill.add_parser(sub)
+    cli.add_probe_donor_parser(sub)
+    cli.add_probe_advertiser_parser(sub)
+    cli.donor_add.add_parser(sub)
+    cli.add_sales_parsers(sub)
+    return parser
+
+
+def _commands(parser: argparse.ArgumentParser) -> dict[str, argparse.ArgumentParser]:
+    [sub] = [item for item in parser._actions if isinstance(item, argparse._SubParsersAction)]
+    return dict(sub.choices)
+
+
+def _converter(value: object) -> object:
+    """Повторная регистрация создаёт замыкания с теми же правилами и границами."""
+    if not isinstance(value, FunctionType) or not value.__closure__:
+        return value
+    captured = tuple(cell.cell_contents for cell in value.__closure__)
+    return (
+        value.__module__,
+        value.__qualname__,
+        value.__code__,
+        value.__defaults__,
+        value.__kwdefaults__,
+        captured,
+    )
+
+
+def _arguments(parser: argparse.ArgumentParser) -> list[tuple[object, ...]]:
+    return [
+        (
+            tuple(item.option_strings),
+            item.dest,
+            type(item),
+            _converter(item.type),
+            item.required,
+            item.default,
+            item.nargs,
+            item.choices,
+            item.const,
+            item.help,
+        )
+        for item in parser._actions
+    ]
+
+
+def test_command_menu_preserves_commands_and_options() -> None:
+    previous = _previous_menu()
+    current = build_parser()
+    expected = _commands(previous)
+    actual = _commands(current)
+    assert list(actual) == list(expected)
+    assert set(actual) == {*_COMMANDS, "run"}
+    assert "run" not in _COMMANDS
+    assert _COMMANDS["contacts"] is cli.cmd_contacts
+    assert _COMMANDS["demo-seed"] is cli.cmd_demo_seed
+    assert current.format_help() == previous.format_help()
+    for name, old in expected.items():
+        assert _arguments(actual[name]) == _arguments(old), name
+        assert actual[name].allow_abbrev == old.allow_abbrev, name
+    for name in ("run", "demo-seed", "contacts"):
+        assert actual[name].format_help() == expected[name].format_help()
+
+    run = ["run", "--keywords", "sample.txt", "--country", "us"]
+    for argv in (
+        run,
+        [*run, "--depth", "3", "--cap", "20", "--yes"],
+        ["demo-seed"],
+        ["demo-seed", "--clear"],
+        ["contacts"],
+        ["contacts", "--limit", "7", "--no-paid", "--browser", "--paid-first"],
+    ):
+        assert current.parse_args(argv) == previous.parse_args(argv)
+
+
+@pytest.mark.parametrize(
+    ("flag", "dest", "low"),
+    [("--daily-limit", "daily_limit", 1), ("--young-days", "young_days", 0)],
+)
+def test_sending_domain_limits(flag: str, dest: str, low: int) -> None:
+    args = ["sending-domain", "--domain", "mail.example.test", flag]
+    for parser in (_previous_menu(), build_parser()):
+        for valid in (low, low + 1):
+            parsed = parser.parse_args([*args, str(valid)])
+            assert getattr(parsed, dest) == valid
+        for invalid in (str(low - 1), "abc"):
+            with pytest.raises(SystemExit) as refused:
+                parser.parse_args([*args, invalid])
+            assert refused.value.code == 2
 
 
 def test_only_full_apply_is_accepted() -> None:
@@ -256,6 +411,135 @@ async def test_concurrent_writer_waits_and_keeps_change(
         [entry] = await _journal(peer)
         assert entry.details is not None
         assert entry.details["исправлено"] == 2
+
+
+async def test_ambiguity_after_lock_wait_refuses_apply(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Сосед фиксирует неоднозначность, пока команда ждёт замок после первой проверки."""
+    async with committed_sessions() as factory, factory() as command, factory() as peer:
+        before = await _seed(peer)
+        await peer.execute(
+            text(
+                "UPDATE advertiser_judgements SET facts = facts || CAST(:patch AS jsonb) "
+                "WHERE id = :id"
+            ),
+            {"patch": '{"verdict": null}', "id": before[1]["id"]},
+        )
+        expected = deepcopy(before)
+        expected[1]["facts"]["verdict"] = None
+        assert await _snapshot(peer, original=True) == expected
+        locations = await _locations(peer)
+        scanned = asyncio.Event()
+        plans: list[int] = []
+        scan = judge_normalize._scan
+        command_pid: int | None = None
+
+        async def observe_scan(active: AsyncSession) -> judge_normalize._Plan:
+            nonlocal command_pid
+            plan = await scan(active)
+            plans.append(plan.ambiguous)
+            if len(plans) == 1:
+                command_pid = await active.scalar(text("SELECT pg_backend_pid()"))
+                scanned.set()
+            return plan
+
+        monkeypatch.setattr(judge_normalize, "_scan", observe_scan)
+        async with asyncio.timeout(15), asyncio.TaskGroup() as group:
+            applying = group.create_task(_run_committed(command, monkeypatch))
+            await scanned.wait()
+            assert command_pid is not None
+            blocked = text("SELECT pg_backend_pid() = ANY(pg_blocking_pids(:pid))")
+            while not await peer.scalar(blocked, {"pid": command_pid}):
+                assert not applying.done(), "команда завершилась до получения замка"
+                await asyncio.sleep(0.01)
+            assert plans == [0]
+            await peer.commit()
+
+        assert applying.result() == 1
+        assert plans == [0, 1]
+        assert not command.in_transaction()
+        printed = capsys.readouterr()
+        assert printed.out == ""
+        assert printed.err == "Есть неоднозначные записи. Исправление отменено.\n"
+        assert await _snapshot(peer, original=True) == expected
+        assert await _locations(peer) == locations
+        assert await _journal(peer) == []
+
+
+async def test_mismatched_updated_ids_roll_back(
+    session: AsyncSession, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """После сканирования пропуск переходит к другой строке при прежнем числе пропусков."""
+    before = await _seed(session)
+    locations = await _locations(session)
+    await session.commit()
+    apply = judge_normalize._apply
+    observed: list[set[int]] = []
+
+    async def move_gap(active: AsyncSession, plan: judge_normalize._Plan) -> None:
+        assert plan.missing == {before[0]["id"], before[3]["id"]}
+        await active.execute(
+            text(
+                "UPDATE advertiser_judgements SET facts = CASE WHEN id = :first "
+                "THEN facts || jsonb_build_object('verdict', '') ELSE facts - 'verdict' END "
+                "WHERE id IN (:first, :second)"
+            ),
+            {"first": before[0]["id"], "second": before[1]["id"]},
+        )
+        rows = await _snapshot(active, original=True)
+        observed.append({row["id"] for row in rows if "verdict" not in row["facts"]})
+        await apply(active, plan)
+
+    monkeypatch.setattr(judge_normalize, "_apply", move_gap)
+    assert await _run(session, monkeypatch, "--apply") == 1
+    assert observed == [{before[1]["id"], before[3]["id"]}]
+    printed = capsys.readouterr()
+    assert printed.out == ""
+    assert printed.err == "Номера исправленных строк не совпали с планом.\n"
+    assert await _snapshot(session, original=True) == before
+    assert await _locations(session) == locations
+    assert await _journal(session) == []
+
+
+async def test_total_deadline_after_apply_rolls_back_rows_and_journal(
+    session: AsyncSession, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Общий срок истекает после записи журнала, перед завершением транзакции."""
+    before = await _seed(session)
+    locations = await _locations(session)
+    await session.commit()
+    loop = asyncio.get_running_loop()
+    offset = 0
+    clock = SimpleNamespace(time=lambda: loop.time() + offset)
+    local_asyncio = SimpleNamespace(
+        get_running_loop=lambda: clock,
+        timeout_at=asyncio.timeout_at,
+        sleep=asyncio.sleep,
+    )
+    apply = judge_normalize._apply
+    observed: list[int] = []
+
+    async def expire_after_write(active: AsyncSession, plan: judge_normalize._Plan) -> None:
+        nonlocal offset
+        await apply(active, plan)
+        expected = deepcopy(before)
+        for index in (0, 3):
+            expected[index]["facts"]["verdict"] = ""
+        assert await _snapshot(active, original=True) == expected
+        observed.append(len(await _journal(active)))
+        offset = judge_normalize.TOTAL_SECONDS + 1
+
+    monkeypatch.setattr(judge_normalize, "asyncio", local_asyncio)
+    monkeypatch.setattr(judge_normalize, "_apply", expire_after_write)
+    assert await _run(session, monkeypatch, "--apply") == 2
+    assert observed == [1]
+    printed = capsys.readouterr()
+    assert printed.out == ""
+    assert printed.err == "Истёк предел времени нормализации. Сверьте журнал действий.\n"
+    assert await _snapshot(session, original=True) == before
+    assert await _locations(session) == locations
+    assert await _journal(session) == []
 
 
 async def test_busy_table_refuses_after_lock_timeout(
