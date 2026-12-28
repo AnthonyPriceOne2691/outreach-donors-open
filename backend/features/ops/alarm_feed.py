@@ -38,6 +38,12 @@
 ответил — строка журнала и память процесса, как до хранилища: прочитать сказанное прежним
 процессом лента попробует следующим проходом, записать своё — тоже.
 
+**Резерв перед отправкой.** Настроенный бот ждёт чтения сказанного и подтверждения
+собственного резерва каждого кода. При отказе до исполнения записи следующий проход может
+получить новый резерв. При потере ответа об исполнении код ждёт сверки без повторной попытки,
+даже если в Redis нет записи. Эта неопределённость хранится в памяти экземпляра ленты.
+Режим журнала без настроенного бота сохраняет прежнее поведение.
+
 **Заметки — рядом, своим хэшем** (`notes_key`): с какого времени тревога идёт, её род и имя в
 списке рода — JSON на код, той же транзакцией, что сказанное. Хэш сказанного остался «код →
 заголовок»: запись прежней версии читается как была — «прошло» о ней без времени, как раньше, —
@@ -76,9 +82,13 @@ import time
 from collections.abc import Callable, Collection, Hashable, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime
+from enum import Enum, auto
+from uuid import uuid4
 
 from redis import Redis
-from redis.exceptions import RedisError
+from redis.backoff import NoBackoff
+from redis.exceptions import ExecAbortError, RedisError, WatchError
+from redis.retry import Retry
 
 from backend.config import alerts as alerts_cfg
 from backend.config import storage
@@ -144,6 +154,73 @@ def notes_key(name: str = UNNAMED) -> str:
     return f"{told_key(name)}:{NOTES}"
 
 
+def pending_key(name: str = UNNAMED) -> str:
+    """Владелец незавершённого уведомления по каждому коду ленты и канала."""
+    return f"{told_key(name)}:pending"
+
+
+def _escalated_key(name: str) -> str:
+    """Подтверждённое появление повода до завершения тревоги."""
+    return f"{told_key(name)}:escalated"
+
+
+class _Claim(Enum):
+    CONFIRMED = auto()
+    BUSY = auto()
+    REFUSED = auto()
+    UNKNOWN = auto()
+
+
+_CLAIM_REPLIES = 2
+
+
+def _claim_result(reply: object, owner: str) -> _Claim:
+    """Подтверждение требует результата захвата и того же владельца в одной транзакции."""
+    if not isinstance(reply, list) or len(reply) != _CLAIM_REPLIES:
+        return _Claim.UNKNOWN
+    added, stored = reply
+    if isinstance(added, bool) or not isinstance(added, int):
+        return _Claim.UNKNOWN
+    if not isinstance(stored, (str, bytes)):
+        return _Claim.UNKNOWN
+    if added == 1 and _text(stored) == owner:
+        return _Claim.CONFIRMED
+    if added == 0 and _text(stored) != owner:
+        return _Claim.BUSY
+    return _Claim.UNKNOWN
+
+
+def _claim(feed: Feed, code: str, owner: str, *, closing: bool) -> _Claim:
+    """Сверить состояние до захвата. После начала EXEC возможна потеря ответа."""
+    key = told_key(feed.name)
+    pending = pending_key(feed.name)
+    escalated = _escalated_key(feed.name)
+    executing = False
+    try:
+        with connection() as redis:
+            redis.set_retry(Retry(NoBackoff(), 0))
+            if redis.hget(pending, code) is not None:
+                return _Claim.BUSY
+            with redis.pipeline() as pipe:
+                pipe.watch(key, escalated)
+                known = pipe.hget(key, code)
+                if (known is not None) != (code in feed.told):
+                    return _Claim.BUSY
+                if not closing and known is not None and pipe.hget(escalated, code) is not None:
+                    return _Claim.BUSY
+                pipe.multi()
+                pipe.hsetnx(pending, code, owner)
+                pipe.hget(pending, code)
+                executing = True
+                reply = pipe.execute()
+    except ExecAbortError:
+        # Redis явно отклонил всю транзакцию до исполнения команд.
+        return _Claim.REFUSED
+    except RedisError:
+        return _Claim.UNKNOWN if executing else _Claim.REFUSED
+    return _claim_result(reply, owner)
+
+
 @dataclass(frozen=True, slots=True)
 class Note:
     """Что лента помнит о сказанной тревоге сверх заголовка — для «прошло»: с какого времени она
@@ -196,6 +273,45 @@ class Feed:
     unsaved: bool = False
     #: Запись в этом проходе не удалась — до его конца Redis не ждём: дописывает следующий проход.
     stalled: bool = False
+    #: Ответ на запись потерян. Пропажа тревоги или восстановление Redis не заменяют сверку.
+    uncertain: dict[str, str] = field(default_factory=dict)
+    #: Изменения этого обработчика и подтверждённые им резервы до записи результата.
+    _changed: set[str] = field(default_factory=set)
+    _release: dict[str, str] = field(default_factory=dict)
+    _escalations: set[str] = field(default_factory=set)
+
+    def _reserve(self, codes: Iterable[str], *, closing: bool = False) -> dict[str, str]:
+        """Вернуть коды, допущенные к сообщению, с владельцами их резервов."""
+        if not _bot_set():
+            return {code: "" for code in codes if code not in self.uncertain}
+        if not self.recalled:
+            logger.warning("лента тревог: чтение не завершено, резерв и отправка отложены")
+            return {}
+        allowed: dict[str, str] = {}
+        for code in codes:
+            if code in self._release:
+                continue
+            if code not in self.uncertain:
+                owner = uuid4().hex
+                result = _claim(self, code, owner, closing=closing)
+                if result is _Claim.CONFIRMED:
+                    allowed[code] = owner
+                elif result is _Claim.REFUSED:
+                    logger.warning(
+                        "лента тревог: резерв не записан, отправка отложена до нового "
+                        "подтверждения (попытка %s)",
+                        owner,
+                    )
+                elif result is _Claim.UNKNOWN:
+                    self.uncertain[code] = owner
+            if code in self.uncertain:
+                logger.warning(
+                    "лента тревог: резерв не подтверждён для %s, исход записи резерва "
+                    "неизвестен, до сверки отправка и повтор остановлены (попытка %s)",
+                    code.partition(":")[0],
+                    self.uncertain[code],
+                )
+        return allowed
 
     async def tell(self, found: Sequence[Alarm], *, unseen: Collection[str] = ()) -> None:
         """Сказать о новых тревогах сразу и о прошедших — когда их нет `QUIET_PASSES` проходов
@@ -206,19 +322,27 @@ class Feed:
         self._recall()
         moment, at = self.clock(), wall_clock()
         now = {alarm.code: alarm for alarm in found}
-        await self._new(now, at)
-        self._saw([alarm for code, alarm in now.items() if code not in unseen], moment)
+        skipped = await self._new(now, at)
+        observed = [alarm for code, alarm in now.items() if code not in unseen]
+        self._saw(observed, moment, skipped)
         await self._gone({*now, *unseen}, moment, at)
 
-    async def _new(self, now: Mapping[str, Alarm], at: datetime) -> None:
-        """Новые тревоги — сразу; сказанные без повода, у которых он появился, — ещё раз. Род —
-        одним сообщением (`_kind_of`)."""
+    async def _new(self, now: Mapping[str, Alarm], at: datetime) -> set[str]:
+        """В сообщение входят только подтверждённые коды. Остальные сохраняют свои заметки."""
         self.fresh = {code: self.fresh.get(code, at) for code in now if code not in self.told}
         due = [alarm for code, alarm in now.items() if self._due(code, alarm)]
+        skipped = {alarm.code for alarm in due}
         for batch in _batches(due, _kind_of):
-            raised = [Raised(self._screened(alarm), self._since(alarm.code)) for alarm in batch]
-            if await _said(alarm_words.alarmed(raised, at)):
+            reserved = self._reserve(alarm.code for alarm in batch)
+            if not reserved:
+                continue
+            raised = [Raised(self._screened(now[code]), self._since(code)) for code in reserved]
+            sent = await _said(alarm_words.alarmed(raised, at))
+            if sent:
                 self._remember(raised)
+                skipped.difference_update(reserved)
+            self._save(reserved if sent else (), release=reserved)
+        return skipped
 
     def _screened(self, alarm: Alarm) -> Alarm:
         """Тревога с экраном ленты, если своего у неё нет."""
@@ -240,26 +364,29 @@ class Feed:
         return self.fresh.get(code)
 
     def _remember(self, raised: Sequence[Raised]) -> None:
-        """Тревоги сообщения сказаны: заголовок, повод и заметка — в память и в зеркало."""
+        """Запомнить принятое сообщение перед записью результата и освобождением резерва."""
         for one in raised:
             code = one.alarm.code
+            if code in self.told and _bot_set():
+                self._escalations.add(code)
             self.told[code], self.caused[code] = one.alarm.title, _caused(one.alarm)
             self.notes[code] = Note(one.since, *_named(one.alarm))
             self.fresh.pop(code, None)
-        self._save()
 
-    def _saw(self, alarms: Iterable[Alarm], moment: float) -> None:
-        """Сказанные тревоги, которые проход видел: счёт и срок тишины — заново; род и имя в
-        заметке — нынешние (тревога, сказанная до заметок, получает их здесь)."""
-        renamed = False
+    def _saw(self, alarms: Iterable[Alarm], moment: float, skipped: Collection[str]) -> None:
+        """Обновить срок тишины. Заметки неподтверждённых уведомлений оставить прежними."""
+        renamed: set[str] = set()
         for alarm in alarms:
             if alarm.code in self.told:
                 self.quiet.pop(alarm.code, None)
                 self.ended.pop(alarm.code, None)
                 self.seen[alarm.code] = moment
-                renamed |= self._renamed(alarm)
+                if alarm.code in skipped or alarm.code in self.uncertain:
+                    continue
+                if self._renamed(alarm):
+                    renamed.add(alarm.code)
         if renamed:
-            self._save()
+            self._save(renamed)
 
     def _renamed(self, alarm: Alarm) -> bool:
         """Род и имя тревоги в заметке — нынешние; `True` — сменились."""
@@ -273,10 +400,15 @@ class Feed:
         которые проход видел или о которых не спрашивал: о них «прошло» не говорится."""
         over = [code for code in self.told if code not in kept and self._over(code, moment, at)]
         for batch in _batches(over, self._kind_told):
-            if await _said(alarm_words.passed([self._ended_as(code, at) for code in batch], at)):
-                for code in batch:
+            reserved = self._reserve(batch, closing=True)
+            if not reserved:
+                continue
+            ended = [self._ended_as(code, at) for code in reserved]
+            sent = await _said(alarm_words.passed(ended, at))
+            if sent:
+                for code in reserved:
                     self._forget(code)
-                self._save()
+            self._save(reserved if sent else (), release=reserved)
 
     def _over(self, code: str, moment: float, at: datetime) -> bool:
         """Ещё проход без тревоги `code`; вышла ли тишина — `QUIET_PASSES` проходов подряд и
@@ -299,6 +431,7 @@ class Feed:
         """О прошедшей тревоге лента не помнит ничего."""
         del self.told[code], self.quiet[code], self.seen[code]
         self.caused.pop(code, None)
+        self._escalations.discard(code)
         self.notes.pop(code, None)
         self.ended.pop(code, None)
 
@@ -315,12 +448,40 @@ class Feed:
         if self.unsaved:
             self._save()
 
-    def _save(self) -> None:
-        """Зеркало памяти — в Redis. Не записалось — до конца прохода больше не пробовать
-        (зависший Redis держал бы по таймауту каждое слово), дописать в начале следующего."""
-        self.unsaved = True
-        if self.recalled and not self.stalled:
-            self.unsaved = self.stalled = not _stored_as(self.name, self.told, self.notes)
+    def _save(
+        self,
+        changed: Iterable[str] = (),
+        *,
+        release: Mapping[str, str] | None = None,
+    ) -> None:
+        """Сохранить свои изменения и освободить только подтверждённые свои резервы."""
+        self._changed.update(changed)
+        if release:
+            self._release.update({code: owner for code, owner in release.items() if owner})
+        self.unsaved = bool(self._changed or self._release)
+        if not self.unsaved or not self.recalled or self.stalled:
+            return
+        if self._write_result():
+            self._changed.clear()
+            self._release.clear()
+            self._escalations.clear()
+            self.unsaved = False
+
+    def _write_result(self) -> bool:
+        """Повторная сверка WATCH допустима только при сохранении завершённой отправки."""
+        for _ in range(2):
+            try:
+                return _store_changes(self)
+            except WatchError:
+                logger.warning("Лента %s — конфликт записи результата уведомления", self.name)
+            except RedisError as exc:
+                self.stalled = True
+                logger.warning(
+                    "лента тревог: сказанное в Redis не записано (%s), повтор следующим проходом",
+                    type(exc).__name__,
+                )
+                break
+        return False
 
 
 def _batches[T](items: Iterable[T], key: Callable[[T], Hashable | None]) -> list[list[T]]:
@@ -373,27 +534,40 @@ def _stored(name: str) -> tuple[dict[str, str], dict[str, Note]] | None:
     return told, {code: note for code, note in notes.items() if code in told}
 
 
-def _stored_as(name: str, told: Mapping[str, str], notes: Mapping[str, Note]) -> bool:
-    """Записать сказанное и заметки к нему целиком (одной транзакцией Redis). `False` — не
-    записалось."""
-    key, noted = told_key(name), notes_key(name)
-    kept = {code: _dumped(note) for code, note in notes.items() if code in told and note != Note()}
-    try:
-        with connection() as redis, redis.pipeline() as pipe:
-            pipe.delete(key)
-            pipe.delete(noted)
-            if told:
-                pipe.hset(key, mapping=dict(told))
-            if kept:
-                pipe.hset(noted, mapping=kept)
-            pipe.execute()
-    except RedisError as exc:
-        logger.warning(
-            "лента тревог: сказанное в Redis не записано (%s) — повтор следующим проходом",
-            exc,
-            extra={"key": key},
-        )
-        return False
+def _store_changes(feed: Feed) -> bool:
+    """Записать изменённые поля и снять свои резервы одной транзакцией Redis."""
+    key, noted = told_key(feed.name), notes_key(feed.name)
+    pending = pending_key(feed.name)
+    with connection() as redis, redis.pipeline() as pipe:
+        held: dict[str, str] = {}
+        if _bot_set() or feed._release:
+            pipe.watch(pending)
+            raw = pipe.hgetall(pending)
+            if not isinstance(raw, dict):
+                logger.warning("Лента %s — не удалось сверить владельцев резервов", feed.name)
+                return False
+            held = {_text(k): _text(v) for k, v in _pairs(raw)}
+            pipe.multi()
+        owned = {code for code, owner in feed._release.items() if held.get(code) == owner}
+        if feed._release.keys() - owned:
+            logger.warning("Лента %s — сменился владелец резерва", feed.name)
+        changed = {code for code in feed._changed if held.get(code) == feed._release.get(code)}
+        titles = {code: feed.told[code] for code in changed if code in feed.told}
+        notes = {code: _dumped(feed.notes[code]) for code in titles if feed.notes[code] != Note()}
+        if titles:
+            pipe.hset(key, mapping=titles)
+        if notes:
+            pipe.hset(noted, mapping=notes)
+        if escalated := feed._escalations & titles.keys():
+            pipe.hset(_escalated_key(feed.name), mapping=dict.fromkeys(escalated, "1"))
+        if gone := changed - titles.keys():
+            pipe.hdel(key, *gone)
+            pipe.hdel(_escalated_key(feed.name), *gone)
+        if unnoted := changed - notes.keys():
+            pipe.hdel(noted, *unnoted)
+        if owned:
+            pipe.hdel(pending, *owned)
+        pipe.execute()
     return True
 
 

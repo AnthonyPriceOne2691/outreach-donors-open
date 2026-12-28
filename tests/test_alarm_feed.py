@@ -14,17 +14,23 @@
 from __future__ import annotations
 
 import ast
+import json
+import logging
 from collections.abc import Iterator
+from dataclasses import replace
+from datetime import timedelta
 from pathlib import Path
 
+import httpx
 import pytest
 from backend.config import alerts as alerts_cfg
 from backend.features.ops import alarm_feed
 from backend.features.ops.alarm_feed import Feed
-from backend.features.ops.alarms import Alarm
+from backend.features.ops.alarms import Alarm, Kind, cause, no_cause
 from backend.features.sales.agent import notify
+from backend.shared import alerts
 from backend.workers import reaper
-from tests.test_mail_watch_seams import QUIET, TOLD, FakeRedis
+from tests.test_mail_watch_seams import GONE, QUIET, TOLD, FakePipeline, FakeRedis
 
 CHAT = "made-up-chat-1"
 
@@ -127,6 +133,658 @@ async def test_after_a_failed_write_the_pass_does_not_wait_for_redis_again(
         other.code: other.title,
     }
     assert set(told_redis.hashes[alarm_feed.notes_key()]) == {QUIET.code, other.code}
+
+
+# --- №52. Подтверждение собственного резерва перед HTTP -------------------------------------
+
+GUARD_FEED = "serp-guard"
+SERP = Alarm(
+    code="serp-empty",
+    title="Выдача пуста",
+    detail="Проверка источника",
+    kind=Kind("Проверки источников"),
+)
+
+type Attempt = tuple[str, str, dict[str, str | bytes]]
+type BotRequests = list[tuple[httpx.Request, dict[str, str | bytes]]]
+
+
+@pytest.fixture
+def attempts(told_redis: FakeRedis, monkeypatch: pytest.MonkeyPatch) -> list[Attempt]:
+    """Записать обращения к подставному HTTP-транспорту с успешной доставкой."""
+    return _record_attempts(told_redis, monkeypatch, reject_first=False)
+
+
+def _record_attempts(
+    told_redis: FakeRedis, monkeypatch: pytest.MonkeyPatch, *, reject_first: bool
+) -> list[Attempt]:
+    """Зафиксировать резерв в момент HTTP и при необходимости отказать в первой доставке."""
+    _bot(monkeypatch, CHAT)
+    monkeypatch.setattr(alerts_cfg, "TELEGRAM_API", "https://bot.example.test")
+    pending = alarm_feed.pending_key(GUARD_FEED)
+    requests: list[Attempt] = []
+
+    async def receive(request: httpx.Request) -> httpx.Response:
+        payload = json.loads(request.content)
+        held = dict(told_redis.hashes.get(pending, {}))
+        requests.append((payload["chat_id"], payload["text"], held))
+        if reject_first and len(requests) == 1:
+            return httpx.Response(429, json={"ok": False, "description": "test refusal"})
+        return httpx.Response(200, json={"ok": True, "result": {"message_id": len(requests)}})
+
+    monkeypatch.setattr(
+        alerts, "_client", lambda: httpx.AsyncClient(transport=httpx.MockTransport(receive))
+    )
+    return requests
+
+
+def _claim_replies(monkeypatch: pytest.MonkeyPatch, fault: str) -> dict[str, str]:
+    """Испортить ответ только после применения HSETNX и HGET для целевого события."""
+    execute = FakePipeline.execute
+    owners: dict[str, str] = {}
+
+    def answer(pipe: FakePipeline) -> list[object]:
+        reply = execute(pipe)
+        if pipe.claim is None:
+            return reply
+        key, code, owner = pipe.claim
+        if reply != [1, owner.encode()]:
+            return reply
+        owners[code] = owner
+        if code != SERP.code:
+            return reply
+        if fault == "foreign":
+            pipe.redis.hashes[key][code] = "other-owner"
+        variants: dict[str, list[object]] = {
+            "own": reply,
+            "foreign": [1, b"other-owner"],
+            "short": reply[:1],
+            "missing": [1, None],
+            "zero": [0, reply[1]],
+            "boolean": [True, reply[1]],
+            "extra": [*reply, 1],
+        }
+        return variants[fault]
+
+    monkeypatch.setattr(FakePipeline, "execute", answer)
+    return owners
+
+
+@pytest.mark.parametrize("fault", ["foreign", "short", "missing", "zero", "boolean", "extra"])
+async def test_serp_unconfirmed_reservation_blocks_http(
+    fault: str,
+    attempts: list[Attempt],
+    told_redis: FakeRedis,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """Даже фактически созданное поле без полного подтверждения не разрешает HTTP."""
+    owners = _claim_replies(monkeypatch, fault)
+    feed = Feed(GUARD_FEED)
+    pending = alarm_feed.pending_key(feed.name)
+    await feed.tell([SERP])
+
+    assert set(owners) == {SERP.code}
+    expected = "other-owner" if fault == "foreign" else owners[SERP.code]
+    assert attempts == []
+    assert feed.told == {}
+    assert feed.notes == {}
+    assert told_redis.hashes == {pending: {SERP.code: expected}}
+    assert "резерв не подтверждён для serp-empty" in caplog.text
+    await feed.tell([SERP])
+    await _restarted(feed).tell([SERP])
+    assert attempts == []
+    assert told_redis.hashes == {pending: {SERP.code: expected}}
+
+
+async def test_serp_own_reservation_precedes_one_http_attempt(
+    attempts: list[Attempt], told_redis: FakeRedis, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    owners = _claim_replies(monkeypatch, "own")
+    feed = Feed(GUARD_FEED)
+    pending = alarm_feed.pending_key(feed.name)
+    told = alarm_feed.told_key(feed.name)
+    notes = alarm_feed.notes_key(feed.name)
+    await feed.tell([SERP])
+    target = f"{alerts.SOURCE}: тревога: Выдача пуста. С 03:11 МСК.\nПроверка источника."
+    assert set(owners) == {SERP.code}
+    assert attempts == [(CHAT, target, {SERP.code: owners[SERP.code]})]
+    assert pending not in told_redis.hashes
+    assert told_redis.hashes[told] == {SERP.code: SERP.title}
+    assert set(told_redis.hashes[notes]) == {SERP.code}
+    assert not feed.unsaved
+    await feed.tell([SERP])
+    await _restarted(feed).tell([SERP])
+    assert attempts == [(CHAT, target, {SERP.code: owners[SERP.code]})]
+    assert set(told_redis.hashes) == {told, notes}
+
+
+async def test_serp_unread_state_cannot_authorize_http(
+    attempts: list[Attempt], told_redis: FakeRedis
+) -> None:
+    """Единственный отказ начального чтения исключает допуск через память процесса."""
+    told_redis.fails = 1
+    feed = Feed(GUARD_FEED)
+    await feed.tell([SERP])
+    assert not feed.recalled
+    assert attempts == []
+    assert feed.told == {}
+    assert told_redis.hashes == {}
+    assert told_redis.writes == 0
+
+
+@pytest.mark.parametrize("failure", ["initial-read", "refused"])
+async def test_serp_late_group_member_keeps_own_start(
+    failure: str, told_redis: FakeRedis, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """После пропущенной доставки каждая тревога рода сохраняет минуту первого наблюдения."""
+    refused = failure == "refused"
+    requests = _record_attempts(told_redis, monkeypatch, reject_first=refused)
+    owners = _claim_replies(monkeypatch, "own")
+    feed = Feed(GUARD_FEED)
+    kind = Kind("Проверки источников")
+    first = replace(SERP, kind=kind)
+    later = replace(QUIET, kind=kind)
+    start = alarm_feed.wall_clock()
+    second = start + timedelta(minutes=7)
+    if not refused:
+        told_redis.fails = 1
+    await feed.tell([first])
+
+    initial: list[Attempt] = []
+    first_owner = owners.get(first.code)
+    if refused:
+        assert first_owner
+        text = f"{alerts.SOURCE}: тревога: Выдача пуста. С 03:11 МСК.\nПроверка источника."
+        initial.append((CHAT, text, {first.code: first_owner}))
+    else:
+        assert first_owner is None
+    assert requests == initial
+    assert told_redis.hashes == {}
+    assert feed.told == {}
+    assert feed.fresh == {first.code: start}
+
+    monkeypatch.setattr(alarm_feed, "wall_clock", lambda: second)
+    await feed.tell([first, later])
+    assert set(owners) == {first.code, later.code}
+    assert owners[first.code] != first_owner
+    assert owners[first.code] != owners[later.code]
+    assert feed.recalled
+    assert len(requests) == len(initial) + 1
+    assert requests[-1][2] == owners
+    grouped = (
+        f"{alerts.SOURCE}: тревога: Проверки источников — 2. С 03:11 МСК.\n"
+        "• Выдача пуста\n• Ящик x молчит, с 03:18"
+    )
+    expected = [*initial, (CHAT, grouped, dict(owners))]
+    assert requests == expected
+    assert feed.notes[first.code].since == start
+    assert feed.notes[later.code].since == second
+    assert alarm_feed.pending_key(feed.name) not in told_redis.hashes
+    assert not feed.unsaved
+    restarted = _restarted(feed)
+    await restarted.tell([first, later])
+    assert restarted.notes == feed.notes
+    assert requests == expected
+
+
+@pytest.mark.parametrize("fault", ["foreign", "short"])
+@pytest.mark.parametrize("phase", ["new", "cause", "gone"])
+@pytest.mark.parametrize("reverse", [False, True], ids=["target-first", "neighbor-first"])
+async def test_serp_unconfirmed_code_leaves_group_neighbor_independent(
+    fault: str,
+    phase: str,
+    reverse: bool,
+    attempts: list[Attempt],
+    told_redis: FakeRedis,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """В одном роде A не подтверждён, B должен уйти ровно один раз со своим резервом."""
+    feed = Feed(GUARD_FEED)
+    kind = Kind("Проверки источников")
+    a = replace(SERP, kind=kind)
+    b = replace(QUIET, kind=kind)
+    pair = [b, a] if reverse else [a, b]
+    pending = alarm_feed.pending_key(feed.name)
+    told = alarm_feed.told_key(feed.name)
+    notes = alarm_feed.notes_key(feed.name)
+    expected = f"{alerts.SOURCE}: {TOLD}"
+    if phase == "cause":
+        calm = no_cause("проверка продолжается")
+        await feed.tell([replace(one, concern=calm) for one in pair])
+        reason = cause("нет результатов", "проверить источник")
+        pair = [replace(one, concern=reason) for one in pair]
+        expected = f"{expected}\n{reason.words}"
+    elif phase == "gone":
+        await feed.tell(pair)
+        pair = []
+        expected = f"{alerts.SOURCE}: {GONE}"
+    before = len(attempts)
+    assert before == int(phase != "new")
+    owners = _claim_replies(monkeypatch, fault)
+    passes = alarm_feed.QUIET_PASSES if phase == "gone" else 1
+    for _ in range(passes):
+        await feed.tell(pair)
+
+    assert set(owners) == {a.code, b.code}
+    assert owners[a.code] != owners[b.code]
+    retained = "other-owner" if fault == "foreign" else owners[a.code]
+    during = {a.code: retained, b.code: owners[b.code]}
+    assert attempts[before:] == [(CHAT, expected, during)]
+    assert told_redis.hashes[pending] == {a.code: retained}
+    expected_told = {b.code: b.title} if phase == "new" else {a.code: a.title}
+    if phase == "cause":
+        expected_told[b.code] = b.title
+        assert feed.caused[a.code] is False
+        assert feed.caused[b.code] is True
+    assert feed.told == expected_told
+    assert told_redis.hashes[told] == expected_told
+    assert set(told_redis.hashes[notes]) == set(expected_told)
+    assert not feed.unsaved
+    await feed.tell(pair)
+    assert attempts[before:] == [(CHAT, expected, during)]
+    assert told_redis.hashes[pending] == {a.code: retained}
+
+
+async def test_serp_foreign_reservation_is_never_overwritten(
+    attempts: list[Attempt], told_redis: FakeRedis
+) -> None:
+    feed = Feed(GUARD_FEED)
+    pending = alarm_feed.pending_key(feed.name)
+    told_redis.hashes[pending] = {SERP.code: "other-owner"}
+    await feed.tell([SERP])
+    await feed.tell([SERP])
+    assert attempts == []
+    assert told_redis.hashes == {pending: {SERP.code: "other-owner"}}
+    assert feed.told == {}
+
+
+# --- Доказанный отказ до записи резерва ----------------------------------------------------
+
+
+@pytest.fixture
+def bot_requests(monkeypatch: pytest.MonkeyPatch, told_redis: FakeRedis) -> BotRequests:
+    """Записать каждую попытку HTTP и состояние резервов на входе в MockTransport."""
+    _bot(monkeypatch, CHAT)
+    monkeypatch.setattr(alerts_cfg, "TELEGRAM_API", "https://bot.example.test")
+    requests: BotRequests = []
+
+    async def receive(request: httpx.Request) -> httpx.Response:
+        pending = dict(told_redis.hashes.get(alarm_feed.pending_key(), {}))
+        requests.append((request, pending))
+        return httpx.Response(200, json={"ok": True, "result": {"message_id": len(requests)}})
+
+    transport = httpx.MockTransport(receive)
+    monkeypatch.setattr(alerts, "_client", lambda: httpx.AsyncClient(transport=transport))
+    return requests
+
+
+def _assert_refused(feed: Feed, redis: FakeRedis, requests: BotRequests) -> None:
+    assert requests == []
+    assert redis.hashes == {}
+    assert feed.told == {}
+    assert feed.notes == {}
+    assert feed.uncertain == {}
+    assert feed.unsaved is False
+
+
+def _assert_confirmed(feed: Feed, redis: FakeRedis, requests: BotRequests) -> None:
+    assert len(requests) == 1
+    request, pending = requests[0]
+    code, owner = redis.claims[-1]
+    assert code == SERP.code
+    assert owner
+    assert pending == {code: owner}
+    assert request.method == "POST"
+    assert json.loads(request.content) == {
+        "chat_id": CHAT,
+        "text": f"{alerts.SOURCE}: тревога: Выдача пуста. С 03:11 МСК.\nПроверка источника.",
+    }
+    assert feed.uncertain == {}
+    assert feed.told == {code: SERP.title}
+    assert redis.hashes[alarm_feed.told_key()] == feed.told
+    assert set(redis.hashes[alarm_feed.notes_key()]) == {code}
+    assert alarm_feed.pending_key() not in redis.hashes
+
+
+@pytest.mark.parametrize("abort", [False, True], ids=["before-execute", "exec-aborted"])
+async def test_serp_refusal_before_write_requires_new_confirmation(
+    told_redis: FakeRedis,
+    bot_requests: BotRequests,
+    caplog: pytest.LogCaptureFixture,
+    *,
+    abort: bool,
+) -> None:
+    """Подготовленная команда без исполнения и явная отмена не создают резерва."""
+    feed = alarm_feed.Feed()
+    caplog.set_level(logging.WARNING, logger=alarm_feed.__name__)
+    if abort:
+        told_redis.abort.add(SERP.code)
+    else:
+        told_redis.refuse.add(SERP.code)
+    await feed.tell([SERP])
+
+    _assert_refused(feed, told_redis, bot_requests)
+    assert len(told_redis.prepared) == 1
+    first = told_redis.prepared[0]
+    assert first[0] == SERP.code
+    assert first[1]
+    assert told_redis.claims == ([first] if abort else [])
+    assert told_redis.writes == int(abort)
+    assert "резерв не записан" in caplog.text
+    assert "исход записи резерва неизвестен" not in caplog.text
+
+    await feed.tell([SERP])
+    await feed.tell([SERP])
+
+    assert len(told_redis.prepared) == 2
+    second = told_redis.prepared[1]
+    assert second[1] != first[1]
+    assert told_redis.claims == ([first, second] if abort else [second])
+    _assert_confirmed(feed, told_redis, bot_requests)
+
+
+@pytest.mark.parametrize("warm", [False, True], ids=["initial-read", "reserve-read"])
+async def test_serp_read_refusal_never_sends_without_reserve(
+    told_redis: FakeRedis, bot_requests: BotRequests, *, warm: bool
+) -> None:
+    """Недоступность Redis до записи не разрешает отправку с пустым владельцем."""
+    feed = alarm_feed.Feed()
+    if warm:
+        await feed.tell([])
+    told_redis.down = True
+    await feed.tell([SERP])
+    await feed.tell([SERP])
+
+    _assert_refused(feed, told_redis, bot_requests)
+    assert told_redis.prepared == []
+    assert told_redis.claims == []
+    assert told_redis.writes == 0
+
+    told_redis.down = False
+    await feed.tell([SERP])
+    await feed.tell([SERP])
+    assert len(told_redis.claims) == 1
+    _assert_confirmed(feed, told_redis, bot_requests)
+
+
+@pytest.mark.parametrize("applied", [True, False], ids=["written", "not-written"])
+async def test_serp_refusal_then_uncertain_write_stops_retries(
+    told_redis: FakeRedis,
+    bot_requests: BotRequests,
+    caplog: pytest.LogCaptureFixture,
+    *,
+    applied: bool,
+) -> None:
+    """Одинаковая ошибка соединения до execute и внутри него требует разных решений."""
+    caplog.set_level(logging.WARNING, logger=alarm_feed.__name__)
+    feed = alarm_feed.Feed()
+    told_redis.refuse.add(SERP.code)
+    await feed.tell([SERP])
+    _assert_refused(feed, told_redis, bot_requests)
+    assert told_redis.claims == []
+
+    caplog.clear()
+    told_redis.lose_reply[SERP.code] = applied
+    await feed.tell([SERP])
+    assert len(told_redis.prepared) == 2
+    first, second = told_redis.prepared
+    assert first[1] != second[1]
+    assert told_redis.claims == [second]
+    uncertain = {SERP.code: second[1]}
+    pending = uncertain if applied else {}
+    assert feed.uncertain == uncertain
+    assert "исход записи резерва неизвестен" in caplog.text
+    assert bot_requests == []
+
+    caplog.clear()
+    for found in ([SERP], [], [], [SERP], [SERP]):
+        await feed.tell(found)
+        assert told_redis.prepared == [first, second]
+        assert told_redis.claims == [second]
+        assert told_redis.writes == 1
+        assert bot_requests == []
+        assert feed.uncertain == uncertain
+        assert feed.told == {}
+        assert feed.notes == {}
+        assert told_redis.hashes.get(alarm_feed.pending_key(), {}) == pending
+        assert alarm_feed.told_key() not in told_redis.hashes
+        assert alarm_feed.notes_key() not in told_redis.hashes
+    assert "до сверки" in caplog.text
+
+
+async def test_serp_refusal_does_not_authorize_a_foreign_reserve(
+    told_redis: FakeRedis, bot_requests: BotRequests
+) -> None:
+    feed = alarm_feed.Feed()
+    told_redis.refuse.add(SERP.code)
+    await feed.tell([SERP])
+    _assert_refused(feed, told_redis, bot_requests)
+    key = alarm_feed.pending_key()
+    told_redis.hashes[key] = {SERP.code: "another-owner"}
+    await feed.tell([SERP])
+
+    assert bot_requests == []
+    assert told_redis.hashes == {key: {SERP.code: "another-owner"}}
+    assert told_redis.claims == []
+    assert feed.told == {}
+    assert feed.notes == {}
+
+    del told_redis.hashes[key]
+    await feed.tell([SERP])
+    assert len(told_redis.claims) == 1
+    assert told_redis.claims[0][1] != "another-owner"
+    _assert_confirmed(feed, told_redis, bot_requests)
+
+
+async def test_serp_prewrite_refusal_keeps_other_alarm_of_same_kind_independent(
+    told_redis: FakeRedis, bot_requests: BotRequests
+) -> None:
+    other = replace(QUIET, kind=SERP.kind)
+    feed = alarm_feed.Feed()
+    told_redis.refuse.add(SERP.code)
+    await feed.tell([SERP, other])
+
+    assert len(bot_requests) == 1
+    request, pending = bot_requests[0]
+    assert json.loads(request.content)["text"] == f"{alerts.SOURCE}: {TOLD}"
+    assert [code for code, _ in told_redis.claims] == [other.code]
+    assert pending == {other.code: told_redis.claims[0][1]}
+    assert feed.told == {other.code: other.title}
+    assert set(feed.notes) == {other.code}
+    assert feed.uncertain == {}
+    assert alarm_feed.pending_key() not in told_redis.hashes
+
+    await feed.tell([other, SERP])
+    await feed.tell([SERP, other])
+    assert len(bot_requests) == 2
+    assert [code for code, _ in told_redis.claims] == [other.code, SERP.code]
+    assert bot_requests[1][1] == {SERP.code: told_redis.claims[1][1]}
+    assert set(feed.told) == {other.code, SERP.code}
+    assert alarm_feed.pending_key() not in told_redis.hashes
+
+
+async def test_serp_prewrite_refusal_of_recovery_preserves_previous_success(
+    told_redis: FakeRedis, bot_requests: BotRequests
+) -> None:
+    feed = alarm_feed.Feed()
+    await feed.tell([SERP])
+    _assert_confirmed(feed, told_redis, bot_requests)
+    saved = {key: dict(values) for key, values in told_redis.hashes.items()}
+    notes = dict(feed.notes)
+    told_redis.refuse.add(SERP.code)
+    for _ in range(alarm_feed.QUIET_PASSES):
+        await feed.tell([])
+
+    assert len(bot_requests) == 1
+    assert len(told_redis.prepared) == 2
+    assert len(told_redis.claims) == 1
+    assert told_redis.hashes == saved
+    assert feed.told == {SERP.code: SERP.title}
+    assert feed.notes == notes
+    assert feed.uncertain == {}
+
+    await feed.tell([])
+    await feed.tell([])
+    assert len(bot_requests) == 2
+    assert len(told_redis.claims) == 2
+    assert told_redis.claims[-1][1] != told_redis.prepared[1][1]
+    request, pending = bot_requests[-1]
+    assert pending == {SERP.code: told_redis.claims[-1][1]}
+    assert "прошло: Выдача пуста" in json.loads(request.content)["text"]
+    assert feed.told == {}
+    assert feed.notes == {}
+    assert told_redis.hashes == {}
+
+
+# --- Потеря ответа на запись резерва -------------------------------------------------------
+
+
+async def _check_lost_reply(
+    redis: FakeRedis,
+    requests: BotRequests,
+    caplog: pytest.LogCaptureFixture,
+    *,
+    applied: bool,
+) -> None:
+    feed = alarm_feed.Feed()
+    caplog.set_level(logging.WARNING, logger=alarm_feed.__name__)
+    redis.lose_reply[SERP.code] = applied
+    await feed.tell([SERP])
+
+    assert len(redis.claims) == 1
+    code, owner = redis.claims[0]
+    assert code == SERP.code
+    assert owner
+    assert feed.uncertain == {code: owner}
+    assert "исход записи резерва неизвестен" in caplog.text
+    assert owner in caplog.text
+    assert requests == []
+    assert feed.told == {}
+    assert feed.notes == {}
+    pending = {code: owner} if applied else {}
+    assert redis.hashes.get(alarm_feed.pending_key(), {}) == pending
+    assert alarm_feed.told_key() not in redis.hashes
+    assert alarm_feed.notes_key() not in redis.hashes
+
+    caplog.clear()
+    for found in ([SERP], [], [], [SERP], [SERP]):
+        await feed.tell(found)
+        assert requests == []
+        assert redis.claims == [(code, owner)]
+        assert feed.uncertain == {code: owner}
+        assert feed.told == {}
+        assert feed.notes == {}
+        assert redis.hashes.get(alarm_feed.pending_key(), {}) == pending
+    assert "до сверки" in caplog.text
+    assert owner in caplog.text
+    assert redis.writes == 1
+    assert alarm_feed.told_key() not in redis.hashes
+    assert alarm_feed.notes_key() not in redis.hashes
+
+
+async def test_serp_reserve_reply_lost_after_write(
+    told_redis: FakeRedis, bot_requests: BotRequests, caplog: pytest.LogCaptureFixture
+) -> None:
+    """Redis применил резерв, подтверждение потеряно. Резерв остаётся до сверки."""
+    await _check_lost_reply(told_redis, bot_requests, caplog, applied=True)
+
+
+async def test_serp_reserve_reply_lost_without_write(
+    told_redis: FakeRedis, bot_requests: BotRequests, caplog: pytest.LogCaptureFixture
+) -> None:
+    """Redis не применил резерв. Пустой хэш не разрешает повтор неизвестной операции."""
+    await _check_lost_reply(told_redis, bot_requests, caplog, applied=False)
+
+
+@pytest.mark.parametrize("applied", [True, False], ids=["written", "not-written"])
+async def test_serp_lost_reserve_does_not_block_another_alarm_of_the_kind(
+    told_redis: FakeRedis,
+    bot_requests: BotRequests,
+    *,
+    applied: bool,
+) -> None:
+    other = replace(QUIET, kind=SERP.kind)
+    feed = alarm_feed.Feed()
+    told_redis.lose_reply[SERP.code] = applied
+    await feed.tell([SERP, other])
+    await feed.tell([other, SERP])
+
+    assert [code for code, _ in told_redis.claims] == [SERP.code, other.code]
+    uncertain = {SERP.code: told_redis.claims[0][1]}
+    remaining = uncertain if applied else {}
+    during = {**remaining, other.code: told_redis.claims[1][1]}
+    assert len(bot_requests) == 1
+    request, pending = bot_requests[0]
+    assert json.loads(request.content)["text"] == f"{alerts.SOURCE}: {TOLD}"
+    assert pending == during
+    assert feed.uncertain == uncertain
+    assert feed.told == {other.code: other.title}
+    assert set(feed.notes) == {other.code}
+    assert told_redis.hashes[alarm_feed.told_key()] == feed.told
+    assert set(told_redis.hashes[alarm_feed.notes_key()]) == {other.code}
+    assert told_redis.hashes.get(alarm_feed.pending_key(), {}) == remaining
+
+
+async def test_serp_confirmed_reserve_allows_one_http_and_releases(
+    told_redis: FakeRedis,
+    bot_requests: BotRequests,
+) -> None:
+    feed = alarm_feed.Feed()
+    await feed.tell([SERP])
+    await feed.tell([SERP])
+
+    assert len(told_redis.claims) == 1
+    _assert_confirmed(feed, told_redis, bot_requests)
+
+
+@pytest.mark.parametrize("applied", [True, False], ids=["written", "not-written"])
+async def test_serp_lost_reserve_for_recovery_keeps_confirmed_alarm(
+    told_redis: FakeRedis,
+    bot_requests: BotRequests,
+    *,
+    applied: bool,
+) -> None:
+    feed = alarm_feed.Feed()
+    await feed.tell([SERP])
+    assert len(bot_requests) == 1
+    notes = dict(feed.notes)
+    saved = dict(told_redis.hashes[alarm_feed.notes_key()])
+    told_redis.lose_reply[SERP.code] = applied
+    for _ in range(alarm_feed.QUIET_PASSES + 2):
+        await feed.tell([])
+
+    assert len(told_redis.claims) == 2
+    assert len(bot_requests) == 1
+    assert feed.uncertain == {SERP.code: told_redis.claims[-1][1]}
+    assert feed.told == {SERP.code: SERP.title}
+    assert feed.notes == notes
+    assert told_redis.hashes[alarm_feed.told_key()] == feed.told
+    assert told_redis.hashes[alarm_feed.notes_key()] == saved
+    pending = feed.uncertain if applied else {}
+    assert told_redis.hashes.get(alarm_feed.pending_key(), {}) == pending
+
+
+async def test_serp_stale_feed_preserves_another_workers_result(
+    told_redis: FakeRedis, bot_requests: BotRequests
+) -> None:
+    """Два обработчика прочитали пустую ленту. Второй не повторяет уже сказанное первым."""
+    first, second = Feed(), Feed()
+    await first.tell([])
+    await second.tell([])
+    await first.tell([SERP])
+    _assert_confirmed(first, told_redis, bot_requests)
+    await second.tell([SERP, QUIET])
+
+    assert len(bot_requests) == 2
+    assert [code for code, _ in told_redis.claims] == [SERP.code, QUIET.code]
+    assert json.loads(bot_requests[-1][0].content)["text"] == f"{alerts.SOURCE}: {TOLD}"
+    assert told_redis.hashes[alarm_feed.told_key()] == {
+        SERP.code: SERP.title,
+        QUIET.code: QUIET.title,
+    }
+    assert set(told_redis.hashes[alarm_feed.notes_key()]) == {SERP.code, QUIET.code}
+    assert alarm_feed.pending_key() not in told_redis.hashes
 
 
 # --- две ленты в одном процессе ------------------------------------------------------------
