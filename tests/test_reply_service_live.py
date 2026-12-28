@@ -129,7 +129,10 @@ def _cases(lang: str) -> tuple[tuple[str, str], ...]:
     )
 
 
-@pytest.mark.parametrize("filename,limit", [("classify.py", 8), ("ticket_phrases.py", 1)])
+@pytest.mark.parametrize(
+    ("filename", "limit"),
+    [("classify.py", 8), ("ticket_phrases.py", 1)],
+)
 def test_reply_function_complexity(filename: str, limit: int) -> None:
     """Максимумы функций по штатной метрике на основе ad4ca3dcdf96."""
     metrics = measure_file(ROOT / "backend" / "features" / "replies" / filename)

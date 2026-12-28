@@ -261,7 +261,8 @@ def _service_content(text: str) -> bool:
         return bool(ticket_phrases.SERVICE_FOLLOWUP_RE.fullmatch(text) or _service_tail(text))
     before = text[: receipt.start()].strip(" ,;:\t\r\n")
     after = text[receipt.end() :].strip(" ,;:\t\r\n")
-    return (not before or bool(ticket_phrases.GREETING_RE.fullmatch(before))) and _service_tail(after)
+    valid_prefix = not before or bool(ticket_phrases.GREETING_RE.fullmatch(before))
+    return valid_prefix and _service_tail(after)
 
 
 def _service_part(part: str) -> bool:
