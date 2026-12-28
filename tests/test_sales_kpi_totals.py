@@ -138,6 +138,47 @@ async def test_utc_boundaries(
     await _check(reader, expected)
 
 
+async def test_negative_letter_step_is_excluded(reader: AsyncSession) -> None:
+    """Отрицательный шаг не должен увеличивать ни одну категорию писем."""
+    await _populate(reader, 1, AT)
+    await _check(reader, [ONE] * 5)
+    async with reader.begin():
+        await reader.execute(
+            text(
+                "INSERT INTO pg_temp.messages (id, campaign_id, step, sent_at, answers_reply_id) "
+                "VALUES (200, 1, -1, :at, NULL)"
+            ),
+            {"at": AT},
+        )
+    await _check(reader, [ONE] * 5)
+
+
+@pytest.mark.parametrize("zone", ["Pacific/Kiritimati", "America/Los_Angeles"])
+@pytest.mark.parametrize(
+    ("at", "expected"),
+    [
+        (datetime(2026, 11, 30, 23, 59, 59, 999999, tzinfo=UTC), [EMPTY] * 5),
+        (datetime(2026, 12, 1, tzinfo=UTC), [ONE, ONE, ONE, ONE, EMPTY]),
+        (datetime(2026, 12, 27, 23, 59, 59, 999999, tzinfo=UTC), [ONE] * 5),
+        (datetime(2026, 12, 28, tzinfo=UTC), [EMPTY] * 5),
+    ],
+    ids=["before-start", "start", "before-stop", "stop"],
+)
+async def test_utc_boundaries_in_non_utc_session(
+    reader: AsyncSession,
+    zone: str,
+    at: datetime,
+    expected: list[tuple[int, int]],
+) -> None:
+    """Смена пояса сессии не сдвигает начало и конец периода UTC."""
+    async with reader.begin():
+        await reader.execute(text("SELECT set_config('TimeZone', :zone, false)"), {"zone": zone})
+    await _populate(reader, 1, at)
+    async with reader.begin():
+        assert await reader.scalar(text("SHOW TIME ZONE")) == zone
+    await _check(reader, expected)
+
+
 async def test_distinct_category_totals_and_all_reply_kinds(reader: AsyncSession) -> None:
     statements = (
         """INSERT INTO pg_temp.sales_segment_verdicts (id, verdict, created_at) VALUES
