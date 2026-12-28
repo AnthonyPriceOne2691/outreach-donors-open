@@ -61,7 +61,7 @@ async def normalize_copy(session: AsyncSession) -> int:
         seen: set[int] = set()
         missing: set[int] = set()
         for number, body in rows:
-            if not isinstance(number, int) or number in seen:
+            if not isinstance(number, int) or isinstance(number, bool) or number in seen:
                 raise AmbiguousFactsError("Неоднозначный номер строки суда")
             seen.add(number)
             check = classify_facts(body)
@@ -78,6 +78,11 @@ async def normalize_copy(session: AsyncSession) -> int:
                 "WHERE NOT (facts ? 'verdict') RETURNING id"
             )
         )
-        if set(changed) != missing:
+        returned = list(changed)
+        if (
+            len(returned) != len(missing)
+            or any(not isinstance(value, int) or isinstance(value, bool) for value in returned)
+            or set(returned) != missing
+        ):
             raise AmbiguousFactsError("Состав временной копии изменился при записи")
         return len(missing)

@@ -98,7 +98,7 @@ async def catalog_donors(session: AsyncSession, cohort: Cohort) -> frozenset[str
     """Доноры-каталоги когорты (`judge_rules.is_catalog`) — одним запросом на всех доноров: по
     последнему суду каждой пары — сколько у донора пар и в скольких ссылка названа карточкой каталога."""
     latest = (
-        select(Judgement.donor_host, Judgement.facts[CARD_FACT].astext.label("card"))
+        select(Judgement.donor_host, Judgement.facts[CARD_FACT].label("card"))
         .where(*_in_cohort(cohort))
         .distinct(Judgement.donor_host, Judgement.target_root)
         .order_by(
@@ -109,8 +109,8 @@ async def catalog_donors(session: AsyncSession, cohort: Cohort) -> frozenset[str
         )
         .subquery()
     )
-    # Факт — булево значение JSON: текстом это «true»; строки не той формы карточкой не считаются.
-    cards = func.count().filter(latest.c.card == "true")
+    # Сравнение JSONB сохраняет различие между булевым true и строкой «true».
+    cards = func.count().filter(latest.c.card == func.to_jsonb(True))
     counted = await session.execute(
         select(latest.c.donor_host, func.count(), cards).group_by(latest.c.donor_host)
     )
@@ -236,6 +236,7 @@ async def remember(
         statement.on_conflict_do_update(
             constraint="uq_advertiser_judgements_key",
             set_={name: getattr(fresh, name) for name in REFRESHED},
+            where=Judgement.updated_at <= fresh.updated_at,
         )
     )
 

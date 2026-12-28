@@ -234,21 +234,23 @@ async def plan_pass(
     for candidate_id, verdict, donor, target, page, in_turn in await _candidates(
         session, verdicts, sample_only=sample_only, spread=per_donor is not None
     ):
-        if (donor, target) in fresh and (donor, target) not in waiting:
+        needs_second = (donor, target) in waiting
+        if (donor, target) in fresh and not needs_second:
             skipped += 1
             continue
         if not page:
             without_page += 1
             continue
-        if per_donor is not None and by_donor[donor] >= per_donor:
+        if not needs_second and per_donor is not None and by_donor[donor] >= per_donor:
             continue
         if limit is not None and len(ids) >= limit:
             continue
         ids.append(candidate_id)
-        for_second += (donor, target) in waiting
+        for_second += needs_second
         in_sample_count += in_turn
         by_verdict[Verdict(verdict).value] += 1
-        by_donor[donor] += 1
+        # Ожидающий учитывается среди доноров, но не занимает место нового случая.
+        by_donor[donor] += int(not needs_second)
     per_case, from_history = await _per_case(session, cohort)
     second = await judge_second.planned(
         session, cohort, waiting=for_second, new=len(ids) - for_second
