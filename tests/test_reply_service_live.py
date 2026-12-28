@@ -253,3 +253,53 @@ def test_receipt_and_deadline_without_addition_remain_automatic(lang: str) -> No
         assert got.kind is ReplyKind.AUTO_REPLY, got.rule
         assert got.rule == rule
         assert not classify.stops_chain(got.kind)
+
+
+@pytest.mark.parametrize("subject", ["Re: [#78654]", "Re: Calendar"])
+@pytest.mark.parametrize(
+    "text",
+    [
+        "Ваше обращение получено, согласуем дату завтра, ответим в течение 48 часов.",
+        "Согласуем дату завтра, ваше обращение получено, ответим в течение 48 часов.",
+        "Ваше обращение получено, ответим в течение 48 часов, вторник нам подходит.",
+        "Ваше обращение получено. Перенос согласован, ответим в течение 48 часов.",
+        "We have received your request, Tuesday works for us, we will reply shortly.",
+        "Tuesday works for us, we have received your request and will reply shortly.",
+        "We have received your request and will reply shortly, Tuesday works for us.",
+        "We have received your request. We will reply within 48 hours after our meeting.",
+    ],
+)
+def test_personal_text_around_receipt_and_promise(subject: str, text: str) -> None:
+    got = classify.classify(_letter(subject, text))
+    assert got.kind is ReplyKind.HUMAN, got.rule
+    assert got.reason is None
+    assert classify.stops_chain(got.kind)
+    for stage in Stage:
+        decision = outcome.decide(got.kind, stage=stage)
+        assert decision.stop_chain
+        assert decision.needs_review
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "Вторник нам подходит, ваше обращение получено.",
+        "Перенос встречи согласован, ваше обращение получено.",
+        "Tuesday works for us, your request has been received.",
+    ],
+)
+def test_personal_text_before_numbered_receipt(text: str) -> None:
+    got = classify.classify(_letter("Re: [#78654]", text))
+    assert got.kind is ReplyKind.HUMAN, got.rule
+    assert got.reason is None
+    assert classify.stops_chain(got.kind)
+
+
+@pytest.mark.parametrize("lang", phrases.LANGUAGES)
+def test_inline_receipt_and_promise_without_personal_text(lang: str) -> None:
+    receipt, _, _, _, _, promise, _, _ = EXAMPLES[lang]
+    text = f"{receipt.rstrip('.')}, {promise}"
+    got = classify.classify(_letter("Re: [#78654]", text))
+    assert got.kind is ReplyKind.AUTO_REPLY, got.rule
+    assert got.rule == "подтверждение заявки"
+    assert not classify.stops_chain(got.kind)

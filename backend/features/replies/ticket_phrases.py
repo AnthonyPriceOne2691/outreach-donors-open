@@ -397,18 +397,23 @@ _RATING_OPTION_RE = re.compile(
 )
 _PARTS_RE = re.compile(r"(?<=[.!])\s+|\n{2,}")
 _SALUTATION_RE = re.compile(r"^(?:dear\s+\w+|hello|hi),\s+", re.I)
-_INLINE_BUSINESS_RE = re.compile(
-    r"\b(?:draft|article|publication|publish|editorial|contract|proposal|pricing|"
-    r"entwurf|artikel|veröffentlichung|angebot|brouillon|publier|contrat|"
-    r"borrador|artículo|publicación|bozza|articolo|pubblicazione|"
-    r"rascunho|artigo|publicação|concept|publicatie|artykuł\w*|publikac\w*|"
-    r"черновик\w*|стать[яиюеёй]|публикаци\w*|размещени\w*|договор\w*|макет\w*)\b",
+_PROMISE_START_RE = re.compile(
+    r"(?:(?:and|und|et|y|e|en|i|и)\s+)?(?:we(?:['’]ll|\s+will)?|will|our\s+team\s+will|"
+    r"wir\s+werden|nous\s+vous|le|wij\s+zullen|nemen|мы|to\s+an\s+agent\s+who\s+will|"
+    r"(?:once\s+you\s+share\s+these\s+details,\s+)?team\s+will"
+    r"(?:\s+review\s+your\s+request\s+and)?)?",
+    re.I,
+)
+_PROMISE_END_RE = re.compile(
+    r"(?:hours?|days?|weeks?|heures?|horas?|ore|час(?:а|ов)?|дн(?:я|ей)|"
+    r"godzin(?:y|ę)?|met\s+u\s+op|to\s+możliwe)?",
     re.I,
 )
 _GREETING_RE = re.compile(
     r"(?:hello|hi|dear\s+\w+|thanks?\s+for\s+(?:writing\s+in|contacting\s+[^.!?]+)|"
     r"thank\s+you\s+for\s+contacting\s+[^.!?]+|vielen\s+dank|bonjour|hola|gentile\s+cliente|"
-    r"olá|beste|dzień\s+dobry|здравствуйте|спасибо\s+за\s+письмо)[,.! ]*",
+    r"olá|beste|dzień\s+dobry|здравствуйте|спасибо\s+за\s+письмо|пожалуйста|"
+    r"welcome\s+to\s+\w+,\s+and)[,.! ]*",
     re.I,
 )
 _SERVICE_FOLLOWUP_RE = re.compile(
@@ -449,25 +454,33 @@ def _service_part(part: str) -> bool:
     text = part.strip(" \t\r\n\u200b.!")
     if not text or _GREETING_RE.fullmatch(_SALUTATION_RE.sub("", text)):
         return True
-    if _INLINE_BUSINESS_RE.search(text):
-        return False
     return _service_content(text)
 
 
 def _service_content(text: str) -> bool:
-    if _SERVICE_FOLLOWUP_RE.match(text) or TICKET_NUMBER_RE.fullmatch(text):
-        return True
     receipt = TICKET_RECEIPT_RE.search(text)
     if receipt is None:
-        return bool(ANSWER_LATER_RE.search(text))
-    return _service_tail(text[receipt.end() :].strip(" ,;:\t\r\n"))
+        return bool(_SERVICE_FOLLOWUP_RE.match(text) or _service_tail(text))
+    before = text[: receipt.start()].strip(" ,;:\t\r\n")
+    after = text[receipt.end() :].strip(" ,;:\t\r\n")
+    return (not before or bool(_GREETING_RE.fullmatch(before))) and _service_tail(after)
 
 
 def _service_tail(tail: str) -> bool:
     """После подтверждения допустимы только служебные уточнения и обещание ответа."""
     if not tail or _RECEIPT_TAIL_RE.fullmatch(tail):
         return True
-    return bool(TICKET_NUMBER_RE.fullmatch(tail) or ANSWER_LATER_RE.search(tail))
+    return bool(TICKET_NUMBER_RE.fullmatch(tail) or _promise_only(tail))
+
+
+def _promise_only(text: str) -> bool:
+    """Проверяем слова до и после обещания, включая единицу измерения срока."""
+    promise = ANSWER_LATER_RE.search(text)
+    if promise is None:
+        return False
+    before = SERVICE_TEAM_RE.sub("team", text[: promise.start()].strip())
+    after = text[promise.end() :].strip()
+    return bool(_PROMISE_START_RE.fullmatch(before) and _PROMISE_END_RE.fullmatch(after))
 
 
 def receipt_only(body: str) -> bool:
