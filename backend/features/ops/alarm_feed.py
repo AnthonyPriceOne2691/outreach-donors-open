@@ -73,7 +73,10 @@
 снова — с ним и с прежним началом; обратно, когда повод ушёл, лента молчит до «прошло»: хорошая
 новость подождёт, а мигание не станет потоком сообщений. Сказанную прежним процессом тревогу
 первый проход только запоминает: каким был её повод, он не знает, а повтор после каждой выкатки
-приучил бы не читать.
+приучил бы не читать. Исключение — сохранённый резерв появления повода. Его метка в Redis
+позволяет восстановить прежнее состояние «повода нет». Пока повод сохраняется, лента проверяет
+фазу резерва при каждом проходе. После срока подготовку можно повторить, начатая отправка
+требует сверки. Резерв сообщения «прошло» такого права на повышение не даёт.
 """
 
 from __future__ import annotations
@@ -248,7 +251,8 @@ class Feed:
     def _claim_one(self, code: str, *, closing: bool) -> str | None:
         """Вернуть владельца только после подтверждения резерва конкретного кода."""
         now = wall_clock()
-        owner = alarm_redis.reservation(uuid4().hex, now)
+        escalation = code in self.told and not closing
+        owner = alarm_redis.reservation(uuid4().hex, now, escalation=escalation)
         result = _store(self.name).claim(
             code, owner, known_here=code in self.told, closing=closing, now=now
         )
@@ -324,8 +328,8 @@ class Feed:
         return alarm if alarm.screen or not self.screen else replace(alarm, screen=self.screen)
 
     def _due(self, code: str, alarm: Alarm) -> bool:
-        """Сказать ли о тревоге: новая — да; сказанная — если у неё появился повод. Сказанную
-        прежним процессом первый проход только запоминает (`caused`)."""
+        """Новая тревога или появление повода требуют сообщения. Первый проход запоминает
+        повод, если при чтении ленты не восстановлено незавершённое повышение."""
         if code not in self.told:
             return True
         was = self.caused.setdefault(code, _caused(alarm))
@@ -416,11 +420,13 @@ class Feed:
         """Сказанное прежним процессом — один раз, когда Redis ответит; сказанное этим
         процессом до того — поверх (оно новее). Разошлось — дописать зеркало."""
         if not self.recalled:
-            stored = _store(self.name).read()
+            stored = _store(self.name).read(bot_set=_bot_set())
             if stored is None:
                 return
-            told, notes = stored
+            told, notes, unfinished = stored
             self.told, self.notes = {**told, **self.told}, {**notes, **self.notes}
+            for code in unfinished:
+                self.caused.setdefault(code, False)
             self.recalled = True
         if self.unsaved:
             self._save()

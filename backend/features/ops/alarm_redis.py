@@ -20,13 +20,14 @@ from backend.config import storage
 logger = logging.getLogger(__name__)
 _CLAIM_REPLIES = 2
 RESERVATION_SEC = 120
-_RESERVED = re.compile(r"reserved:([0-9]{1,16}):[0-9a-f]{32}")
+_RESERVED = re.compile(r"reserved:([0-9]{1,16}):[0-9a-f]{32}(?P<escalation>:escalation)?")
 
 
-def reservation(owner: str, now: datetime) -> str:
-    """Срок подготовки в UTC и уникальный владелец одной попытки."""
+def reservation(owner: str, now: datetime, *, escalation: bool = False) -> str:
+    """Срок подготовки в UTC, владелец и признак появления повода."""
     deadline = int(now.timestamp() * 1000) + RESERVATION_SEC * 1000
-    return f"reserved:{deadline}:{owner}"
+    suffix = ":escalation" if escalation else ""
+    return f"reserved:{deadline}:{owner}{suffix}"
 
 
 def expired(raw: object, now: datetime) -> bool:
@@ -185,11 +186,17 @@ class Store:
             for value, owner in zip(reply[1:], owners.values(), strict=True)
         )
 
-    def read(self) -> tuple[dict[str, str], dict[str, Note]] | None:
-        """Прочитать сказанное и заметки. При отказе лента повторит чтение позже."""
+    def read(
+        self,
+        *,
+        bot_set: bool,
+    ) -> tuple[dict[str, str], dict[str, Note], set[str]] | None:
+        """Восстановить сказанное, заметки и незавершённые повышения тревог."""
         try:
             with self.connection() as redis:
                 raw, noted = redis.hgetall(self.key), redis.hgetall(self.noted)
+                pending = redis.hgetall(self.pending) if bot_set else {}
+                sending = redis.hgetall(self.sending) if bot_set else {}
         except RedisError as exc:
             logger.warning(
                 "лента тревог: сказанное из Redis не прочитано (%s), повтор следующим проходом",
@@ -198,7 +205,14 @@ class Store:
             return None
         told = {_text(code): _text(title) for code, title in _pairs(raw)}
         notes = {_text(code): _note(value) for code, value in _pairs(noted)}
-        return told, {code: note for code, note in notes.items() if code in told}
+        unfinished = {
+            _text(code)
+            for entries in (pending, sending)
+            for code, owner in _pairs(entries)
+            if (match := _RESERVED.fullmatch(_text(owner))) and match["escalation"]
+        }
+        remembered = {code: note for code, note in notes.items() if code in told}
+        return told, remembered, unfinished & told.keys()
 
     def write(self, changes: Changes, *, bot_set: bool) -> bool | None:
         """При конфликте WATCH повторить сверку. При сбое Redis остановить запись до прохода."""

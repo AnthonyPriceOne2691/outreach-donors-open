@@ -857,6 +857,147 @@ async def test_unknown_delivery_requires_review_after_expiry(
     assert restarted.told == ({SERP.code: SERP.title} if closing else {})
 
 
+def _interrupt_preparation(*_args: object) -> bool:
+    """Оборвать проход после получения резерва до записи фазы отправки."""
+    raise asyncio.CancelledError
+
+
+async def test_escalation_preparation_resumes_once_after_restart(
+    told_redis: FakeRedis, bot_requests: BotRequests, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    feed = Feed()
+    start = alarm_feed.wall_clock()
+    deadline = start + timedelta(seconds=alarm_redis.RESERVATION_SEC)
+    calm = replace(SERP, concern=no_cause("проверка продолжается"))
+    reason = cause("нет результатов", "проверить источник")
+    urgent = replace(SERP, concern=reason)
+    await feed.tell([calm])
+    assert len(bot_requests) == 1
+    assert feed.caused[SERP.code] is False
+    original_note = feed.notes[SERP.code]
+    pending = alarm_feed.pending_key()
+    with monkeypatch.context() as patch:
+        patch.setattr(alarm_redis.Store, "begin_send", _interrupt_preparation)
+        with pytest.raises(asyncio.CancelledError):
+            await feed.tell([urgent])
+    assert len(bot_requests) == 1
+    assert len(told_redis.claims) == 2
+    owner = told_redis.claims[-1][1]
+    assert told_redis.hashes[pending] == {SERP.code: owner}
+    assert f"{pending}:sending" not in told_redis.hashes
+    assert alarm_redis.expired(owner, deadline)
+
+    first, second = _restarted(feed), _restarted(feed)
+    monkeypatch.setattr(alarm_feed, "wall_clock", lambda: deadline - timedelta(seconds=1))
+    await first.tell([urgent])
+    await second.tell([urgent])
+    assert len(bot_requests) == 1
+    assert len(told_redis.claims) == 2
+    assert first.caused[SERP.code] is False
+    assert told_redis.hashes[pending] == {SERP.code: owner}
+    monkeypatch.setattr(alarm_feed, "wall_clock", lambda: deadline)
+    await first.tell([urgent])
+    await second.tell([urgent])
+    await first.tell([urgent])
+    await _restarted(first).tell([urgent])
+    assert len(bot_requests) == 2
+    assert len(told_redis.claims) == 3
+    assert told_redis.claims[-1][1] != owner
+    request, held = bot_requests[-1]
+    assert held == {SERP.code: told_redis.claims[-1][1]}
+    assert reason.words in json.loads(request.content)["text"]
+    assert first.notes[SERP.code] == original_note
+    assert first.caused[SERP.code] is True
+    assert first.uncertain == {}
+    assert pending not in told_redis.hashes
+    assert f"{pending}:sending" not in told_redis.hashes
+    assert told_redis.hashes[f"{alarm_feed.told_key()}:escalated"] == {SERP.code: "1"}
+
+
+async def test_interrupted_escalation_requires_review_after_restart(
+    told_redis: FakeRedis,
+    bot_requests: BotRequests,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    feed = Feed()
+    start = alarm_feed.wall_clock()
+    calm = replace(SERP, concern=no_cause("проверка продолжается"))
+    reason = cause("нет результатов", "проверить источник")
+    urgent = replace(SERP, concern=reason)
+    await feed.tell([calm])
+    assert len(bot_requests) == 1
+    pending = alarm_feed.pending_key()
+    send = alarm_feed.send_alert
+
+    async def lose_answer(text: str) -> bool:
+        assert told_redis.hashes[f"{pending}:sending"] == told_redis.hashes[pending]
+        await send(text)
+        raise asyncio.CancelledError
+
+    with monkeypatch.context() as patch:
+        patch.setattr(alarm_feed, "send_alert", lose_answer)
+        with pytest.raises(asyncio.CancelledError):
+            await feed.tell([urgent])
+    assert len(bot_requests) == 2
+    assert reason.words in json.loads(bot_requests[-1][0].content)["text"]
+    assert feed.uncertain == {SERP.code: "sending"}
+    snapshot = {key: dict(values) for key, values in told_redis.hashes.items()}
+    restarted = _restarted(feed)
+    await restarted.tell([urgent])
+    assert restarted.uncertain == {}
+    assert told_redis.hashes == snapshot
+    later = start + timedelta(seconds=alarm_redis.RESERVATION_SEC + 1)
+    monkeypatch.setattr(alarm_feed, "wall_clock", lambda: later)
+    caplog.clear()
+    await restarted.tell([urgent])
+    await restarted.tell([urgent])
+    another = _restarted(restarted)
+    await another.tell([urgent])
+    assert restarted.uncertain == {SERP.code: "sending"}
+    assert another.uncertain == restarted.uncertain
+    assert "нужна сверка" in caplog.text
+    assert len(bot_requests) == 2
+    assert len(told_redis.claims) == 2
+    assert told_redis.hashes == snapshot
+    assert restarted.notes == feed.notes
+    assert restarted.told == {SERP.code: SERP.title}
+
+
+@pytest.mark.parametrize("closing", [False, True], ids=["ordinary", "closing"])
+async def test_restart_does_not_infer_an_unreserved_escalation(
+    told_redis: FakeRedis,
+    bot_requests: BotRequests,
+    monkeypatch: pytest.MonkeyPatch,
+    *,
+    closing: bool,
+) -> None:
+    feed = Feed()
+    start = alarm_feed.wall_clock()
+    urgent = replace(SERP, concern=cause("нет результатов", "проверить источник"))
+    await feed.tell([urgent])
+    assert len(bot_requests) == 1
+    if closing:
+        for _ in range(alarm_feed.QUIET_PASSES - 1):
+            await feed.tell([])
+        with monkeypatch.context() as patch:
+            patch.setattr(alarm_redis.Store, "begin_send", _interrupt_preparation)
+            with pytest.raises(asyncio.CancelledError):
+                await feed.tell([])
+        assert SERP.code in told_redis.hashes[alarm_feed.pending_key()]
+    snapshot = {key: dict(values) for key, values in told_redis.hashes.items()}
+    later = start + timedelta(seconds=alarm_redis.RESERVATION_SEC + 1)
+    monkeypatch.setattr(alarm_feed, "wall_clock", lambda: later)
+    restarted = _restarted(feed)
+    await restarted.tell([urgent])
+    await restarted.tell([urgent])
+    assert restarted.caused[SERP.code] is True
+    assert restarted.uncertain == {}
+    assert len(bot_requests) == 1
+    assert len(told_redis.claims) == 1 + int(closing)
+    assert told_redis.hashes == snapshot
+
+
 @pytest.mark.parametrize("replacing", [False, True], ids=["free", "expired"])
 async def test_neighbor_watch_conflict_allows_fresh_claim(
     told_redis: FakeRedis,
