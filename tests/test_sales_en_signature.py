@@ -69,6 +69,19 @@ async def test_en_kept_followup_uses_new_signature_without_rewriting(session: As
     assert followup_texts.kept(stored)[2].body == original
 
 
+async def test_en_reply_rejects_two_identical_current_blocks(session: AsyncSession) -> None:
+    current = await _english(session, NEW)
+    reply = letter.answered(REPLY, current)
+    _current(reply, REPLY)
+    assert letter.answer_problem(reply, current) is None
+
+    duplicated = reply + TAIL
+    assert duplicated == REPLY + TAIL + TAIL
+    assert letter.answer_problem(duplicated, current) == (
+        "в конце ответа два блока с физическим адресом — уберите прежний блок из текста"
+    )
+
+
 async def test_en_retry_replaces_the_previous_fallback_block(session: AsyncSession) -> None:
     old = await _english(session, None)
     queued = letter.answered(REPLY, old)
