@@ -139,6 +139,21 @@ def test_reply_function_complexity(filename: str, limit: int) -> None:
     assert metrics.complexity <= limit, metrics
 
 
+def test_polish_handoff_to_one_colleague() -> None:
+    subject = "Re: Publikacja"
+    promise = "Nasz zespół wsparcia odpowie w ciągu 48 godzin."
+    service = classify.classify(_letter(subject, promise))
+    assert service.kind is ReplyKind.AUTO_REPLY, service.rule
+    assert service.rule == "служба обещает ответить"
+    assert not classify.stops_chain(service.kind)
+    handoff = "Przekazaliśmy tekst koledze."
+    for text in (f"{handoff} {promise}", f"{promise} {handoff}"):
+        human = classify.classify(_letter(subject, text))
+        assert human.kind is ReplyKind.HUMAN, human.rule
+        assert human.reason is None
+        assert classify.stops_chain(human.kind)
+
+
 def test_live_matrix_covers_every_language() -> None:
     assert set(EXAMPLES) == set(phrases.LANGUAGES)
     cases = [case for lang in phrases.LANGUAGES for case in _cases(lang)]

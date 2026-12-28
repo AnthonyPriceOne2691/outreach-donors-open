@@ -378,7 +378,7 @@ ORDER_NUMBER_RE = re.compile(
 )
 COLLEAGUE_RE = re.compile(
     r"\b(?:colleagues?|kolleg(?:e|en|in|innen)|collègues?|compañer[oa]s?|"
-    r"colleg[ahoie]+|colegas?|collega(?:['’]s)?|koleg\w*|koleż\w*|коллег\w*)\b",
+    r"colleg[ahoie]+|colegas?|collega(?:['’]s)?|koleg\w*|koledze|koleż\w*|коллег\w*)\b",
     re.I,
 )
 # В ссылке на опрос вопросительный знак открывает параметры адреса.
