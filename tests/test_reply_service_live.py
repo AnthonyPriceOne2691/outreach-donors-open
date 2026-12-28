@@ -203,6 +203,77 @@ def test_ticket_number_label_inside_receipt(start: str, end: str, addition: str)
         assert decision.needs_review
 
 
+@pytest.mark.parametrize("subject", ["Re: Publication", "Re: [#87326]"])
+@pytest.mark.parametrize(
+    ("lang", "promise", "personal"),
+    [
+        (
+            "en",
+            "Our support team will respond within 48 hours.",
+            "Your request (we can publish on Tuesday) has been received.",
+        ),
+        (
+            "de",
+            "Unser Support-Team wird innerhalb von 48 Stunden antworten.",
+            "Ihre Anfrage (Dienstag passt uns) ist eingegangen.",
+        ),
+        (
+            "fr",
+            "Notre service client vous répondra sous 48 heures.",
+            "Votre demande (mardi nous convient) a été reçue.",
+        ),
+        (
+            "es",
+            "Nuestro equipo de soporte le responderá en las próximas 48 horas.",
+            "Su solicitud (el martes nos viene bien) ha sido recibida.",
+        ),
+        (
+            "it",
+            "Il nostro servizio clienti risponderà entro 48 ore.",
+            "La sua richiesta (martedì va bene) è stata ricevuta.",
+        ),
+        (
+            "pt",
+            "Nossa equipe de suporte responderá em até 48 horas.",
+            "Sua solicitação (terça-feira funciona para nós) foi recebida.",
+        ),
+        (
+            "nl",
+            "Ons supportteam zal binnen 48 uur reageren.",
+            "Uw aanvraag (dinsdag komt ons uit) is ontvangen.",
+        ),
+        (
+            "pl",
+            "Nasz zespół wsparcia odpowie w ciągu 48 godzin.",
+            "Twoje zgłoszenie (wtorek nam odpowiada) zostało przyjęte.",
+        ),
+        (
+            "ru",
+            "Наша служба поддержки ответит вам в течение 48 часов.",
+            "Ваше обращение (публикация во вторник согласована) получено.",
+        ),
+    ],
+)
+def test_team_promise_keeps_personal_receipt(
+    subject: str, lang: str, promise: str, personal: str
+) -> None:
+    service = classify.classify(_letter(subject, promise))
+    assert service.kind is ReplyKind.AUTO_REPLY, service.rule
+    assert service.rule == "служба обещает ответить"
+    assert not classify.stops_chain(service.kind)
+
+    for detail in (personal, EXAMPLES[lang][2]):
+        for text in (f"{detail} {promise}", f"{promise} {detail}", f"{detail}\n{promise}"):
+            human = classify.classify(_letter(subject, text))
+            assert human.kind is ReplyKind.HUMAN, human.rule
+            assert human.reason is None
+            assert classify.stops_chain(human.kind)
+            for stage in Stage:
+                decision = outcome.decide(human.kind, stage=stage)
+                assert decision.stop_chain
+                assert decision.needs_review
+
+
 def test_polish_handoff_to_one_colleague() -> None:
     subject = "Re: Publikacja"
     promise = "Nasz zespół wsparcia odpowie w ciągu 48 godzin."

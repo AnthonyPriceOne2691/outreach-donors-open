@@ -303,12 +303,29 @@ def _service_promise(incoming: Incoming, body: str) -> bool:
         body
     ):
         return _receipt_context(body)
-    # Лицо службы и срок — одной фразой: «Our support team uses a similar tool. We'll get back to
-    # you within 2 weeks» — интерес человека, а не подтверждение (ревью продаж 25.11.2026).
-    return any(
+    return _team_promise(body)
+
+
+def _team_promise(body: str) -> bool:
+    """Лицо службы и срок нужны в одной фразе. Проверяем также остальной текст."""
+    sentences = _SENTENCE.split(body)
+    promised = any(
         ticket_phrases.SERVICE_TEAM_RE.search(sentence)
         and ticket_phrases.ANSWER_LATER_RE.search(sentence)
-        for sentence in _SENTENCE.split(body)
+        for sentence in sentences
+    )
+    if not promised:
+        return False
+    return bool(amounts_in(body)) or all(_team_part(part) for part in sentences)
+
+
+def _team_part(part: str) -> bool:
+    text = part.strip(" \t\r\n\u200b.!")
+    return bool(
+        ticket_phrases.SUPPORT_DELAY_RE.fullmatch(text)
+        or ticket_phrases.SUPPORT_RECEIPT_RE.fullmatch(text)
+        or ticket_phrases.TEAM_COURTESY_RE.fullmatch(text)
+        or _service_part(text)
     )
 
 

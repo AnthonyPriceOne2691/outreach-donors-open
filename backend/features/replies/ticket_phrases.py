@@ -403,6 +403,7 @@ _SALUTATION_RE = re.compile(r"^(?:dear\s+\w+|hello|hi),\s+", re.I)
 PROMISE_START_RE = re.compile(
     r"(?:(?:and|und|et|y|e|en|i|и)(?:\s+|\Z))?(?:we(?:['’]ll|\s+will)?|will|our\s+team\s+will|"
     r"wir\s+werden|nous\s+vous|le|wij\s+zullen|nemen|мы|to\s+an\s+agent\s+who\s+will|"
+    r"team(?:\s+(?:wird(?:\s+sich)?|vous|se|le|ti|zal|neemt))?|"
     r"(?:once\s+you\s+share\s+these\s+details,\s+)?team\s+will"
     r"(?:\s+review\s+your\s+request\s+and)?)?",
     re.I,
@@ -418,6 +419,15 @@ GREETING_RE = re.compile(
     r"vielen\s+dank|bonjour|hola|gentile\s+cliente|"
     r"olá|beste|dzień\s+dobry|здравствуйте|спасибо\s+за\s+письмо|пожалуйста|"
     r"welcome\s+to\s+\w+,\s+and)[,.! ]*",
+    re.I,
+)
+# Вводные фразы и подписи самостоятельного обещания команды поддержки.
+TEAM_COURTESY_RE = re.compile(
+    r"(?:thanks\s+for\s+your\s+email|vielen\s+dank\s+für\s+ihre\s+nachricht|"
+    r"merci\s+pour\s+votre\s+message|gracias\s+por\s+su\s+mensaje|"
+    r"grazie\s+per\s+il\s+messaggio|obrigad[oa]\s+pela\s+mensagem|"
+    r"bedankt\s+voor\s+uw\s+bericht|dziękujemy\s+za\s+wiadomość|"
+    r"(?:welcome\s+to|regards,)\s+(?:[\w-]+\s+){0,3}[\w-]+)",
     re.I,
 )
 SERVICE_FOLLOWUP_RE = re.compile(
