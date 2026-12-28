@@ -1,11 +1,7 @@
 """Тревоги сторожа — человеку в Telegram, по смене состояния (Ф4, срез 4.5b).
 
-Тревоги сторожа тишины шли в журнал и на экран (`GET /api/watchdog`), но не в Telegram.
-Теперь каждая новая и каждая прошедшая уходит общим каналом (`shared/alerts.py`,
-`ALERT_TELEGRAM_*`), как у `scripts/healthwatch.sh`: о разнице с прошлым проходом, а не на
-каждом — иначе не читают ни одного. **Бот не настроен** — громкая строка «ТРЕВОГА НЕ
-ОТПРАВЛЕНА» в журнале, тоже по смене состояния. **Telegram не принял** — следующий проход
-скажет ещё раз.
+Лента сообщает о смене состояния через `shared/alerts.py`. Без бота сообщение остаётся
+в журнале. После подтверждённого отказа Telegram следующий проход может повторить отправку.
 
 **Род — одним сообщением** (слово владельца 17.11.2026: «нужно, чтобы алерты стали адекватнее и
 информативнее»): иначе ящики, молчащие по одной причине, дают вдвое больше сообщений, чем
@@ -23,14 +19,10 @@
 **Где смотреть** — экран тревоги (`Alarm.screen`), а у тревоги без своего — экран ленты
 (`Feed.screen`): у сторожа «Обзор», где видны все его тревоги.
 
-**Дребезг.** «Тревога» — сразу, «прошло» — когда тревоги нет `QUIET_PASSES` проходов подряд, а
-у ленты со сроком тишины (`Feed.quiet_sec`) — ещё и столько секунд с прохода, где её видели:
-тревога, которая мигает (ящик на часовом потолке добивок), — одно «тревога», а не сообщение на
-каждом проходе. Вернулась раньше — счёт сначала, и ни одного сообщения. Срок — временем, а не
-числом проходов: у сторожа проход стал чаще (`workers/reaper.QUIET_SEC`), и счёт проходов
-ослабил бы защиту от мигания во столько же раз (ревью #337). Код, о котором проход не спрашивал
-(`tell(…, unseen=…)`: прежний ответ провайдеров между опросами), — не наблюдение: ни счёт, ни
-срок по нему не идут, и «прошло» о нём скажет только свежий ответ.
+**Дребезг.** «Тревога» приходит сразу. Для «прошло» нужны `QUIET_PASSES` проходов без
+тревоги и `Feed.quiet_sec` секунд с последнего наблюдения. Срок защищает от мигания при
+учащении проходов (ревью #337). Возврат тревоги сбрасывает счёт без нового сообщения.
+Для кодов `unseen` между опросами ждём свежего ответа, чтобы подтвердить окончание.
 
 **Сказанное переживает перезапуск.** Код тревоги и её заголовок лежат хэшем в Redis
 (`TOLD_KEY`; reaper и так ходит в Redis за живостью задач): тревога, кончившаяся за выкаткой
@@ -38,21 +30,25 @@
 ответил — строка журнала и память процесса, как до хранилища: прочитать сказанное прежним
 процессом лента попробует следующим проходом, записать своё — тоже.
 
+**Резерв перед отправкой.** Настроенный бот ждёт чтения сказанного и подтверждения
+собственного резерва каждого кода. Подготовка имеет срок в UTC. После его истечения другой
+обработчик может забрать подготовку под WATCH. Перед HTTP лента сверяет владельцев всей группы
+и фиксирует фазу отправки в Redis. Обрыв в этой фазе сохраняет запрет повтора до сверки даже
+после перезапуска. Успех или подтверждённый отказ освобождает обе записи своего владельца.
+Потеря ответа на первоначальную запись резерва блокирует повтор в памяти экземпляра ленты,
+даже если в Redis нет записи. Режим журнала без настроенного бота сохраняет прежнее поведение.
+
 **Заметки — рядом, своим хэшем** (`notes_key`): с какого времени тревога идёт, её род и имя в
 списке рода — JSON на код, той же транзакцией, что сказанное. Хэш сказанного остался «код →
 заголовок»: запись прежней версии читается как была — «прошло» о ней без времени, как раньше, —
 а прежняя версия после отката читает своё и о заметки не спотыкается. Род тревоги, сказанной
 без заметки, лента берёт с первого прохода, который её видит, и её «прошло» уходит со своим родом.
 
-**Сказанное — по ленте и по каналу.** Строка журнала — не сообщение в Telegram: у журнала и у
-каждого чата свой хэш (`told_key`). Владелец задал бота или сменил чат и перезапустил процесс —
-новый канал пуст, и действующие тревоги приходят туда один раз: включение бота — сводка «что
-сломано сейчас». И у каждой ленты свой хэш, по её имени (`Feed.name`): в процессе разбора говорят
-две — сторож (`workers/reaper.FEED`) и бот продаж (`sales/agent/notify.BOT_FEED`). С общим хэшем
-одна брала тревоги другой за свои и через `QUIET_PASSES` проходов говорила «прошло» о тревоге,
-которая идёт, а запись каждой стирала сказанное другой. Лента без имени (`UNNAMED`) в сервисе
-одна, имена не повторяются — держит тест (`tests/test_alarm_feed.py`). Прежний общий хэш
-(`outreach:watch:told:<канал>`) не читает никто (решение владельца 12.10.2026).
+**Сказанное — по ленте и по каналу.** У журнала и каждого чата свой хэш `told_key`.
+Новый канал получает действующие тревоги один раз. Имена лент сторожа и бота продаж
+различаются, чтобы одна лента не закрывала тревоги другой. Уникальность имён и единственную
+ленту без имени проверяет `tests/test_alarm_feed.py`. Прежний общий хэш не читаем
+по решению владельца от 12.10.2026.
 
 **Пометка — последней строкой, «прошло» — без неё** (слово владельца 29.10.2026). «Тревога»
 кончается строкой «есть ли повод для беспокойства» (`alarms.marked`); тревога без пометки идёт,
@@ -65,29 +61,34 @@
 снова — с ним и с прежним началом; обратно, когда повод ушёл, лента молчит до «прошло»: хорошая
 новость подождёт, а мигание не станет потоком сообщений. Сказанную прежним процессом тревогу
 первый проход только запоминает: каким был её повод, он не знает, а повтор после каждой выкатки
-приучил бы не читать.
+приучил бы не читать. Исключение — сохранённый резерв появления повода. Его метка в Redis
+позволяет восстановить прежнее состояние «повода нет». Пока повод сохраняется, лента проверяет
+фазу резерва при каждом проходе. После срока подготовку можно повторить, начатая отправка
+требует сверки. Резерв сообщения «прошло» такого права на повышение не даёт.
 """
 
 from __future__ import annotations
 
-import json
 import logging
 import time
-from collections.abc import Callable, Collection, Hashable, Iterable, Mapping, Sequence
+from collections.abc import Callable, Collection, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime
+from uuid import uuid4
 
 from redis import Redis
-from redis.exceptions import RedisError
 
 from backend.config import alerts as alerts_cfg
-from backend.config import storage
-from backend.features.ops import alarm_words
+from backend.features.ops import alarm_redis, alarm_words
+from backend.features.ops.alarm_groups import batches, kind_of
+from backend.features.ops.alarm_redis import Claim as _Claim
 from backend.features.ops.alarm_words import Over, Raised
 from backend.features.ops.alarms import Alarm
 from backend.shared.alerts import send_alert
 
 logger = logging.getLogger(__name__)
+
+Note = alarm_redis.Note
 
 #: Сколько проходов подряд тревоги нет, прежде чем сказать «прошло», — у каждой ленты: одно
 #: наблюдение без тревоги — ещё не конец. Лента бота продаж (проход раз в 5 минут) этим и
@@ -118,11 +119,7 @@ REDIS_TIMEOUT_SEC = 5.0
 def connection() -> Redis:
     """Клиент Redis на одно обращение, с таймаутами. Отдельной функцией — её подменяют
     тесты (`tests/conftest.py`): сказанное из теста в общий Redis не уходит."""
-    return Redis.from_url(
-        storage.REDIS_URL,
-        socket_connect_timeout=REDIS_TIMEOUT_SEC,
-        socket_timeout=REDIS_TIMEOUT_SEC,
-    )
+    return alarm_redis.connect(Redis, REDIS_TIMEOUT_SEC)
 
 
 def wall_clock() -> datetime:
@@ -144,14 +141,21 @@ def notes_key(name: str = UNNAMED) -> str:
     return f"{told_key(name)}:{NOTES}"
 
 
-@dataclass(frozen=True, slots=True)
-class Note:
-    """Что лента помнит о сказанной тревоге сверх заголовка — для «прошло»: с какого времени она
-    идёт (`None` — не знает: сказана до заметок), её род и имя в списке рода."""
+def pending_key(name: str = UNNAMED) -> str:
+    """Владелец и срок подготовки уведомления по каждому коду ленты и канала."""
+    return f"{told_key(name)}:pending"
 
-    since: datetime | None = None
-    kind: str = ""
-    item: str = ""
+
+def _escalated_key(name: str) -> str:
+    """Подтверждённое появление повода до завершения тревоги."""
+    return f"{told_key(name)}:escalated"
+
+
+def _store(name: str) -> alarm_redis.Store:
+    """Ключи текущего канала и фабрика соединений ленты."""
+    return alarm_redis.Store(
+        connection, told_key(name), notes_key(name), pending_key(name), _escalated_key(name)
+    )
 
 
 @dataclass
@@ -196,6 +200,87 @@ class Feed:
     unsaved: bool = False
     #: Запись в этом проходе не удалась — до его конца Redis не ждём: дописывает следующий проход.
     stalled: bool = False
+    #: Ответ на запись потерян. Пропажа тревоги или восстановление Redis не заменяют сверку.
+    uncertain: dict[str, str] = field(default_factory=dict)
+    #: Изменения этого обработчика и подтверждённые им резервы до записи результата.
+    _changed: set[str] = field(default_factory=set)
+    _release: dict[str, str] = field(default_factory=dict)
+    _escalations: set[str] = field(default_factory=set)
+
+    def _reserve(self, codes: Iterable[str], *, closing: bool = False) -> dict[str, str]:
+        """Вернуть коды, допущенные к сообщению, с владельцами их резервов."""
+        if not _bot_set():
+            return {code: "" for code in codes if code not in self.uncertain}
+        if not self.recalled:
+            logger.warning("лента тревог: чтение не завершено, резерв и отправка отложены")
+            return {}
+        allowed: dict[str, str] = {}
+        for code in codes:
+            owner = self._reserve_one(code, closing=closing)
+            if owner is not None:
+                allowed[code] = owner
+        return allowed
+
+    def _reserve_one(self, code: str, *, closing: bool) -> str | None:
+        if code in self._release:
+            return None
+        owner = None if code in self.uncertain else self._claim_one(code, closing=closing)
+        if self.uncertain.get(code) == "sending":
+            self._warn_sending(code)
+        elif code in self.uncertain:
+            logger.warning(
+                "лента тревог: резерв не подтверждён для %s, исход записи резерва "
+                "неизвестен, до сверки отправка и повтор остановлены (попытка %s)",
+                code.partition(":")[0],
+                self.uncertain[code],
+            )
+        return owner
+
+    @staticmethod
+    def _warn_sending(code: str) -> None:
+        logger.warning(
+            "лента тревог: исход отправки для %s неизвестен, нужна сверка",
+            code.partition(":")[0],
+        )
+
+    def _claim_one(self, code: str, *, closing: bool) -> str | None:
+        """Вернуть владельца только после подтверждения резерва конкретного кода."""
+        now = wall_clock()
+        escalation = code in self.told and not closing
+        owner = alarm_redis.reservation(uuid4().hex, now, escalation=escalation)
+        result = _store(self.name).claim(
+            code, owner, known_here=code in self.told, closing=closing, now=now
+        )
+        if result is _Claim.CONFIRMED:
+            return owner
+        if result is _Claim.REFUSED:
+            logger.warning(
+                "лента тревог: резерв не записан, отправка отложена до нового "
+                "подтверждения (попытка %s)",
+                owner,
+            )
+        elif result is _Claim.UNKNOWN:
+            self.uncertain[code] = owner
+        elif result is _Claim.REVIEW:
+            self.uncertain[code] = "sending"
+        return None
+
+    async def _deliver(self, text: str, reserved: Mapping[str, str]) -> bool | None:
+        """None оставляет резерв до истечения подготовки или сверки отправки."""
+        if not _bot_set():
+            return await _said(text)
+        if not _store(self.name).begin_send(reserved, wall_clock()):
+            return None
+        completed = False
+        try:
+            sent = await _said(text)
+            completed = True
+            return sent
+        finally:
+            if not completed:
+                for code in reserved:
+                    self.uncertain[code] = "sending"
+                    self._warn_sending(code)
 
     async def tell(self, found: Sequence[Alarm], *, unseen: Collection[str] = ()) -> None:
         """Сказать о новых тревогах сразу и о прошедших — когда их нет `QUIET_PASSES` проходов
@@ -206,27 +291,45 @@ class Feed:
         self._recall()
         moment, at = self.clock(), wall_clock()
         now = {alarm.code: alarm for alarm in found}
-        await self._new(now, at)
-        self._saw([alarm for code, alarm in now.items() if code not in unseen], moment)
+        skipped = await self._new(now, at)
+        observed = [alarm for code, alarm in now.items() if code not in unseen]
+        self._saw(observed, moment, skipped)
         await self._gone({*now, *unseen}, moment, at)
 
-    async def _new(self, now: Mapping[str, Alarm], at: datetime) -> None:
-        """Новые тревоги — сразу; сказанные без повода, у которых он появился, — ещё раз. Род —
-        одним сообщением (`_kind_of`)."""
+    async def _new(self, now: Mapping[str, Alarm], at: datetime) -> set[str]:
+        """В сообщение входят только подтверждённые коды. Остальные сохраняют свои заметки."""
         self.fresh = {code: self.fresh.get(code, at) for code in now if code not in self.told}
         due = [alarm for code, alarm in now.items() if self._due(code, alarm)]
-        for batch in _batches(due, _kind_of):
-            raised = [Raised(self._screened(alarm), self._since(alarm.code)) for alarm in batch]
-            if await _said(alarm_words.alarmed(raised, at)):
-                self._remember(raised)
+        skipped = {alarm.code for alarm in due}
+        for batch in batches(due, kind_of):
+            reserved = self._reserve(alarm.code for alarm in batch)
+            if reserved:
+                await self._raise_batch(now, reserved, skipped, at)
+        return skipped
+
+    async def _raise_batch(
+        self,
+        now: Mapping[str, Alarm],
+        reserved: Mapping[str, str],
+        skipped: set[str],
+        at: datetime,
+    ) -> None:
+        raised = [Raised(self._screened(now[code]), self._since(code)) for code in reserved]
+        sent = await self._deliver(alarm_words.alarmed(raised, at), reserved)
+        if sent is None:
+            return
+        if sent:
+            self._remember(raised)
+            skipped.difference_update(reserved)
+        self._save(reserved if sent else (), release=reserved)
 
     def _screened(self, alarm: Alarm) -> Alarm:
         """Тревога с экраном ленты, если своего у неё нет."""
         return alarm if alarm.screen or not self.screen else replace(alarm, screen=self.screen)
 
     def _due(self, code: str, alarm: Alarm) -> bool:
-        """Сказать ли о тревоге: новая — да; сказанная — если у неё появился повод. Сказанную
-        прежним процессом первый проход только запоминает (`caused`)."""
+        """Новая тревога или появление повода требуют сообщения. Первый проход запоминает
+        повод, если при чтении ленты не восстановлено незавершённое повышение."""
         if code not in self.told:
             return True
         was = self.caused.setdefault(code, _caused(alarm))
@@ -240,26 +343,29 @@ class Feed:
         return self.fresh.get(code)
 
     def _remember(self, raised: Sequence[Raised]) -> None:
-        """Тревоги сообщения сказаны: заголовок, повод и заметка — в память и в зеркало."""
+        """Запомнить принятое сообщение перед записью результата и освобождением резерва."""
         for one in raised:
             code = one.alarm.code
+            if code in self.told and _bot_set():
+                self._escalations.add(code)
             self.told[code], self.caused[code] = one.alarm.title, _caused(one.alarm)
             self.notes[code] = Note(one.since, *_named(one.alarm))
             self.fresh.pop(code, None)
-        self._save()
 
-    def _saw(self, alarms: Iterable[Alarm], moment: float) -> None:
-        """Сказанные тревоги, которые проход видел: счёт и срок тишины — заново; род и имя в
-        заметке — нынешние (тревога, сказанная до заметок, получает их здесь)."""
-        renamed = False
+    def _saw(self, alarms: Iterable[Alarm], moment: float, skipped: Collection[str]) -> None:
+        """Обновить срок тишины. Заметки неподтверждённых уведомлений оставить прежними."""
+        renamed: set[str] = set()
         for alarm in alarms:
             if alarm.code in self.told:
                 self.quiet.pop(alarm.code, None)
                 self.ended.pop(alarm.code, None)
                 self.seen[alarm.code] = moment
-                renamed |= self._renamed(alarm)
+                if alarm.code in skipped or alarm.code in self.uncertain:
+                    continue
+                if self._renamed(alarm):
+                    renamed.add(alarm.code)
         if renamed:
-            self._save()
+            self._save(renamed)
 
     def _renamed(self, alarm: Alarm) -> bool:
         """Род и имя тревоги в заметке — нынешние; `True` — сменились."""
@@ -272,11 +378,20 @@ class Feed:
         """Прошедшие — когда тишина вышла (`_over`); род — одним сообщением. `kept` — коды,
         которые проход видел или о которых не спрашивал: о них «прошло» не говорится."""
         over = [code for code in self.told if code not in kept and self._over(code, moment, at)]
-        for batch in _batches(over, self._kind_told):
-            if await _said(alarm_words.passed([self._ended_as(code, at) for code in batch], at)):
-                for code in batch:
-                    self._forget(code)
-                self._save()
+        for batch in batches(over, self._kind_told):
+            reserved = self._reserve(batch, closing=True)
+            if reserved:
+                await self._close_batch(reserved, at)
+
+    async def _close_batch(self, reserved: Mapping[str, str], at: datetime) -> None:
+        ended = [self._ended_as(code, at) for code in reserved]
+        sent = await self._deliver(alarm_words.passed(ended, at), reserved)
+        if sent is None:
+            return
+        if sent:
+            for code in reserved:
+                self._forget(code)
+        self._save(reserved if sent else (), release=reserved)
 
     def _over(self, code: str, moment: float, at: datetime) -> bool:
         """Ещё проход без тревоги `code`; вышла ли тишина — `QUIET_PASSES` проходов подряд и
@@ -299,6 +414,7 @@ class Feed:
         """О прошедшей тревоге лента не помнит ничего."""
         del self.told[code], self.quiet[code], self.seen[code]
         self.caused.pop(code, None)
+        self._escalations.discard(code)
         self.notes.pop(code, None)
         self.ended.pop(code, None)
 
@@ -306,135 +422,51 @@ class Feed:
         """Сказанное прежним процессом — один раз, когда Redis ответит; сказанное этим
         процессом до того — поверх (оно новее). Разошлось — дописать зеркало."""
         if not self.recalled:
-            stored = _stored(self.name)
+            stored = _store(self.name).read(bot_set=_bot_set())
             if stored is None:
                 return
-            told, notes = stored
+            told, notes, unfinished = stored
             self.told, self.notes = {**told, **self.told}, {**notes, **self.notes}
+            for code in unfinished:
+                self.caused.setdefault(code, False)
             self.recalled = True
         if self.unsaved:
             self._save()
 
-    def _save(self) -> None:
-        """Зеркало памяти — в Redis. Не записалось — до конца прохода больше не пробовать
-        (зависший Redis держал бы по таймауту каждое слово), дописать в начале следующего."""
-        self.unsaved = True
-        if self.recalled and not self.stalled:
-            self.unsaved = self.stalled = not _stored_as(self.name, self.told, self.notes)
+    def _save(
+        self,
+        changed: Iterable[str] = (),
+        *,
+        release: Mapping[str, str] | None = None,
+    ) -> None:
+        """Сохранить свои изменения и освободить только подтверждённые свои резервы."""
+        self._changed.update(changed)
+        if release:
+            self._release.update({code: owner for code, owner in release.items() if owner})
+        self.unsaved = bool(self._changed or self._release)
+        if self.unsaved and self._write_result():
+            self._changed.clear()
+            self._release.clear()
+            self._escalations.clear()
+            self.unsaved = False
 
-
-def _batches[T](items: Iterable[T], key: Callable[[T], Hashable | None]) -> list[list[T]]:
-    """Сообщения прохода: у кого ключ рода один — одно сообщение, без ключа — по одному; порядок —
-    по первой тревоге сообщения."""
-    found: list[list[T]] = []
-    kinds: dict[Hashable, list[T]] = {}
-    for item in items:
-        mark = key(item)
-        if mark is None:
-            found.append([item])
-        elif mark in kinds:
-            kinds[mark].append(item)
-        else:
-            kinds[mark] = [item]
-            found.append(kinds[mark])
-    return found
-
-
-def _kind_of(alarm: Alarm) -> tuple[str, str] | None:
-    """Ключ сообщения «тревоги» — род и пометка: пометка одна строка, последняя, и тревоги рода с
-    разной пометкой идут разными сообщениями. Без рода — сообщение на тревогу."""
-    if alarm.kind is None:
-        return None
-    return alarm.kind.title, "" if alarm.concern is None else alarm.concern.words
+    def _write_result(self) -> bool:
+        """Повторная сверка WATCH допустима только при сохранении завершённой отправки."""
+        if not self.recalled or self.stalled:
+            return False
+        changes = alarm_redis.Changes(
+            self.told, self.notes, self._changed, self._release, self._escalations
+        )
+        result = _store(self.name).write(changes, bot_set=_bot_set())
+        if result is None:
+            self.stalled = True
+            return False
+        return result
 
 
 def _named(alarm: Alarm) -> tuple[str, str]:
     """Род тревоги и её имя в списке рода — для заметки."""
     return ("" if alarm.kind is None else alarm.kind.title), alarm.item
-
-
-def _stored(name: str) -> tuple[dict[str, str], dict[str, Note]] | None:
-    """Сказанное ленты `name` и заметки к нему из Redis. `None` — Redis не ответил (строка
-    журнала)."""
-    key = told_key(name)
-    try:
-        with connection() as redis:
-            raw, noted = redis.hgetall(key), redis.hgetall(notes_key(name))
-    except RedisError as exc:
-        logger.warning(
-            "лента тревог: сказанное из Redis не прочитано (%s) — помню только этот процесс, "
-            "повтор следующим проходом",
-            exc,
-            extra={"key": key},
-        )
-        return None
-    told = {_text(code): _text(title) for code, title in _pairs(raw)}
-    notes = {_text(code): _note(value) for code, value in _pairs(noted)}
-    return told, {code: note for code, note in notes.items() if code in told}
-
-
-def _stored_as(name: str, told: Mapping[str, str], notes: Mapping[str, Note]) -> bool:
-    """Записать сказанное и заметки к нему целиком (одной транзакцией Redis). `False` — не
-    записалось."""
-    key, noted = told_key(name), notes_key(name)
-    kept = {code: _dumped(note) for code, note in notes.items() if code in told and note != Note()}
-    try:
-        with connection() as redis, redis.pipeline() as pipe:
-            pipe.delete(key)
-            pipe.delete(noted)
-            if told:
-                pipe.hset(key, mapping=dict(told))
-            if kept:
-                pipe.hset(noted, mapping=kept)
-            pipe.execute()
-    except RedisError as exc:
-        logger.warning(
-            "лента тревог: сказанное в Redis не записано (%s) — повтор следующим проходом",
-            exc,
-            extra={"key": key},
-        )
-        return False
-    return True
-
-
-def _pairs(raw: object) -> Iterable[tuple[object, object]]:
-    """Пары ответа `hgetall`; не словарь — ни одной."""
-    return raw.items() if isinstance(raw, dict) else ()
-
-
-def _dumped(note: Note) -> str:
-    since = None if note.since is None else note.since.isoformat()
-    return json.dumps({"since": since, "kind": note.kind, "item": note.item}, ensure_ascii=False)
-
-
-def _note(raw: object) -> Note:
-    """Заметка из хэша. Чужая или битая запись — пустая заметка и строка журнала: «прошло» уйдёт
-    без времени, а проход сторожа не упадёт."""
-    try:
-        found = json.loads(_text(raw))
-        return Note(
-            _moment(found.get("since")), str(found.get("kind") or ""), str(found.get("item") or "")
-        )
-    except (ValueError, TypeError, AttributeError) as exc:
-        logger.warning(
-            "лента тревог: заметка о сказанной тревоге не разобрана (%s) — «прошло» без времени",
-            exc,
-        )
-        return Note()
-
-
-def _moment(raw: object) -> datetime | None:
-    """Время заметки — ISO-строкой; без пояса — UTC. Пусто — лента не знает."""
-    if not raw:
-        return None
-    moment = datetime.fromisoformat(str(raw))
-    return moment if moment.tzinfo is not None else moment.replace(tzinfo=UTC)
-
-
-def _text(raw: object) -> str:
-    """Строка из ответа Redis. Чужое значение не UTF-8 — со знаками замены: `UnicodeDecodeError`
-    не `RedisError` и ронял бы каждый проход сторожа."""
-    return raw.decode("utf-8", errors="replace") if isinstance(raw, bytes) else str(raw)
 
 
 def _caused(alarm: Alarm) -> bool:

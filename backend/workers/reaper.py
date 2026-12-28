@@ -96,6 +96,7 @@ from backend.shared.queue import (
     runs_queue,
     workers_alive,
 )
+from backend.workers.domain_dbl import check_domains
 from backend.workers.ticker import Pass, every
 
 logger = logging.getLogger(__name__)
@@ -176,6 +177,9 @@ class Providers:
 #: Очередь загрузки обхода — раз в минуту: обход донора идёт до часа, а место у обходчика
 #: освобождается в любую минуту.
 BACKLOG_INTERVAL_SEC = 60.0
+
+#: Интервал сверки даты. Общий захват дня в Redis разрешает один проход за сутки Москвы.
+DOMAIN_POLL_SEC = 600.0
 
 #: Опрос провайдеров фонового сторожа — с ответом между опросами.
 PROVIDERS = Providers()
@@ -260,9 +264,9 @@ async def _return_dns_letters(factory: async_sessionmaker[Any]) -> None:
     """Письма, отбитые молчащим DNS получателя, — обратно в работу. Модуль отправки — лениво, как
     у очереди писем: разбор живёт в тесном пределе памяти. Упавший возврат — строка журнала, а не
     неудача разбора: прогоны и обходы он не задевает, следующий проход повторит."""
-    if not DNS_RETURN.due():
-        return
     try:
+        if not DNS_RETURN.due():
+            return
         from backend.features.letters import dns_return  # noqa: PLC0415 — лениво, см. выше
 
         async with factory() as session:
@@ -308,20 +312,10 @@ def _told(what: str, outcome: Recovery) -> None:
 async def watch() -> None:
     """Один проход сторожа тишины.
 
-    Живёт в этом же процессе, а не в своём: сторож ничего не чинит
-    и никого не будит — ему нужна только сессия раз в несколько минут.
-    Отдельный процесс ради одного запроса к базе — это ещё один
-    контейнер, который однажды не поднимется, и тогда молчать будет
-    уже сам сторож.
-
-    Сессия — только на чтение тревог. Опрос провайдеров и лента тревог
-    (Telegram, Redis) идут после её закрытия: при открытой транзакции
-    соединение висело бы «idle in transaction» на время чужих ответов.
-
-    Ответы Ahrefs и Hunter из опроса ложатся в снимки второй, короткой сессией —
-    после сети и после ленты: сказанное не ждёт записи, а сбой записи его не
-    съедает (`ops/silence.keep_heard`, 16.10.2026). Свежими снимки держит
-    именно этот проход.
+    Сторож работает в общем процессе. Первую сессию закрываем до опроса
+    провайдеров и отправки тревог, чтобы не удерживать соединение с базой.
+    Снимки Ahrefs и Hunter сохраняем второй короткой сессией после отправки.
+    Сбой сохранения не препятствует уведомлению.
     """
     engine = create_async_engine(storage.DSN)
     factory = async_sessionmaker(engine, expire_on_commit=False)
@@ -365,11 +359,12 @@ async def feed_backlog() -> None:
 async def retry_handoffs() -> None:
     """Проход повторов передачи лидов продаж, затем — сделок лидов рекламодателей в Kommo. Импорт
     модулей — здесь, а не при загрузке процесса: упадёт он — упадёт этот цикл, а не весь разбор.
-    Сбой прохода продаж повтор сделок рекламодателей не держит: он идёт и тогда."""
+    При сбое импорта или самого прохода продаж повтор сделок рекламодателей всё равно идёт."""
     from backend.features.lead_kommo.jobs import retry_pass as lead_kommo_pass  # noqa: PLC0415
-    from backend.features.sales.handoff_jobs import retry_pass  # noqa: PLC0415 — лениво
 
     try:
+        from backend.features.sales.handoff_jobs import retry_pass  # noqa: PLC0415 — лениво
+
         await retry_pass()
     finally:
         await lead_kommo_pass()
@@ -478,6 +473,7 @@ async def _loops() -> None:
         every(outreach_cfg.AUTOSEND_PASS_SEC, queue_autosend, name="Очередь писем уходит сама"),
         every(reply_kind_cfg.PASS_SEC, reply_kind, name="Вид ответа рекламодателя"),
         every(lead_letters_cfg.PASS_SEC, lead_letters, name="Письма лиду без человека"),
+        every(DOMAIN_POLL_SEC, check_domains, name="Проверка доменов рассылки"),
     )
 
 
