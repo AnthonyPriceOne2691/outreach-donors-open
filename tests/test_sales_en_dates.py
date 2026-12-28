@@ -84,6 +84,7 @@ async def test_quoted_date_is_ignored(session: AsyncSession) -> None:
         ("December 10–18, 2025", date(2026, 12, 1), None),
         ("December 10–32", date(2026, 12, 1), None),
         ("December 18–10", date(2026, 12, 1), None),
+        ("18–10 December", date(2026, 12, 1), None),
         ("February 20–29", date(2027, 12, 15), date(2028, 2, 29)),
         ("February 20–29", date(2026, 12, 15), None),
         ("Back December 10", date(2026, 12, 1), date(2026, 12, 10)),
@@ -107,6 +108,7 @@ def test_english_return_range_end(text: str, received: date, expected: date | No
         "Back December 10 - 12:30 pm",
         "Back December 10 - 12.30 pm",
         "Back December 10 - 11.30 am",
+        "Back December 10 - 11.01 am",  # Время не переносит возвращение на 11 января.
         "Back December 10 - 9.30",
         "Back December 10 - 14.30",
     ],

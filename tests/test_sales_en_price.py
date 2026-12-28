@@ -157,6 +157,20 @@ def test_price_crossing_fact_limit_leaves_no_partial_number(amount: str) -> None
     assert not reading.numbers_in(result)
 
 
+@pytest.mark.parametrize("amount", ["£1\u2019250", "$1  250"], ids=["apostrophe", "double-space"])
+def test_grouped_price_is_removed_at_every_internal_cut(amount: str) -> None:
+    """Разрыв внутри группы тысяч не должен разрешать судье цену в одну единицу."""
+    assert facts.MAX_FACT_CHARS == 1500
+    for split in range(1, len(amount)):
+        prefix = "x" * (1500 - split - 1) + " "
+        text = prefix + amount
+        assert text[:1500] == prefix + amount[:split]
+        result = facts._cut(text)
+        assert result == prefix.rstrip() + "…"
+        assert not reading.amounts_in(result)
+        assert not reading.numbers_in(result)
+
+
 async def test_en_price_cut_does_not_authorize_a_partial_amount(
     session: AsyncSession, llm: Plug
 ) -> None:

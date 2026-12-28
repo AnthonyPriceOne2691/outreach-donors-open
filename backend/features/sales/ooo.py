@@ -57,8 +57,11 @@ MONTHS: dict[str, int] = {
 }
 _MONTH = "|".join(sorted(MONTHS, key=len, reverse=True))
 _DAY = r"(\d{1,2})(?:st|nd|rd|th)?\.?"
-_DAY_MONTH = re.compile(rf"(?<!\d){_DAY}\s+(?:of\s+)?({_MONTH})\.?(?:,?\s+(\d{{4}}))?\b", re.I)
 _RANGE = r"(?:\s*[-–—]\s*|\s+to\s+)"
+_DAY_MONTH = re.compile(
+    rf"(?<!\d)(?:{_DAY}{_RANGE})?{_DAY}\s+(?:of\s+)?({_MONTH})\.?(?:,?\s+(\d{{4}}))?\b",
+    re.I,
+)
 _MONTH_DAY = re.compile(
     rf"\b({_MONTH})\.?\s+{_DAY}"
     rf"(?:{_RANGE}(?:({_MONTH})\.?\s+)?"
@@ -67,7 +70,11 @@ _MONTH_DAY = re.compile(
     re.I,
 )
 _ISO = re.compile(r"(?<!\d)(20\d{2})-(\d{1,2})-(\d{1,2})(?!\d)")
-_DOTTED = re.compile(r"(?<![\d.])(\d{1,2})\.(\d{1,2})(?:\.(\d{4}|\d{2}))?(?![\d.]*\d)")
+# Время с AM/PM может совпадать с допустимой датой следующего года.
+_DOTTED = re.compile(
+    r"(?<![\d.])(\d{1,2})\.(\d{1,2})(?:\.(\d{4}|\d{2}))?(?![\d.]*\d|\s*[ap]\.?m\b)",
+    re.I,
+)
 _SLASHED = re.compile(r"(?<![\d/])(\d{1,2})/(\d{1,2})(?:/(\d{4}|\d{2}))?(?![\d/]*\d)")
 
 
@@ -80,10 +87,12 @@ def _full_year(raw: str | None) -> int | None:
 
 def _candidates(text: str) -> Iterator[tuple[int, int, int | None]]:
     """(день, месяц, год или None) — всё, что похоже на дату, без проверки окна."""
-    for day, month, year in _DAY_MONTH.findall(text):
+    for start_day, day, month, year in _DAY_MONTH.findall(text):
+        # Обратный диапазон целиком недействителен, включая его последний день.
+        if start_day and int(start_day) > int(day):
+            continue
         yield int(day), MONTHS[month.lower()], _full_year(year)
     for month, day, end_month, end_day, year in _MONTH_DAY.findall(text):
-        # В записи «10–18 December» конечный день уже находит _DAY_MONTH.
         # При месяце перед диапазоном начало не должно подменять неверный конец.
         if end_day and not end_month and int(end_day) < int(day):
             continue
