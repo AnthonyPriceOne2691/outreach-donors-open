@@ -305,9 +305,18 @@ async def test_d03_known_non_delivery_can_retry(case: _Case) -> None:
         assert row.claimed_at is None
         assert row.due_at is not None
         assert await handoff.due(fresh, now=row.due_at) == [row_id]
+    case.alert.assert_awaited_once()
     assert (await jobs.run(row_id))["state"] == handoff.State.DONE.value
+    assert case.alert.await_count == 2
     assert (await jobs.run(row_id))["kommo_lead_id"] == CREATED.id
     assert case.gateway.create_complex_lead.await_count == 2
+    messages = [call.args[0].splitlines() for call in case.alert.await_args_list]
+    assert [lines[-1] for lines in messages] == [
+        handoff.REFUSALS[handoff.State.RETRY].words,
+        handoff.RECOVERED.words,
+    ]
+    for lines in messages:
+        assert lines.count(lines[-1]) == 1
     async with case.factory() as check:
         saved = (await check.scalars(select(LeadKommoModel))).one()
         assert saved.attempts == 2

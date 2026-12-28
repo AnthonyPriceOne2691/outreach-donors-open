@@ -4,6 +4,9 @@ from __future__ import annotations
 
 from collections.abc import Callable
 
+import pytest
+from backend.features.ops import alarm_feed
+from backend.features.ops.alarms import Alarm, cause, no_cause
 from redis.exceptions import ConnectionError as RedisConnectionError
 from redis.exceptions import ExecAbortError, WatchError
 from redis.retry import Retry
@@ -169,3 +172,62 @@ def test_reservations_are_isolated_and_keep_the_first_owner() -> None:
     assert second.hgetall("pending") == {}
     assert second.claims == []
     assert second.writes == 0
+
+
+async def test_concern_retry_requires_own_reservation(monkeypatch: pytest.MonkeyPatch) -> None:
+    redis = FakeRedis()
+    monkeypatch.setattr(alarm_feed, "connection", lambda: redis)
+    monkeypatch.setattr(alarm_feed, "_bot_set", lambda: True)
+    monkeypatch.setattr(alarm_feed.alerts_cfg, "TELEGRAM_CHAT_ID", "test-chat")
+    feed = alarm_feed.Feed(name="concern")
+    pending = alarm_feed.pending_key(feed.name)
+    code = "test:queue"
+    calm = no_cause("очередь движется")
+    urgent = cause("очередь остановилась", "проверьте обработчик")
+    initial = Alarm(code, "Очередь", "Есть задания", concern=calm)
+    raised = Alarm(code, "Очередь", "Задания ждут", concern=urgent)
+    attempts: list[str] = []
+    owners: set[str] = set()
+    outcomes = iter((True, False, True))
+
+    async def deliver(text: str) -> bool:
+        claimed, owner = redis.claims[len(attempts)]
+        assert claimed == code
+        assert owner
+        assert owner != "other"
+        assert owner not in owners
+        assert redis.hget(pending, code) == owner.encode()
+        owners.add(owner)
+        attempts.append(text.splitlines()[-1])
+        return next(outcomes)
+
+    monkeypatch.setattr(alarm_feed, "send_alert", deliver)
+    await feed.tell([initial])
+    assert attempts == [calm.words]
+    assert redis.hget(pending, code) is None
+    start = feed.notes[code].since
+    assert start is not None
+
+    redis.hashes[pending] = {code: "other"}
+    await feed.tell([raised])
+    assert attempts == [calm.words]
+    assert redis.hget(pending, code) == b"other"
+    del redis.hashes[pending][code]
+
+    await feed.tell([raised])
+    assert attempts == [calm.words, urgent.words]
+    assert feed.caused[code] is False
+    assert redis.hget(pending, code) is None
+    await feed.tell([raised])
+    assert attempts == [calm.words, urgent.words, urgent.words]
+    assert feed.caused[code] is True
+    assert feed.notes[code].since == start
+    assert redis.hget(pending, code) is None
+
+    await feed.tell([raised])
+    restarted = alarm_feed.Feed(name=feed.name)
+    await restarted.tell([initial])
+    await restarted.tell([raised])
+    assert attempts == [calm.words, urgent.words, urgent.words]
+    assert len(redis.claims) == len(owners) == 3
+    assert redis.hget(pending, code) is None

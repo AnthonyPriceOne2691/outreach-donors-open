@@ -206,8 +206,9 @@ async def process(
     except Exception:
         await session.rollback()
         raise
-    if notice:
-        await alert(notice)
+    if notice is not None:
+        text, concern = notice
+        await alert(marked(text, concern))
     return result
 
 
@@ -217,8 +218,8 @@ async def _write(
     kommo: KommoClient,
     before: State,
     at: datetime,
-) -> str | None:
-    """Фиксируем намерение до вызова шлюза. Возвращаем текст тревоги для отправки после коммита."""
+) -> tuple[str, Concern] | None:
+    """Фиксируем намерение до вызова шлюза. Возвращаем текст и пометку для тревоги после коммита."""
     lead = await new_lead(session, row)
     if lead is None:
         _refused(
@@ -241,7 +242,7 @@ async def _write(
             extra={"lead_kommo": row.id, "thread_id": row.thread_id, "state": state.value},
         )
         if state is not before:
-            return marked(f"{headline(row)}: {_alert_words(state, exc)}", REFUSALS[state])
+            return f"{headline(row)}: {_alert_words(state, exc)}", REFUSALS[state]
         return None
     row.kommo_lead_id, row.state, row.done_at = created.id, State.DONE.value, at
     row.due_at, row.last_error = None, None
@@ -249,7 +250,7 @@ async def _write(
         "лиды: сделка в Kommo заведена", extra={"lead_kommo": row.id, "kommo_lead_id": created.id}
     )
     if before is State.RETRY:
-        return marked(
+        return (
             f"{headline(row)}: сделка заведена после повтора, попыток — {row.attempts}",
             RECOVERED,
         )

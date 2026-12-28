@@ -9,7 +9,11 @@ from typing import Any
 import pytest
 from backend.features.core.models.advertiser import AdvertiserJudgementModel
 from backend.features.crawl.judge_facts import LinkFacts
-from backend.features.crawl.judge_normalize import AmbiguousFactsError, normalize_copy
+from backend.features.crawl.judge_normalize import (
+    AmbiguousFactsError,
+    classify_facts,
+    normalize_copy,
+)
 from backend.features.crawl.judge_rules import RULES_VERSION, advise
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -58,6 +62,48 @@ def _examples() -> list[AdvertiserJudgementModel]:
             )
         )
     return rows
+
+
+def test_classify_facts_preserves_input() -> None:
+    rows = _examples()
+    expected = ["fixable", "valid", "valid", "fixable", "valid", "valid"]
+    for row, status in zip(rows, expected, strict=True):
+        before = deepcopy(row.facts)
+        check = classify_facts(row.facts)
+        assert check.status == status
+        assert check.reason == ""
+        assert row.facts == before
+
+
+@pytest.mark.parametrize(
+    "patch",
+    [
+        {"verdict": None},
+        {"verdict": "unknown"},
+        {"target_sells": 1},
+        {"sponsored": "false"},
+        {"second_advice": "skip"},
+        {"second_advice": "unknown", "second_words": "", "second_model": ""},
+        {"second_advice": "write", "second_words": None, "second_model": ""},
+        {"unexpected": True},
+    ],
+)
+def test_classify_rejects_ambiguous_facts(patch: dict[str, Any]) -> None:
+    body = LinkFacts().as_json()
+    del body["verdict"]
+    body.update(patch)
+    before = deepcopy(body)
+    check = classify_facts(body)
+    assert check.status == "ambiguous"
+    assert check.reason
+    assert body == before
+
+
+@pytest.mark.parametrize("body", [None, [], {}, {1: True}])
+def test_classify_rejects_invalid_shape(body: object) -> None:
+    before = deepcopy(body)
+    assert classify_facts(body).status == "ambiguous"
+    assert body == before
 
 
 async def _make_copy(session: AsyncSession) -> None:

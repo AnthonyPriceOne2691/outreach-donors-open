@@ -19,7 +19,7 @@ from typing import Any
 
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
-from backend.cli import donor_add, geo_shares, geo_top5, topic_backfill
+from backend.cli import donor_add, geo_shares, geo_top5, judge_normalize, topic_backfill
 from backend.cli.access_admin import COMMANDS as ACCESS_COMMANDS
 from backend.cli.access_admin import add_parser as add_access_parser
 from backend.cli.advertisers import COMMANDS as ADVERTISERS_COMMANDS
@@ -347,6 +347,7 @@ def build_parser() -> argparse.ArgumentParser:
     add_access_parser(sub)
     add_keywords_parser(sub)
     add_backfill_parser(sub)
+    judge_normalize.add_parser(sub)
     add_review_queue_parser(sub)
     add_doors_parser(sub)
 
@@ -431,6 +432,7 @@ _KEPT_ON_INTERRUPT: dict[str, str] = {
     "probe-donor": "Липовый донор заводится одной транзакцией: в базе ничего не изменилось.",
     "probe-advertiser": "Пробный заводится одной транзакцией: в базе ничего не изменилось.",
     "topic-backfill": topic_backfill.KEPT_ON_INTERRUPT,
+    "judge-normalize": "Перед повтором сверьте журнал действий и выполните проверку без --apply.",
     **ADVERTISERS_KEPT,
     **SALES_KEPT,
 }
@@ -450,6 +452,7 @@ _COMMANDS: dict[str, Callable[[argparse.Namespace], Coroutine[Any, Any, int]]] =
     **ACCESS_COMMANDS,
     "keywords": cmd_keywords,
     "judge-backfill": cmd_judge_backfill,
+    "judge-normalize": judge_normalize.cmd_judge_normalize,
     "review-queue": cmd_review_queue,
     "doors": cmd_doors,
     "demo-seed": cmd_demo_seed,
