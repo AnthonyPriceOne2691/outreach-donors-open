@@ -94,7 +94,8 @@ def _dated(day: int, month: int, year: int | None, received: date) -> date | Non
     Не дата (10.30 — время, 30.02) — `None`."""
     for guess in (year,) if year else (received.year, received.year + 1):
         if not (1 <= month <= 12 and 1 <= day <= monthrange(guess, month)[1]):
-            return None
+            # Без указанного года 29 февраля может существовать в следующем году.
+            continue
         found = date(guess, month, day)
         if received <= found <= received + timedelta(days=WINDOW_DAYS):
             return found

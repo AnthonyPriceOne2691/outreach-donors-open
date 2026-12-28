@@ -13,11 +13,15 @@ from __future__ import annotations
 
 import logging
 from collections.abc import Awaitable, Callable
+from datetime import time, timedelta
 
 import pytest
+from backend.config import sales as cfg
 from backend.features.core import stages
+from backend.features.core.box_rules import SoftSignals
 from backend.features.core.domain import Stage
 from backend.features.core.models.outreach import MessageModel
+from backend.features.core.window import SendWindow
 from backend.features.letters import followups
 from sqlalchemy import event
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -71,6 +75,47 @@ def _spy(seen: list[str], name: str, real: Callable[[], Awaitable[None]]) -> obj
     return spy
 
 
+@pytest.mark.usefixtures("world")
+async def test_sales_policy_rereads_window_spread_without_commit(
+    session: AsyncSession, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Повторный запрос читает текущий разброс окна и порог жалоб независимо.
+
+    Явный ноль сохраняется после положительного разброса. Снятие точки сохранения
+    моста оставляет внешнюю транзакцию открытой.
+    """
+    await session.flush()
+    link = (await session.connection()).sync_connection
+    assert link is not None
+    outer = session.sync_session.get_transaction()
+    assert outer is not None
+    commits: list[str] = []
+    monkeypatch.setattr(session, "commit", _spy(commits, "session", session.commit))
+
+    def on_commit(_connection: object) -> None:
+        commits.append("connection")
+
+    assert stages.sales_registered()
+    event.listen(link, "commit", on_commit)
+    try:
+        for minutes, complaints in ((17, 0.004), (0, 0.004), (0, 0.02), (1440, 0.02)):
+            monkeypatch.setattr(cfg, "SEND_SPREAD_MIN", minutes)
+            monkeypatch.setattr(cfg, "COMPLAINT_PAUSE", complaints)
+
+            policy = await stages.mail_policy(session, Stage.SALES, "Письмо")
+
+            assert policy is not stages.CURRENT
+            assert policy.window is not None
+            assert policy.window.spread == timedelta(minutes=minutes)
+            assert policy.soft is not None
+            assert policy.soft.complaints == complaints
+            assert len(commits) == 0
+            assert session.sync_session.get_transaction() is outer
+            assert outer.is_active
+    finally:
+        event.remove(link, "commit", on_commit)
+
+
 #: Запрос, который меняет базу. Точка сохранения моста — не запись: её ставит и снимает мост.
 _WRITES = ("INSERT", "UPDATE", "DELETE", "MERGE", "TRUNCATE")
 
@@ -102,6 +147,61 @@ async def test_module_answers_write_nothing_to_the_base(
     assert writes == []
     assert [*session.new, *session.dirty, *session.deleted] == []
     assert any(sql.lstrip().upper().startswith("SELECT") for sql in sent)
+
+
+@pytest.mark.usefixtures("world")
+async def test_sales_policy_without_followup_overrides_is_read_only(
+    session: AsyncSession, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Без отдельных настроек добивок прежний запрос сохраняет политику Продаж.
+
+    При выключенной автоотправке темп первых писем пуст. Наследование предела
+    и паузы добивок требует отдельной проверки после расширения интерфейса.
+    """
+    days = frozenset({1, 3})
+    start, end = time(10, 15), time(16, 45)
+    monkeypatch.setattr(cfg, "SEND_DAYS", days)
+    monkeypatch.setattr(cfg, "SEND_OPENS", start)
+    monkeypatch.setattr(cfg, "SEND_CLOSES", end)
+    monkeypatch.setattr(cfg, "SEND_SPREAD_MIN", 7)
+    monkeypatch.setattr(cfg, "COMPLAINT_PAUSE", 0.007)
+    monkeypatch.setattr(cfg, "AUTOSEND", False)
+
+    # Завершаем подготовку синтетических данных до наблюдения за запросом.
+    await session.flush()
+    link = (await session.connection()).sync_connection
+    assert link is not None
+    outer = session.sync_session.get_transaction()
+    assert outer is not None
+    operations: set[str] = set()
+
+    def only_read(*args: object) -> None:
+        verb = str(args[2]).split(maxsplit=1)[0].upper()
+        if verb not in {"SELECT", "SAVEPOINT", "RELEASE"}:
+            pytest.fail(f"При чтении политики обнаружена операция {verb}")
+        operations.add(verb)
+
+    assert stages.sales_registered()
+    event.listen(link, "before_cursor_execute", only_read)
+    try:
+        policy = await stages.mail_policy(session, Stage.SALES, "Письмо")
+    finally:
+        event.remove(link, "before_cursor_execute", only_read)
+
+    assert "SELECT" in operations
+    assert session.sync_session.get_transaction() is outer
+    assert outer.is_active
+    assert [*session.new, *session.dirty, *session.deleted] == []
+    assert policy is not stages.CURRENT
+    assert policy.window == SendWindow(
+        days=days,
+        start=start,
+        end=end,
+        spread=timedelta(minutes=7),
+    )
+    assert policy.soft == SoftSignals(complaints=0.007)
+    assert policy.watch is True
+    assert policy.pace is None
 
 
 async def test_followup_that_cannot_be_built_stops_the_chain_and_is_not_a_module_failure(

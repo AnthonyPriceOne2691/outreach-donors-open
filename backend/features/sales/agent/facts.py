@@ -97,9 +97,23 @@ def line(mark: Mark, text: str, arg: str = "", number: int | None = None) -> str
     return f"[{head} {arg}] {text}" if arg else f"[{head}] {text}"
 
 
+# Частичное число в факте может стать разрешённой ценой у судьи.
+# Перенос строки разделяет факты. Пробел внутри числа отделяет группу тысяч.
+_NUMBER = re.compile(r"(?:[$€£₽][ \u00a0\u202f]*)?\d+(?:[.,]\d+|[ \u00a0\u202f]\d{3}(?!\d))*")
+
+
 def _cut(text: str) -> str:
     plain = text.strip()
-    return plain if len(plain) <= MAX_FACT_CHARS else plain[:MAX_FACT_CHARS].rstrip() + "…"
+    if len(plain) <= MAX_FACT_CHARS:
+        return plain
+    limit = MAX_FACT_CHARS
+    for number in _NUMBER.finditer(plain):
+        if number.start() >= limit:
+            break
+        if number.end() > limit:
+            limit = number.start()
+            break
+    return plain[:limit].rstrip() + "…"
 
 
 def _kinds(rules: Table, move: Move, situation: Situation) -> list[KbKind]:
