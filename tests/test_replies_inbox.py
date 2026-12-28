@@ -21,6 +21,7 @@ from backend.features.core.domain import (
     ReplyKind,
     Stage,
     SuppressionReason,
+    ThreadStatus,
 )
 from backend.features.core.models.attachment import ReplyAttachmentModel
 from backend.features.core.models.domain import DomainModel
@@ -33,6 +34,8 @@ from backend.features.core.models.outreach import (
     ThreadModel,
 )
 from backend.features.letters import reply_to
+from backend.features.outreach.threads import ThreadState, review_of, summarize
+from backend.features.replies import outcome, phrases
 from backend.features.replies.extract import Extracted
 from backend.features.replies.inbound import Attachment, Incoming
 from backend.features.replies.offers import Offer
@@ -40,6 +43,8 @@ from backend.features.replies.pipeline import Inbox, Parser
 from backend.features.replies.repository import ReplyRepository
 from sqlalchemy import func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
+from tests import test_reply_service_or_human as pairs
+from tests import test_reply_ticket_receipt as tickets
 from tests.conftest import billed
 
 NOW = datetime(2026, 9, 21, 12, 0, tzinfo=UTC)
@@ -312,6 +317,140 @@ class TestConsequencesOnTheBase:
 
         await session.flush()
         assert followup.status is MessageStatus.STOPPED
+
+
+def _service_pair(lang: str, category: str) -> tuple[str, str]:
+    """Служебное письмо и похожий ответ человека из набора общего фильтра."""
+    question, personal, apology, forwarded, promise = pairs.HUMAN_TEXTS[lang]
+    notice = pairs._notice(lang, category)
+    human = {
+        "receipt": f"{notice}\n{forwarded}",
+        "delay": f"{apology}\n{notice}",
+        "survey": f"{notice}\n{question}",
+        "help": f"{personal}\n{notice}",
+        "promise": f"{tickets.NOTICES[lang][1]}\n{promise}",
+    }[category]
+    return notice, human
+
+
+async def _saved_inbox_replies(session: AsyncSession, letter: MessageModel) -> list[ReplyModel]:
+    await session.flush()
+    await session.refresh(letter)
+    rows = await session.scalars(
+        select(ReplyModel)
+        .where(ReplyModel.thread_id == letter.thread_id)
+        .order_by(ReplyModel.id)
+        .execution_options(populate_existing=True)
+    )
+    replies = list(rows)
+    assert all(reply.message_id == letter.id for reply in replies)
+    return replies
+
+
+@pytest.mark.parametrize("stage", [Stage.DONORS, Stage.ADVERTISERS, Stage.SALES])
+@pytest.mark.parametrize("lang", phrases.LANGUAGES)
+@pytest.mark.parametrize("category", ["receipt", "delay", "survey", "help", "promise"])
+async def test_service_notice_and_human_reply_after_acceptance(
+    session: AsyncSession, stage: Stage, lang: str, category: str
+) -> None:
+    """Только живой ответ переводит диалог к менеджеру и отменяет добивки."""
+    letter = await tickets._unanswered_letter(session, stage)
+    thread = await session.get(ThreadModel, letter.thread_id)
+    assert thread is not None
+    assert thread.status is ThreadStatus.OPEN
+    due = letter.next_action_at
+    assert due is not None
+    followup = MessageModel(
+        campaign_id=letter.campaign_id,
+        thread_id=letter.thread_id,
+        domain_id=letter.domain_id,
+        contact_id=letter.contact_id,
+        sender_id=letter.sender_id,
+        step=1,
+        status=MessageStatus.QUEUED,
+        subject="Re: Publication terms",
+        body="Checking in about publication terms.",
+        next_action_at=due,
+        idempotency_key=f"{stage.value}:notice-followup:{letter.id}",
+    )
+    session.add(followup)
+    await session.flush()
+
+    notice, human = _service_pair(lang, category)
+    sender = f"support@{stage.value}.notice.example.test"
+    inbox = Inbox(session, now=tickets.NOW)
+    first = await inbox.accept(
+        reply_from(letter, notice, sender=sender, message_id="<notice@support.example>")
+    )
+    assert first.bound
+    assert not first.duplicate
+    assert first.reply_id is not None
+    assert first.kind is ReplyKind.AUTO_REPLY
+    assert first.rule == pairs.RULES[category]
+    assert not first.needs_review
+    assert first.review_reason is None
+    assert first.to_parse is None
+    assert first.to_sales == (first.reply_id if stage is Stage.SALES else None)
+
+    replies = await _saved_inbox_replies(session, letter)
+    assert [reply.id for reply in replies] == [first.reply_id]
+    saved = replies[0]
+    assert saved.raw_body == notice
+    assert saved.kind is ReplyKind.AUTO_REPLY
+    assert saved.kind_reason == pairs.RULES[category]
+    assert await ReplyRepository(session).stage_of(saved) is stage
+    assert not review_of(saved, stage).waiting
+    assert summarize([letter], replies, stage).state is ThreadState.WAITING
+    await session.refresh(thread)
+    await session.refresh(followup)
+    assert thread.status is ThreadStatus.OPEN
+    assert letter.next_action_at == due
+    assert followup.status is MessageStatus.QUEUED
+    assert followup.next_action_at == due
+
+    second = await inbox.accept(
+        reply_from(letter, human, sender=sender, message_id="<human@support.example>")
+    )
+    assert second.bound
+    assert not second.duplicate
+    assert second.reply_id is not None
+    assert second.reply_id != first.reply_id
+    assert second.kind is ReplyKind.HUMAN
+    assert second.needs_review
+    expected_reason = {
+        Stage.DONORS: "цена в ответе не распознана",
+        Stage.ADVERTISERS: outcome.ADVERTISER_LEAD,
+        Stage.SALES: outcome.SALES_WAITING,
+    }[stage]
+    assert second.review_reason == expected_reason
+    assert second.to_parse == (second.reply_id if stage is Stage.DONORS else None)
+    assert second.to_sales == (second.reply_id if stage is Stage.SALES else None)
+
+    replies = await _saved_inbox_replies(session, letter)
+    assert [reply.id for reply in replies] == [first.reply_id, second.reply_id]
+    previous, answer = replies
+    assert previous.kind is ReplyKind.AUTO_REPLY
+    assert previous.kind_reason == pairs.RULES[category]
+    assert not review_of(previous, stage).waiting
+    assert answer.raw_body == human
+    assert answer.kind is ReplyKind.HUMAN
+    assert answer.kind_reason is None
+    assert answer.reviewed_at is None
+    summary = summarize([letter], replies, stage)
+    assert summary.answered
+    assert summary.state is tickets.PENDING_STATES[stage]
+    # У рекламодателя менеджер принимает решение по лиду без разбора цены.
+    if stage is Stage.ADVERTISERS:
+        assert summary.state is ThreadState.LEAD
+        assert not review_of(answer, stage).waiting
+    else:
+        assert review_of(answer, stage).waiting
+    await session.refresh(thread)
+    await session.refresh(followup)
+    assert thread.status is ThreadStatus.REPLIED
+    assert letter.next_action_at is None
+    assert followup.status is MessageStatus.STOPPED
+    assert followup.next_action_at is None
 
 
 class TestParsingThePrice:

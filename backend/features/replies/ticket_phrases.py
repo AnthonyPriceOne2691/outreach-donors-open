@@ -5,6 +5,13 @@
 обращение получено» и номер заявки. Правило (`classify`) требует их вместе: фразу о
 приёме пишет и человек, передавший письмо коллеге, а в заявку с номером отвечает и
 живой сотрудник. Языки и сборка шаблона — общие с `phrases`.
+
+Для самостоятельных уведомлений без номера предусмотрены отдельные фразы
+приёма заявки службой поддержки, задержки обработки и опроса удовлетворённости.
+Они проверяются целиком после отделения цитаты. У опроса допускается ссылка.
+Дополнительный содержательный текст исключает срабатывание этих правил.
+Матрица языков задана в `phrases.LANGUAGES`. Свободные пересказы уведомлений
+и произвольные подписи остаются за пределами новых шаблонов.
 """
 
 from __future__ import annotations
@@ -122,6 +129,109 @@ TICKET_WORD: Table = {
 }
 
 TICKET_RECEIPT_RE = compiled(TICKET_RECEIPT)
+
+# Самостоятельные уведомления без обязательного номера. Используются только
+# через fullmatch, чтобы не принять упоминание шаблона за служебное письмо.
+SUPPORT_RECEIPT: Table = {
+    "en": (
+        r"(?:we(?:\s+have|['’]ve)?\s+received\s+your\s+support\s+(?:request|ticket)"
+        r"|your\s+support\s+(?:request|ticket)\s+has\s+been\s+(?:received|registered))",
+    ),
+    "de": (
+        r"(?:wir\s+haben\s+ihre\s+support-?anfrage\s+erhalten"
+        r"|ihre\s+support-?anfrage\s+ist\s+bei\s+uns\s+eingegangen)",
+    ),
+    "fr": (r"nous\s+avons\s+(?:bien\s+)?reçu\s+votre\s+demande\s+d['’]assistance",),
+    "es": (r"hemos\s+recibido\s+su\s+solicitud\s+de\s+soporte",),
+    "it": (r"abbiamo\s+ricevuto\s+la\s+(?:sua|tua)\s+richiesta\s+di\s+assistenza",),
+    "pt": (r"recebemos\s+(?:a\s+)?sua\s+solicitação\s+de\s+suporte",),
+    "nl": (r"(?:wij|we)\s+hebben\s+uw\s+supportverzoek\s+ontvangen",),
+    "pl": (r"otrzymaliśmy\s+(?:twoje|państwa)\s+zgłoszenie\s+do\s+działu\s+wsparcia",),
+    "ru": (
+        r"(?:служба\s+поддержки\s+получила\s+ваше\s+обращение"
+        r"|ваше\s+обращение\s+в\s+службу\s+поддержки\s+(?:получено|принято))",
+    ),
+}
+
+SUPPORT_DELAY: Table = {
+    "en": (
+        r"(?:processing\s+your\s+support\s+(?:request|ticket)\s+is\s+taking\s+longer"
+        r"\s+than\s+(?:usual|expected)|our\s+support\s+team\s+is\s+currently\s+experiencing"
+        r"\s+(?:a\s+high\s+volume\s+of\s+requests|longer\s+than\s+usual\s+response\s+times))",
+    ),
+    "de": (r"die\s+bearbeitung\s+ihrer\s+support-?anfrage\s+dauert\s+länger\s+als\s+üblich",),
+    "fr": (
+        r"le\s+traitement\s+de\s+votre\s+demande\s+d['’]assistance\s+prend\s+plus"
+        r"\s+de\s+temps\s+que\s+prévu",
+    ),
+    "es": (
+        r"estamos\s+tardando\s+más\s+de\s+lo\s+habitual\s+en\s+procesar\s+su"
+        r"\s+solicitud\s+de\s+soporte",
+    ),
+    "it": (
+        r"la\s+gestione\s+della\s+(?:sua|tua)\s+richiesta\s+di\s+assistenza"
+        r"\s+richiede\s+più\s+tempo\s+del\s+previsto",
+    ),
+    "pt": (
+        r"o\s+processamento\s+da\s+sua\s+solicitação\s+de\s+suporte\s+está"
+        r"\s+demorando\s+mais\s+do\s+que\s+o\s+habitual",
+    ),
+    "nl": (r"de\s+verwerking\s+van\s+uw\s+supportverzoek\s+duurt\s+langer\s+dan\s+gebruikelijk",),
+    "pl": (r"obsługa\s+(?:twojego|państwa)\s+zgłoszenia\s+trwa\s+dłużej\s+niż\s+zwykle",),
+    "ru": (
+        r"(?:обработка\s+вашего\s+обращения\s+(?:в\s+службу\s+поддержки\s+)?"
+        r"(?:занимает\s+больше\s+времени,?\s+чем\s+обычно|задерживается)"
+        r"|служба\s+поддержки\s+отвечает\s+дольше\s+обычного)",
+    ),
+}
+
+# Вопрос о помощи требует явного упоминания службы. Без него так пишет и человек.
+SUPPORT_SURVEY: Table = {
+    "en": (
+        r"how\s+satisfied\s+(?:are|were)\s+you\s+with\s+(?:our|the)\s+"
+        r"(?:customer\s+)?support(?:\s+you\s+received)?",
+        r"did\s+our\s+(?:customer\s+)?support\s+team\s+help\s+you",
+        r"was\s+our\s+(?:customer\s+)?support\s+team\s+able\s+to\s+help\s+you",
+    ),
+    "de": (
+        r"wie\s+zufrieden\s+(?:sind|waren)\s+sie\s+mit\s+unserem\s+(?:support|kundenservice)",
+        r"konnte\s+ihnen\s+unser\s+(?:support-?team|kundenservice)\s+helfen",
+    ),
+    "fr": (
+        r"êtes-vous\s+satisfait(?:e)?\s+de\s+notre\s+service\s+client",
+        r"notre\s+service\s+client\s+a-t-il\s+pu\s+vous\s+aider",
+    ),
+    "es": (
+        r"¿?qué\s+tan\s+satisfech[oa]\s+está\s+con\s+nuestro\s+servicio\s+de\s+soporte",
+        r"¿?pudo\s+nuestro\s+equipo\s+de\s+soporte\s+ayudarle",
+    ),
+    "it": (
+        r"quanto\s+è\s+soddisfatt[oa]\s+del\s+nostro\s+servizio\s+di\s+assistenza",
+        r"il\s+nostro\s+servizio\s+di\s+assistenza\s+(?:le|ti)\s+è\s+stato\s+utile",
+    ),
+    "pt": (
+        r"qual\s+é\s+o\s+seu\s+grau\s+de\s+satisfação\s+com\s+nosso\s+atendimento",
+        r"(?:a\s+)?nossa\s+equipe\s+de\s+suporte\s+conseguiu\s+ajudar\s+você",
+    ),
+    "nl": (
+        r"hoe\s+tevreden\s+bent\s+u\s+over\s+onze\s+klantenservice",
+        r"heeft\s+onze\s+klantenservice\s+u\s+kunnen\s+helpen",
+    ),
+    "pl": (
+        r"jak\s+oceniasz\s+jakość\s+naszej\s+obsługi\s+klienta",
+        r"czy\s+nasz\s+zespół\s+wsparcia\s+(?:ci|państwu)\s+pomógł",
+    ),
+    "ru": (
+        r"насколько\s+вы\s+довольны\s+работой\s+(?:нашей\s+)?службы\s+поддержки",
+        r"помогли\s+ли\s+вам\s+(?:наши\s+)?специалисты\s+(?:службы\s+)?поддержки",
+        r"помогла\s+ли\s+вам\s+(?:наша\s+)?служба\s+поддержки",
+    ),
+}
+
+SUPPORT_RECEIPT_RE = compiled(SUPPORT_RECEIPT)
+SUPPORT_DELAY_RE = compiled(SUPPORT_DELAY)
+SUPPORT_SURVEY_RE = compiled(SUPPORT_SURVEY)
+SURVEY_LINK_RE = re.compile(r"\s+(?:<https?://[^<>\s]+>|https?://[^<>\s]+)\s*$", re.I)
 
 #: Знак номера после слова заявки: «#», «№», «No.», «Nr.», «n°», «ID», «number», «номер».
 #: «ID» — проверка прода 25.11.2026: «Your ticket ID is 12345-E» номером не считался.
