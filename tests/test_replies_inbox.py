@@ -453,6 +453,166 @@ async def test_service_notice_and_human_reply_after_acceptance(
     assert followup.next_action_at is None
 
 
+@pytest.mark.parametrize("stage", [Stage.DONORS, Stage.ADVERTISERS, Stage.SALES])
+@pytest.mark.parametrize(
+    ("subject", "notice", "human", "rule"),
+    [
+        pytest.param(
+            "Re: [#87341]",
+            "We have received your request.",
+            "We have received your request. Which format do you need?",
+            tickets.RULE,
+            id="receipt-question",
+        ),
+        pytest.param(
+            "Re: Publication terms",
+            "Ваше обращение получено. Номер заявки 87342.",
+            "Ваше обращение получено.\nЗаказ № 87342",
+            tickets.RULE,
+            id="order-signature",
+        ),
+        pytest.param(
+            "Re: Publication terms",
+            "We have received your request. We will reply within 48 hours.",
+            "We have received your request. We forwarded the draft to our colleague. "
+            "We will reply within 48 hours.",
+            "служба обещает ответить",
+            id="handoff-and-deadline",
+        ),
+        pytest.param(
+            "Re: Publication terms",
+            "Rate your conversation",
+            "The revised draft is ready for publication.\nRate your conversation",
+            "оценка разговора",
+            id="embedded-chat-rating",
+        ),
+        pytest.param(
+            "Re: [#87345]",
+            "Ваше обращение получено. Ответим в течение 48 часов.",
+            "Пришлите макет для согласования.\n\n> Ваше обращение получено.\n"
+            "> Ответим в течение 48 часов.",
+            tickets.RULE,
+            id="quoted-receipt",
+        ),
+    ],
+)
+async def test_live_reply_reaches_manager_and_stops_followups(
+    session: AsyncSession, stage: Stage, subject: str, notice: str, human: str, rule: str
+) -> None:
+    """Сначала принимаем уведомление, затем живой ответ в той же переписке."""
+    letter = await tickets._unanswered_letter(session, stage)
+    thread = await session.get(ThreadModel, letter.thread_id)
+    assert thread is not None
+    assert thread.status is ThreadStatus.OPEN
+    due = letter.next_action_at
+    assert due is not None
+    followup = MessageModel(
+        campaign_id=letter.campaign_id,
+        thread_id=letter.thread_id,
+        domain_id=letter.domain_id,
+        contact_id=letter.contact_id,
+        sender_id=letter.sender_id,
+        step=1,
+        status=MessageStatus.QUEUED,
+        subject="Re: Publication terms",
+        body="Checking the publication date.",
+        next_action_at=due,
+        idempotency_key=f"{stage.value}:live-followup:{letter.id}",
+    )
+    session.add(followup)
+    await session.flush()
+    sender = f"support@{stage.value}.notice.example.test"
+    inbox = Inbox(session, now=tickets.NOW)
+    first = await inbox.accept(
+        reply_from(
+            letter,
+            notice,
+            sender=sender,
+            subject=subject,
+            message_id="<service-control@support.example>",
+        )
+    )
+    assert first.bound
+    assert not first.duplicate
+    assert first.reply_id is not None
+    assert first.kind is ReplyKind.AUTO_REPLY
+    assert first.rule == rule
+    assert not first.needs_review
+    assert first.review_reason is None
+    assert first.to_parse is None
+    assert first.to_sales == (first.reply_id if stage is Stage.SALES else None)
+
+    replies = await _saved_inbox_replies(session, letter)
+    assert [row.id for row in replies] == [first.reply_id]
+    saved = replies[0]
+    assert saved.raw_body == notice
+    assert saved.kind is ReplyKind.AUTO_REPLY
+    assert saved.kind_reason == rule
+    assert await ReplyRepository(session).stage_of(saved) is stage
+    assert not review_of(saved, stage).waiting
+    initial = summarize([letter], replies, stage)
+    assert initial.state is ThreadState.WAITING
+    assert not initial.answered
+    assert initial.last_reply_at is None
+    await session.refresh(thread)
+    await session.refresh(followup)
+    assert thread.status is ThreadStatus.OPEN
+    assert letter.next_action_at == due
+    assert followup.status is MessageStatus.QUEUED
+    assert followup.next_action_at == due
+
+    second = await inbox.accept(
+        reply_from(
+            letter,
+            human,
+            sender=sender,
+            subject=subject,
+            message_id="<live-answer@support.example>",
+        )
+    )
+    assert second.bound
+    assert not second.duplicate
+    assert second.reply_id is not None
+    assert second.reply_id != first.reply_id
+    assert second.kind is ReplyKind.HUMAN
+    assert second.needs_review
+    expected_reason = {
+        Stage.DONORS: "цена в ответе не распознана",
+        Stage.ADVERTISERS: outcome.ADVERTISER_LEAD,
+        Stage.SALES: outcome.SALES_WAITING,
+    }[stage]
+    assert second.review_reason == expected_reason
+    assert second.to_parse == (second.reply_id if stage is Stage.DONORS else None)
+    assert second.to_sales == (second.reply_id if stage is Stage.SALES else None)
+
+    replies = await _saved_inbox_replies(session, letter)
+    assert [row.id for row in replies] == [first.reply_id, second.reply_id]
+    previous, answer = replies
+    assert previous.kind is ReplyKind.AUTO_REPLY
+    assert previous.kind_reason == rule
+    assert not review_of(previous, stage).waiting
+    assert answer.raw_body == human
+    assert answer.kind is ReplyKind.HUMAN
+    assert answer.kind_reason is None
+    assert answer.reviewed_at is None
+    assert await ReplyRepository(session).stage_of(answer) is stage
+    summary = summarize([letter], replies, stage)
+    assert summary.answered
+    assert summary.last_reply_at == answer.created_at
+    assert summary.state is tickets.PENDING_STATES[stage]
+    if stage is Stage.ADVERTISERS:
+        assert summary.state is ThreadState.LEAD
+        assert not review_of(answer, stage).waiting
+    else:
+        assert review_of(answer, stage).waiting
+    await session.refresh(thread)
+    await session.refresh(followup)
+    assert thread.status is ThreadStatus.REPLIED
+    assert letter.next_action_at is None
+    assert followup.status is MessageStatus.STOPPED
+    assert followup.next_action_at is None
+
+
 class TestParsingThePrice:
     async def _accept(self, session: AsyncSession, sent: MessageModel, text: str) -> int:
         got = await Inbox(session, now=NOW).accept(reply_from(sent, text))
