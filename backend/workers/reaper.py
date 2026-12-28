@@ -96,7 +96,7 @@ from backend.shared.queue import (
     runs_queue,
     workers_alive,
 )
-from backend.workers.domain_dbl import check_domains
+from backend.workers import domain_dbl
 from backend.workers.ticker import Pass, every
 
 logger = logging.getLogger(__name__)
@@ -458,10 +458,12 @@ async def _sales_loop(interval: float, work: Pass, name: str) -> None:
     await every(interval, owned_pass, name=name)
 
 
-async def _loops() -> None:
+async def _loops(check_domains: Pass | None = None) -> None:
     """Проходы с разными интервалами в одном процессе. Падение
-    одного не должно останавливать другие — этим занимается `every`."""
-    await asyncio.gather(
+    одного не должно останавливать другие — этим занимается `every`.
+    Суточную проверку доменов подключает `main` при запуске процесса.
+    """
+    loops = [
         every(POLL_INTERVAL_SEC, sweep, name="Разбор мёртвых прогонов"),
         every(WATCHDOG_INTERVAL_SEC, watch, name="Сторож тишины"),
         every(access_watch.INTERVAL_SEC, access_watch.watch, name="Сторож входов и прав"),
@@ -473,14 +475,16 @@ async def _loops() -> None:
         every(outreach_cfg.AUTOSEND_PASS_SEC, queue_autosend, name="Очередь писем уходит сама"),
         every(reply_kind_cfg.PASS_SEC, reply_kind, name="Вид ответа рекламодателя"),
         every(lead_letters_cfg.PASS_SEC, lead_letters, name="Письма лиду без человека"),
-        every(DOMAIN_POLL_SEC, check_domains, name="Проверка доменов рассылки"),
-    )
+    ]
+    if check_domains is not None:
+        loops.append(every(DOMAIN_POLL_SEC, check_domains, name="Проверка доменов рассылки"))
+    await asyncio.gather(*loops)
 
 
 def main() -> None:
     setup_logging()
     check_storage()
-    asyncio.run(_loops())
+    asyncio.run(_loops(check_domains=domain_dbl.check_domains))
 
 
 if __name__ == "__main__":

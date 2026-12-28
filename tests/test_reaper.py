@@ -112,15 +112,19 @@ async def test_watch_reports_silence_and_tells_the_feed(monkeypatch: pytest.Monk
 
 def test_main_runs_all_loops(monkeypatch: pytest.MonkeyPatch) -> None:
     started: list[str] = []
+    domains: list[tuple[float, Pass]] = []
 
-    async def every(_interval: float, _work: Any, *, name: str) -> None:
+    async def every(interval: float, work: Pass, *, name: str) -> None:
         started.append(name)
+        if name == "Проверка доменов рассылки":
+            domains.append((interval, work))
 
     monkeypatch.setattr(reaper, "every", every)
     monkeypatch.setattr(reaper, "check_storage", lambda: None)
 
     reaper.main()
 
+    assert domains == [(600.0, domain_dbl.check_domains)]
     assert started == [
         "Разбор мёртвых прогонов",
         "Сторож тишины",
@@ -135,6 +139,47 @@ def test_main_runs_all_loops(monkeypatch: pytest.MonkeyPatch) -> None:
         "Письма лиду без человека",
         "Проверка доменов рассылки",
     ]
+
+
+async def test_loops_without_domain_handler_skip_dns_and_redis(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Без обработчика доменов остальные циклы запускаются самостоятельно."""
+    started: list[str] = []
+    redis = Mock(side_effect=AssertionError("Неожиданное обращение к Redis"))
+    resolve = AsyncMock(side_effect=AssertionError("Неожиданное обращение к DNS"))
+
+    async def every(_interval: float, work: Pass, *, name: str) -> None:
+        started.append(name)
+        if name == "Проверка доменов рассылки" or work is domain_dbl.check_domains:
+            await work()
+
+    monkeypatch.setattr(reaper, "every", every)
+    monkeypatch.setattr(domain_dbl, "connection", redis)
+    monkeypatch.setattr(dns.asyncresolver, "resolve", resolve)
+    await reaper._loops()
+
+    assert "Разбор мёртвых прогонов" in started
+    assert "Сторож тишины" in started
+    assert "Проверка доменов рассылки" not in started
+    redis.assert_not_called()
+    resolve.assert_not_called()
+
+
+async def test_loops_schedule_the_supplied_domain_handler(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    handler = AsyncMock()
+    scheduled: list[tuple[float, Pass]] = []
+
+    async def every(interval: float, work: Pass, *, name: str) -> None:
+        if name == "Проверка доменов рассылки":
+            scheduled.append((interval, work))
+
+    monkeypatch.setattr(reaper, "every", every)
+    await reaper._loops(check_domains=handler)
+    assert scheduled == [(600.0, handler)]
+    handler.assert_not_called()
 
 
 async def test_scheduled_domains_refresh_once_per_moscow_day(
@@ -159,7 +204,7 @@ async def test_scheduled_domains_refresh_once_per_moscow_day(
     monkeypatch.setattr(domain_dbl, "datetime", clock)
     monkeypatch.setattr(domain_dbl, "connection", lambda: nullcontext(_Redis(board)))
     monkeypatch.setattr(dns.asyncresolver, "resolve", resolve)
-    await reaper._loops()
+    await reaper._loops(check_domains=domain_dbl.check_domains)
     [tick] = scheduled
     assert tick is domain_dbl.check_domains
     first = call("mail.example.dbl.spamhaus.org.", "A", lifetime=5.0)

@@ -53,8 +53,6 @@ def own_engine_passes_off(monkeypatch: pytest.MonkeyPatch) -> None:
         return None
 
     monkeypatch.setattr(reaper, "queue_autosend", nothing)
-    # Суточный проход со своей базой, Redis и DNS проверяется в test_reaper.py.
-    monkeypatch.setattr(reaper, "check_domains", nothing)
     monkeypatch.setattr(access_watch, "watch", nothing)
 
 
