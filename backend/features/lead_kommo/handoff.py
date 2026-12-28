@@ -12,15 +12,16 @@
 у шлюза нет, и дубль сделки в Kommo не отзывается. Новое письмо лида в сделку не ложится — примечаний к
 заведённой сделке у шлюза нет; ссылка на переписку есть в первом примечании.
 
-**До обращения к шлюзу** перечитываем строку под блокировкой и фиксируем номер попытки,
-время захвата и `unconfirmed`. При откате этой транзакции шлюз ещё не вызван. Откат результата
-после отправки сохраняет запрет повтора, даже когда срок захвата истёк. Нужна ручная сверка.
-Во время обращения к шлюзу транзакция базы закрыта.
+**До обращения к шлюзу** перечитываем строку под блокировкой. Одной транзакцией фиксируем
+номер попытки, время захвата, `unconfirmed` и тревогу для ручной сверки в `last_error`.
+При откате этой транзакции шлюз ещё не вызван. Обрыв до ответа или откат результата сохраняет
+тревогу и запрет повтора, даже когда срок захвата истёк. Успех снимает тревогу той же
+транзакцией, которая записывает номер сделки. Во время вызова шлюза транзакция базы закрыта.
 
 **Исходы** определяются договором клиента (`sales/kommo_types.py`). Подтверждённая временная
 недоставка допускает повтор по расписанию. Явный отказ требует исправления и ручного повтора.
-Потерянный ответ и неизвестный исход оставляют `unconfirmed`. Тревогу отправляем после фиксации
-исхода. Повтор задачи и кнопка проверяют одну строку переписки.
+Потерянный ответ и неизвестный исход оставляют `unconfirmed` и тревогу. Уведомление об исходе
+отправляем после его фиксации. Повтор задачи и кнопка проверяют одну строку переписки.
 """
 
 from __future__ import annotations
@@ -189,7 +190,7 @@ async def process(
     *,
     now: datetime | None = None,
 ) -> dict[str, object]:
-    """Решение о передаче принимается под блокировкой. Исход фиксируется до тревоги."""
+    """Решение принимаем под блокировкой. Уведомляем об исходе после его фиксации."""
     at = now or datetime.now(UTC)
     notice = None
     try:
@@ -219,7 +220,7 @@ async def _write(
     before: State,
     at: datetime,
 ) -> tuple[str, Concern] | None:
-    """Фиксируем намерение до вызова шлюза. Возвращаем текст и пометку для тревоги после коммита."""
+    """Фиксируем попытку и тревогу до вызова шлюза. Возвращаем уведомление об исходе."""
     lead = await new_lead(session, row)
     if lead is None:
         _refused(
@@ -228,13 +229,16 @@ async def _write(
         return None
     row.attempts += 1
     row.claimed_at = at
-    _refused(row, State.UNCONFIRMED, "Нет подтверждённого результата. Нужна сверка с Kommo.")
+    _refused(row, State.UNCONFIRMED, _attempt_alarm(row))
     await session.commit()
     try:
         created = await kommo.create_complex_lead(lead)
     except KommoError as exc:
         state = _refusal_state(exc)
-        _refused(row, state, f"Kommo: {exc}")
+        reason = f"Kommo: {exc}"
+        if state is State.UNCONFIRMED:
+            reason = _attempt_alarm(row, reason)
+        _refused(row, state, reason)
         if state is State.RETRY:
             row.due_at = at + timedelta(seconds=sales_cfg.HANDOFF_RETRY_SEC)
         logger.warning(
@@ -299,6 +303,12 @@ def headline(row: LeadKommoModel) -> str:
     return f"рекламодатели: лид диалога №{row.thread_id} в Kommo"
 
 
+def _attempt_alarm(row: LeadKommoModel, detail: str = "") -> str:
+    """Тревога одной попытки. До ответа шлюза достаточно номеров диалога и попытки."""
+    text = f"{headline(row)} — попытка №{row.attempts}. Запись не подтверждена, автоповтора нет."
+    return marked(f"{text} {detail}" if detail else text, REFUSALS[State.UNCONFIRMED])
+
+
 def said(row: LeadKommoModel) -> str:
     """Что с Kommo — словами для экрана: сделка, ожидание, повтор или отказ."""
     if row.state == State.DONE.value:
@@ -309,6 +319,9 @@ def said(row: LeadKommoModel) -> str:
         every = sales_cfg.HANDOFF_RETRY_SEC // 60
         return f"шлюз не ответил — повторяем каждые {every} мин"
     if row.state == State.UNCONFIRMED.value:
+        # На экран допускаем только собственную тревогу без подробностей ошибки шлюза.
+        if row.last_error and row.last_error == _attempt_alarm(row):
+            return row.last_error
         return "запись не подтверждена — проверить в Kommo руками, есть ли сделка"
     return (
         f"отказ: {(row.last_error or 'причина — в тревоге эксплуатации').removeprefix('Kommo: ')}"

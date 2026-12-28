@@ -120,11 +120,30 @@ async def case(monkeypatch: pytest.MonkeyPatch, engine: AsyncEngine) -> AsyncIte
         assert await check.scalar(select(LeadKommoModel.id)) is None
 
 
+def _assert_attempt_alarm(row: LeadKommoModel, attempt: int) -> str:
+    assert row.state == handoff.State.UNCONFIRMED.value
+    assert row.attempts == attempt
+    text = row.last_error
+    assert text is not None
+    assert f"диалога №{row.thread_id}" in text
+    assert f"попытка №{attempt}" in text
+    assert "автоповтора нет" in text
+    concern = handoff.REFUSALS[handoff.State.UNCONFIRMED]
+    assert concern.cause
+    assert concern.todo in text
+    assert text.splitlines()[-1] == concern.words
+    assert text.count(concern.words) == 1
+    assert PRICE not in text
+    assert "advertiser.test" not in text
+    return text
+
+
 async def _blocked(case: _Case, row_id: int) -> None:
     later = datetime.now(UTC) + timedelta(days=1)
     async with case.factory() as fresh:
         row = (await fresh.scalars(select(LeadKommoModel))).one()
         assert (row.id, row.reply_id) == (row_id, case.reply_id)
+        alarm = _assert_attempt_alarm(row, 1)
         assert row.state == handoff.State.UNCONFIRMED.value
         assert row.attempts == 1
         assert row.due_at is None
@@ -150,6 +169,72 @@ async def _blocked(case: _Case, row_id: int) -> None:
         assert stored.attempts == 1
         assert stored.kommo_lead_id is None
         assert stored.due_at is None
+        assert stored.last_error == alarm
+
+
+async def test_d03_stop_after_intent_before_gateway(
+    case: _Case, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    row_id = await case.hand()
+    async with case.factory() as worker:
+        commit = worker.commit
+
+        async def stop_after_commit() -> None:
+            await commit()
+            raise asyncio.CancelledError
+
+        with monkeypatch.context() as patch:
+            patch.setattr(worker, "commit", stop_after_commit)
+            with pytest.raises(asyncio.CancelledError):
+                await handoff.process(worker, row_id, case.gateway, case.alert, now=NOW)
+        assert not worker.in_transaction()
+    case.gateway.create_complex_lead.assert_not_awaited()
+    async with case.factory() as observer:
+        row = await observer.get(LeadKommoModel, row_id)
+        assert row is not None
+        assert row.claimed_at == NOW
+        assert row.due_at is None
+        alarm = _assert_attempt_alarm(row, 1)
+        assert handoff.said(row) == alarm
+    assert (await jobs.run(row_id))["state"] == handoff.State.UNCONFIRMED.value
+    later = NOW + timedelta(seconds=handoff.sales_cfg.HANDOFF_CLAIM_SEC + 1)
+    assert await jobs.retry_pass(now=later) == []
+    async with case.factory() as check:
+        saved = await check.get(LeadKommoModel, row_id)
+        assert saved is not None
+        assert _assert_attempt_alarm(saved, 1) == alarm
+    assert case.queued == [row_id]
+    case.gateway.create_complex_lead.assert_not_awaited()
+    case.alert.assert_not_awaited()
+
+
+async def test_d03_stop_while_awaiting_gateway_preserves_alarm(case: _Case) -> None:
+    row_id = await case.hand()
+    observed: list[str] = []
+
+    async def interrupt(lead: NewLead) -> CreatedLead:
+        async with case.factory() as observer:
+            row = await observer.get(LeadKommoModel, row_id, with_for_update={"nowait": True})
+            assert row is not None
+            assert row.claimed_at is not None
+            assert row.due_at is None
+            assert row.kommo_lead_id is None
+            alarm = _assert_attempt_alarm(row, 1)
+            assert lead.email not in alarm
+            assert handoff.said(row) == alarm
+            observed.append(alarm)
+        case.alert.assert_not_awaited()
+        raise asyncio.CancelledError
+
+    case.gateway.create_complex_lead.side_effect = interrupt
+    with pytest.raises(asyncio.CancelledError):
+        await jobs.run(row_id)
+    await _blocked(case, row_id)
+    async with case.factory() as check:
+        saved = await check.get(LeadKommoModel, row_id)
+        assert saved is not None
+        assert observed == [_assert_attempt_alarm(saved, 1)]
+    case.alert.assert_not_awaited()
 
 
 async def test_d03_lost_ack_blocks_concurrent_and_late_replay(case: _Case) -> None:
@@ -183,6 +268,8 @@ async def test_d03_lost_ack_blocks_concurrent_and_late_replay(case: _Case) -> No
                 assert stale.attempts == 1
                 assert stale.claimed_at is not None
                 assert stale.due_at is None
+                _assert_attempt_alarm(stale, 1)
+                case.alert.assert_not_awaited()
                 duplicate = await jobs.run(row_id)
                 assert duplicate["state"] == handoff.State.UNCONFIRMED.value
                 assert not first.done()
@@ -196,6 +283,8 @@ async def test_d03_lost_ack_blocks_concurrent_and_late_replay(case: _Case) -> No
         assert saved is not None
         assert saved.claimed_at is None
         assert saved.last_error is not None
+        assert "Ответ шлюза потерян" in _assert_attempt_alarm(saved, 1)
+        assert "Ответ шлюза потерян" not in handoff.said(saved)
     await _blocked(case, row_id)
     case.alert.assert_awaited_once()
 
@@ -236,6 +325,8 @@ async def test_d03_worker_rollback(
                 case.gateway.create_complex_lead.assert_awaited_once()
                 assert pending.state == handoff.State.DONE.value
                 assert pending.kommo_lead_id == CREATED.id
+                assert pending.last_error is None
+                _assert_attempt_alarm(original, 1)
                 assert original.state == handoff.State.UNCONFIRMED.value
                 assert original.attempts == 1
                 assert original.kommo_lead_id is None
@@ -245,6 +336,7 @@ async def test_d03_worker_rollback(
                 assert pending.attempts == 1
                 assert pending.claimed_at is not None
                 assert pending.due_at is None
+                _assert_attempt_alarm(pending, 1)
                 _pending(original)
             raise failure
 
@@ -268,6 +360,7 @@ async def test_d03_worker_rollback(
                 assert restored.state == handoff.State.UNCONFIRMED.value
                 assert restored.attempts == 1
                 assert restored.kommo_lead_id is None
+                _assert_attempt_alarm(restored, 1)
             else:
                 _pending(restored)
                 assert restored.due_at == due_at
@@ -289,6 +382,13 @@ async def test_d03_worker_rollback(
         assert (await jobs.run(row_id))["kommo_lead_id"] == CREATED.id
         case.gateway.create_complex_lead.assert_awaited_once()
         assert case.queued == [row_id]
+        async with case.factory() as check:
+            done = await check.get(LeadKommoModel, row_id)
+            assert done is not None
+            assert done.state == handoff.State.DONE.value
+            assert done.kommo_lead_id == CREATED.id
+            assert done.last_error is None
+        case.alert.assert_not_awaited()
 
 
 async def test_d03_known_non_delivery_can_retry(case: _Case) -> None:
@@ -322,6 +422,7 @@ async def test_d03_known_non_delivery_can_retry(case: _Case) -> None:
         assert saved.attempts == 2
         assert saved.kommo_lead_id == CREATED.id
         assert saved.due_at is None
+        assert saved.last_error is None
 
 
 async def test_d03_second_lost_ack_survives_rollback_and_restart(case: _Case) -> None:
@@ -363,6 +464,7 @@ async def test_d03_second_lost_ack_survives_rollback_and_restart(case: _Case) ->
             assert pending.claimed_at is None
             assert pending.last_error is not None
             assert "Ответ второй попытки потерян" in pending.last_error
+            _assert_attempt_alarm(pending, 2)
             raise failure
 
         event.listen(worker.sync_session, "before_commit", interrupt)
@@ -378,6 +480,8 @@ async def test_d03_second_lost_ack_survives_rollback_and_restart(case: _Case) ->
         assert saved.state == handoff.State.UNCONFIRMED.value
         assert saved.attempts == 2
         assert saved.claimed_at == retry_at
+        alarm = _assert_attempt_alarm(saved, 2)
+        assert "Ответ второй попытки потерян" not in alarm
         assert saved.due_at is None
         assert saved.done_at is None
         assert saved.kommo_lead_id is None
@@ -403,6 +507,7 @@ async def test_d03_second_lost_ack_survives_rollback_and_restart(case: _Case) ->
         assert (stored.id, stored.reply_id) == (row_id, case.reply_id)
         assert stored.attempts == 2
         assert stored.state == handoff.State.UNCONFIRMED.value
+        assert _assert_attempt_alarm(stored, 2) == alarm
         assert stored.due_at is None
         assert stored.done_at is None
         assert stored.kommo_lead_id is None
