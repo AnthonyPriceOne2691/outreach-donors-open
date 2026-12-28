@@ -2997,9 +2997,9 @@
       "worst": "decode:92"
     },
     "backend/features/replies/classify.py": {
-      "lines": 478,
-      "complexity": 8,
-      "worst": "_service_promise:299"
+      "lines": 491,
+      "complexity": 6,
+      "worst": "_service_promise:295"
     },
     "backend/features/replies/confirmation.py": {
       "lines": 122,
@@ -3162,9 +3162,9 @@
       "worst": "price_confirmable:29"
     },
     "backend/features/replies/ticket_phrases.py": {
-      "lines": 378,
+      "lines": 476,
       "complexity": 1,
-      "worst": "_either_order:355"
+      "worst": "_either_order:356"
     },
     "backend/features/replies/unbound.py": {
       "lines": 257,
