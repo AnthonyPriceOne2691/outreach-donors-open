@@ -410,20 +410,22 @@ _PROMISE_END_RE = re.compile(
     re.I,
 )
 _GREETING_RE = re.compile(
-    r"(?:hello|hi|dear\s+\w+|thanks?\s+for\s+(?:writing\s+in|contacting\s+[^.!?]+)|"
-    r"thank\s+you\s+for\s+contacting\s+[^.!?]+|vielen\s+dank|bonjour|hola|gentile\s+cliente|"
+    r"(?:hello|hi|dear\s+\w+|thanks?\s+for\s+writing\s+in|"
+    r"(?:thanks|thank\s+you)\s+for\s+contacting\s+(?:us|(?:[\w-]+\s+){0,4}(?:support|help\s+desk))|"
+    r"vielen\s+dank|bonjour|hola|gentile\s+cliente|"
     r"olá|beste|dzień\s+dobry|здравствуйте|спасибо\s+за\s+письмо|пожалуйста|"
     r"welcome\s+to\s+\w+,\s+and)[,.! ]*",
     re.I,
 )
 _SERVICE_FOLLOWUP_RE = re.compile(
-    r"(?:you\s+will\s+be\s+notified\b|если\s+предложение\s+заинтересует\b|"
-    r"пожалуйста,?\s+оцените\b|please\s+rate\b|your\s+ticket\s+id\b|"
-    r"your\s+enquiry\s+is\s+important\s+to\s+us\b|in\s+the\s+meantime,?\s+you\s+may\s+find\b|"
-    r"(?:kind\s+regards|cheers),\s+[^.!?]*\bsupport\s+team\b|"
-    r"kind\s+regards,\s+[^.!?]*\bcustomer\s+service\s+team\b|"
-    r"for\s+your\s+security,?\s+please\s+confirm\b|our\s+average\s+response\s+time\b|"
-    r"thank\s+you\s+for\s+your\s+email\b)",
+    r"(?:you\s+will\s+be\s+notified(?:\s+via\s+email)?(?:\s+once\s+an\s+agent\s+responds)?|"
+    r"если\s+предложение\s+заинтересует,?\s+с\s+вами\s+свяжутся|"
+    r"your\s+enquiry\s+is\s+important\s+to\s+us|thank\s+you\s+for\s+your\s+email|"
+    r"in\s+the\s+meantime,?\s+you\s+may\s+find\s+a\s+quick\s+answer\s+to\s+your\s+question"
+    r"\s+in\s+our\s+help\s+cent(?:re|er)|(?:kind\s+regards|cheers),\s+(?:[\w-]+\s+){0,4}"
+    r"(?:support|customer\s+service)\s+team|for\s+your\s+security,?\s+please\s+confirm"
+    r"\s+your\s+full\s+name\s+and\s+date\s+of\s+birth|our\s+average\s+response\s+time"
+    r"\s+is\s+(?:one|\d+)\s+(?:business\s+)?(?:days?|hours?))",
     re.I,
 )
 _RECEIPT_TAIL_RE = re.compile(
@@ -460,7 +462,7 @@ def _service_part(part: str) -> bool:
 def _service_content(text: str) -> bool:
     receipt = TICKET_RECEIPT_RE.search(text)
     if receipt is None:
-        return bool(_SERVICE_FOLLOWUP_RE.match(text) or _service_tail(text))
+        return bool(_SERVICE_FOLLOWUP_RE.fullmatch(text) or _service_tail(text))
     before = text[: receipt.start()].strip(" ,;:\t\r\n")
     after = text[receipt.end() :].strip(" ,;:\t\r\n")
     return (not before or bool(_GREETING_RE.fullmatch(before))) and _service_tail(after)

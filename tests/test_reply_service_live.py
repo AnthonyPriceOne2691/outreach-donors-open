@@ -345,3 +345,45 @@ def test_conjunction_before_service_promise(
             decision = outcome.decide(human.kind, stage=stage)
             assert decision.stop_chain
             assert decision.needs_review
+
+
+@pytest.mark.parametrize(
+    "followup",
+    [
+        "Thank you for your email",
+        "Thanks for contacting Example Support",
+        "Your enquiry is important to us",
+        "You will be notified via email once an agent responds",
+        "Our average response time is two business days".replace("two", "2"),
+        "Kind regards, Example Support Team",
+    ],
+)
+@pytest.mark.parametrize(
+    ("subject", "receipt", "rule"),
+    [
+        ("Re: [#87321]", "We have received your request.", "подтверждение заявки"),
+        (
+            "Re: Calendar",
+            "We have received your request and will reply shortly.",
+            "служба обещает ответить",
+        ),
+    ],
+)
+def test_service_followup_requires_complete_match(
+    followup: str, subject: str, receipt: str, rule: str
+) -> None:
+    service = classify.classify(_letter(subject, f"{receipt} {followup}."))
+    assert service.kind is ReplyKind.AUTO_REPLY, service.rule
+    assert service.rule == rule
+    assert not classify.stops_chain(service.kind)
+
+    for separator in (", ", "\n"):
+        text = f"{receipt} {followup}{separator}Tuesday works for us."
+        human = classify.classify(_letter(subject, text))
+        assert human.kind is ReplyKind.HUMAN, human.rule
+        assert human.reason is None
+        assert classify.stops_chain(human.kind)
+        for stage in Stage:
+            decision = outcome.decide(human.kind, stage=stage)
+            assert decision.stop_chain
+            assert decision.needs_review
