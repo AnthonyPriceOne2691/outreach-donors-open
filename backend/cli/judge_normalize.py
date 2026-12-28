@@ -14,9 +14,10 @@ import sys
 import threading
 from dataclasses import dataclass, field
 
-from sqlalchemy import text
+from sqlalchemy import event, text
 from sqlalchemy.exc import DBAPIError
 from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.orm import Session
 
 from backend.cli.prune import in_session
 from backend.features.access.repository import AccessRepository
@@ -46,6 +47,10 @@ class _RefusedError(ValueError):
 
 class _HoldTimeoutError(TimeoutError):
     """Истёк срок работы после получения блокировки таблицы."""
+
+
+class _CommitTimeoutError(TimeoutError):
+    """Срок истёк, когда результат фиксации уже нельзя считать откатом."""
 
 
 class _NormalizationError(RuntimeError):
@@ -135,21 +140,38 @@ def _check_deadlines(deadline: float, hold_deadline: float) -> None:
 
 
 async def _apply_locked(session: AsyncSession, deadline: float) -> _Plan:
-    """Один срок на повторную проверку, исправление и аудит под замком."""
+    """Один срок на повторную проверку, исправление, аудит и фиксацию."""
     hold_deadline = asyncio.get_running_loop().time() + HOLD_SECONDS
     timer = asyncio.timeout_at(hold_deadline)
+    commit_possible = False
+
+    def check_before_commit(_session: Session) -> None:
+        nonlocal commit_possible
+        # Предыдущие обработчики могли занять время без переключения задач.
+        _check_deadlines(deadline, hold_deadline)
+        commit_possible = True
+
     try:
         async with timer:
             # Предварительный подсчёт мог устареть до получения замка.
             plan = await _scan(session)
             _check_deadlines(deadline, hold_deadline)
             await _apply(session, plan)
-            # Срок мог истечь без передачи управления циклу событий.
             _check_deadlines(deadline, hold_deadline)
+            event.listen(session.sync_session, "before_commit", check_before_commit)
+            try:
+                # Явная фиксация оставляет ожидание результата внутри таймера.
+                await session.commit()
+            finally:
+                event.remove(session.sync_session, "before_commit", check_before_commit)
     except TimeoutError as exc:
         if not timer.expired():
             raise
+        if commit_possible:
+            raise _CommitTimeoutError from exc
         raise _HoldTimeoutError from exc
+    if asyncio.get_running_loop().time() >= hold_deadline:
+        raise _CommitTimeoutError
     return plan
 
 
@@ -206,6 +228,9 @@ async def cmd_judge_normalize(args: argparse.Namespace) -> int:
         return EXIT_REFUSED
     except _HoldTimeoutError:
         print("Истёк срок удержания таблицы. Изменения отменены.", file=sys.stderr)
+        return EXIT_HOLD_TIMEOUT
+    except _CommitTimeoutError:
+        print("Истёк срок при фиксации. Сверьте журнал действий.", file=sys.stderr)
         return EXIT_HOLD_TIMEOUT
     except TimeoutError:
         print("Истёк предел времени нормализации. Сверьте журнал действий.", file=sys.stderr)

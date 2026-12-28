@@ -15,8 +15,10 @@ from backend.cli.main import _COMMANDS, build_parser
 from backend.features.access.repository import AccessRepository
 from backend.features.core.domain import AuditAction, Stage
 from backend.features.core.models.access import AuditLogModel
-from sqlalchemy import select, text
+from sqlalchemy import event, select, text
 from sqlalchemy.ext.asyncio import AsyncConnection, AsyncSession
+from sqlalchemy.orm import Session
+from sqlalchemy.util.concurrency import await_only
 from tests.test_judge_legacy_copy import _examples, _snapshot
 from tests.test_send_race import committed_sessions
 
@@ -542,11 +544,11 @@ async def test_total_deadline_after_apply_rolls_back_rows_and_journal(
     assert await _journal(session) == []
 
 
-@pytest.mark.parametrize("pause_at", ["scan", "audit"])
+@pytest.mark.parametrize("pause_at", ["scan", "audit", "before_commit"])
 async def test_hold_timeout_releases_table_and_rolls_back(
     pause_at: str, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    """Срок под замком истекает при втором чтении или после записи аудита."""
+    """Срок истекает при втором чтении, после аудита или перед фиксацией."""
     assert 0 < judge_normalize.HOLD_SECONDS < judge_normalize.TOTAL_SECONDS
     monkeypatch.setattr(judge_normalize, "HOLD_SECONDS", 1)
     async with committed_sessions() as factory, factory() as command, factory() as peer:
@@ -568,6 +570,13 @@ async def test_hold_timeout_releases_table_and_rolls_back(
                 await pause.wait()
             return await scan(active)
 
+        def delay_commit(active: Session) -> None:
+            assert active.in_transaction()
+            observed.append("before_commit")
+            # В обработчике SQLAlchemy передаём управление циклу событий.
+            await_only(asyncio.sleep(2))
+            observed.append("delay_finished")
+
         async def stalled_apply(active: AsyncSession, plan: judge_normalize._Plan) -> None:
             await apply(active, plan)
             expected = deepcopy(before)
@@ -577,6 +586,9 @@ async def test_hold_timeout_releases_table_and_rolls_back(
             assert len(await _journal(active)) == 1
             assert await _snapshot(peer, original=True) == before
             assert await _journal(peer) == []
+            if pause_at == "before_commit":
+                event.listen(active.sync_session, "before_commit", delay_commit)
+                return
             observed.append("audit")
             await pause.wait()
 
@@ -609,8 +621,12 @@ async def test_hold_timeout_releases_table_and_rolls_back(
         assert await _journal(command) == []
 
 
+@pytest.mark.parametrize("expire_at", ["after_apply", "before_commit"])
 async def test_hold_deadline_checked_before_commit(
-    session: AsyncSession, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+    expire_at: str,
+    session: AsyncSession,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
 ) -> None:
     """После записи время истекло до следующего переключения задач."""
     before = await _seed(session)
@@ -627,11 +643,19 @@ async def test_hold_deadline_checked_before_commit(
     apply = judge_normalize._apply
     observed: list[int] = []
 
+    def expire_before_commit(active: Session) -> None:
+        nonlocal offset
+        assert active.in_transaction()
+        offset = judge_normalize.HOLD_SECONDS + 1
+
     async def expire_hold(active: AsyncSession, plan: judge_normalize._Plan) -> None:
         nonlocal offset
         await apply(active, plan)
         observed.append(len(await _journal(active)))
-        offset = judge_normalize.HOLD_SECONDS + 1
+        if expire_at == "before_commit":
+            event.listen(active.sync_session, "before_commit", expire_before_commit)
+        else:
+            offset = judge_normalize.HOLD_SECONDS + 1
 
     monkeypatch.setattr(judge_normalize, "asyncio", local_asyncio)
     monkeypatch.setattr(judge_normalize, "_apply", expire_hold)
@@ -643,6 +667,41 @@ async def test_hold_deadline_checked_before_commit(
     assert await _snapshot(session, original=True) == before
     assert await _locations(session) == locations
     assert await _journal(session) == []
+
+
+async def test_hold_timeout_after_commit_does_not_claim_rollback(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Фиксация состоялась, но вызывающий не успел получить подтверждение."""
+    monkeypatch.setattr(judge_normalize, "HOLD_SECONDS", 1)
+    async with committed_sessions() as factory, factory() as command, factory() as peer:
+        before = await _seed(peer)
+        commit = command.commit
+        committed = asyncio.Event()
+
+        async def delayed_confirmation() -> None:
+            await commit()
+            committed.set()
+            await asyncio.sleep(2)
+
+        monkeypatch.setattr(command, "commit", delayed_confirmation)
+        async with asyncio.timeout(10):
+            result = await _run_committed(command, monkeypatch)
+
+        assert committed.is_set()
+        assert result == judge_normalize.EXIT_HOLD_TIMEOUT == 7
+        assert not command.in_transaction()
+        printed = capsys.readouterr()
+        assert printed.out == ""
+        assert printed.err == "Истёк срок при фиксации. Сверьте журнал действий.\n"
+        await peer.execute(text("LOCK TABLE advertiser_judgements IN ROW EXCLUSIVE MODE NOWAIT"))
+        expected = deepcopy(before)
+        for index in (0, 3):
+            expected[index]["facts"]["verdict"] = ""
+        assert await _snapshot(peer, original=True) == expected
+        [entry] = await _journal(peer)
+        assert entry.details is not None
+        assert entry.details["исправлено"] == 2
 
 
 async def test_busy_table_refuses_after_lock_timeout(
