@@ -226,6 +226,17 @@ class MailPolicy:
     watch: bool = False
     #: Темп автоотправки первых писем (`window.Pace`). Пусто — автоматической отправки нет.
     pace: Pace | None = None
+    #: Добивки ящика за сутки. None наследует общий предел, ноль удерживает все добивки.
+    followup_per_sender_per_day: int | None = None
+    #: Минут между добивками. None наследует общую паузу, ноль отключает её.
+    followup_gap_min: int | None = None
+
+    def __post_init__(self) -> None:
+        cap, gap = self.followup_per_sender_per_day, self.followup_gap_min
+        if cap is not None and (type(cap) is not int or cap < 0):
+            raise ValueError("Лимит добивок должен быть целым числом не меньше нуля")
+        if gap is not None and (type(gap) is not int or not 0 <= gap <= 240):
+            raise ValueError("Пауза добивок должна быть целым числом от 0 до 240 минут")
 
 
 #: Политика доноров и рекламодателей: окна и темпа нет, ящик судят те же пороги, что у продаж
