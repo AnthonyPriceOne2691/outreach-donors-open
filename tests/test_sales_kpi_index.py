@@ -200,6 +200,21 @@ async def test_index_matches_export_for_each_size(index_reader: AsyncSession, si
     assert len(rows) == 5 * min(size, 20)
 
 
+async def test_reserve_stride_two_after_primary_of_39(index_reader: AsyncSession) -> None:
+    """Из 39 берём каждую третью запись, затем каждую вторую из оставшихся 29."""
+    await _seed_times(index_reader, [datetime(2026, 12, 15, tzinfo=UTC)] * 39)
+    rows = await _compare_samples(index_reader, [39] * 5)
+    for code in range(1, 6):
+        offset = 1000 if code == 3 else 0
+        group = [row for row in rows if row[0] == code]
+        assert [row[1] for row in group] == list(range(1, 21))
+        primary = [row[2] - offset for row in group[:10]]
+        reserve = [row[2] - offset for row in group[10:]]
+        assert primary == [3, 6, 9, 12, 15, 18, 21, 24, 27, 30]
+        assert reserve == [2, 5, 8, 11, 14, 17, 20, 23, 26, 29]
+        assert set(primary).isdisjoint(reserve)
+
+
 async def test_time_precedes_id_and_reserve_uses_remainder(index_reader: AsyncSession) -> None:
     at = datetime(2026, 12, 20, tzinfo=UTC)
     times = [at - timedelta(seconds=i // 3) for i in range(500)]
@@ -234,6 +249,28 @@ async def test_index_utc_boundaries_and_agent_start(index_reader: AsyncSession) 
         assert days == [20261201, 20261209, 20261210, 20261227]
     agents = [(row[2], row[3]) for row in rows if row[0] == 5]
     assert agents == [(6, 20261210), (4, 20261227)]
+
+
+async def test_later_run_of_other_hypothesis_preserves_coordinates(
+    index_reader: AsyncSession,
+) -> None:
+    """Новый прогон того же домена по чужой гипотезе не меняет указатель."""
+    await _seed(index_reader)
+    before = await _compare_samples(index_reader, [20] * 5)
+    sites = {row[2]: row[4:7] for row in before if row[0] == 1}
+    assert sites[2] == (80, 2, 1)
+    async with index_reader.begin():
+        await index_reader.execute(
+            text(
+                """INSERT INTO pg_temp.sales_segment_candidates
+                   (id, run_id, domain_id, hypothesis_id)
+                   VALUES (8001, 100, 1, 9), (8002, 100, 51, 9)"""
+            )
+        )
+    after = await _compare_samples(index_reader, [20] * 5)
+    updated = {row[2]: row[4:7] for row in after if row[0] == 1}
+    assert updated[2] == (80, 2, 1)
+    assert after == before
 
 
 async def test_site_page_boundary_latest_run_and_missing_run(index_reader: AsyncSession) -> None:

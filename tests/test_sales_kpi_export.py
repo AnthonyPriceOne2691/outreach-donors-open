@@ -8,7 +8,9 @@ import re
 import sys
 from collections.abc import AsyncIterator
 from datetime import UTC, datetime, timedelta
+from functools import partial
 from pathlib import Path
+from unittest.mock import AsyncMock
 
 import pytest
 from backend.features.core.domain import DraftStatus, Stage
@@ -94,7 +96,7 @@ def test_period_order_and_agent_start() -> None:
 
 
 def test_actual_letter_requires_proven_source() -> None:
-    check = kpi._delivery_issues
+    check = partial(kpi._delivery_issues, created_at=AT)
     sent = DraftStatus.SENT
     period = kpi.DEFAULT_PERIOD
     assert check(sent, 2, 3, 2, AT, Stage.SALES, period) == ()
@@ -107,6 +109,27 @@ def test_actual_letter_requires_proven_source() -> None:
         assert check(sent, 2, 3, 2, at, Stage.SALES, period) == (kpi.Issue.UNVERIFIED_DELIVERY,)
     assert check(sent, 2, None, None, None, None, period) == (kpi.Issue.MISSING_MESSAGE,)
     assert check(DraftStatus.DRAFTED, 2, 3, 2, AT, Stage.SALES, period) == (kpi.Issue.NOT_SENT,)
+
+
+async def test_delivery_before_draft_is_unverified(reader: AsyncSession) -> None:
+    """Даже связанное письмо не подтверждает отправку ещё не созданного черновика."""
+    await _seed(reader)
+    for sent_at, expected in ((AT - TICK, ["unverified_delivery"]), (AT, []), (AT + TICK, [])):
+        async with reader.begin():
+            await reader.execute(
+                text("UPDATE pg_temp.messages SET sent_at = :sent WHERE id = 17"),
+                {"sent": sent_at},
+            )
+        samples = await kpi.read_samples(reader)
+        rows = samples[Group.AGENT].primary
+        assert _ids(rows) == [24, 20]
+        assert rows[1].at == AT
+        assert [issue.value for issue in rows[1].issues] == expected
+        payload = json.loads(kpi.export_json(samples))
+        agent = next(item for item in payload["categories"] if item["code"] == "agent")
+        assert agent["items"][1]["result_id"] == 20
+        assert agent["items"][1]["issues"] == expected
+        assert not reader.in_transaction()
 
 
 async def test_delivery_source_and_manual_exclusion(reader: AsyncSession) -> None:
@@ -278,6 +301,33 @@ async def test_snapshot_rejects_write_in_same_session(reader: AsyncSession) -> N
             # Проверяем обычную таблицу тестового стенда с заведомо пустым условием.
             await active.execute(text("UPDATE public.domains SET host = host WHERE false"))
     assert getattr(caught.value.orig, "sqlstate", None) == "25006"
+    assert not reader.in_transaction()
+
+
+async def test_wrong_isolation_refuses_snapshot_and_rolls_back(
+    reader: AsyncSession, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """READ ONLY при READ COMMITTED не обеспечивает единый снимок выгрузки."""
+    execute = reader.execute
+    rollback = AsyncMock(wraps=reader.rollback)
+
+    async def weaker_isolation(statement: object) -> object:
+        assert str(statement) == "SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY"
+        result = await execute(text("SET TRANSACTION ISOLATION LEVEL READ COMMITTED, READ ONLY"))
+        assert await reader.scalar(text("SHOW transaction_read_only")) == "on"
+        assert await reader.scalar(text("SHOW transaction_isolation")) == "read committed"
+        return result
+
+    with monkeypatch.context() as patch:
+        patch.setattr(reader, "execute", weaker_isolation)
+        patch.setattr(reader, "rollback", rollback)
+        with pytest.raises(RuntimeError, match="Не подтверждён единый снимок"):
+            async with kpi.snapshot(reader):
+                pytest.fail("Выгрузка получила снимок с неверной изоляцией")
+        rollback.assert_awaited_once_with()
+        assert not reader.in_transaction()
+    async with kpi.snapshot(reader) as active:
+        assert await active.scalar(text("SHOW transaction_isolation")) == "repeatable read"
     assert not reader.in_transaction()
 
 

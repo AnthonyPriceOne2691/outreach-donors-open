@@ -246,6 +246,8 @@ def _delivery_issues(
     sent_at: datetime | None,
     stage: Stage | None,
     period: Period,
+    *,
+    created_at: datetime,
 ) -> tuple[Issue, ...]:
     if status != DraftStatus.SENT:
         return (Issue.NOT_SENT,)
@@ -253,7 +255,7 @@ def _delivery_issues(
         return (Issue.MISSING_MESSAGE,)
     if stage != Stage.SALES or answers_reply_id is None or answers_reply_id != reply_id:
         return (Issue.UNVERIFIED_REPLY,)
-    if sent_at is None or sent_at >= period.stop:
+    if sent_at is None or sent_at < created_at or sent_at >= period.stop:
         return (Issue.UNVERIFIED_DELIVERY,)
     return ()
 
@@ -286,7 +288,7 @@ async def _agents(session: AsyncSession, period: Period = DEFAULT_PERIOD) -> lis
     for key, at, status, reply, message, answer, sent, stage in (
         await session.execute(query)
     ).tuples():
-        issues = _delivery_issues(status, reply, message, answer, sent, stage, period)
+        issues = _delivery_issues(status, reply, message, answer, sent, stage, period, created_at=at)
         rows.append(KpiRow(Group.AGENT, key, at, issues=issues))
     return rows
 
