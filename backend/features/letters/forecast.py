@@ -1,7 +1,7 @@
 """Прогноз рассылки этапа — экран «Рассылка»: очередь первых писем, мощность ящиков по дням с
 разгоном, план на дни вперёд, факт за дни назад, ящики и срок очереди.
 
-Только чтение: несколько сгруппированных запросов, дальше — чистый счёт (`forecast_plan.py`).
+После чтения данных расписание строит `forecast_schedule.py`, план дней — `forecast_plan.py`.
 Правила — не свои: мощность — правило экрана «Домены рассылки», а сегодня — фильтр выбора ящика с
 мягкими отказами (`outreach/capacity.py`); очередь — счёт пачки (`LetterRepository.queued_count`);
 добивки — условие прохода добивок (`outreach.repository.followup_pending`), а их часы у доноров и
@@ -22,11 +22,10 @@
 from __future__ import annotations
 
 import logging
-from collections import Counter, defaultdict, deque
+from collections import Counter, defaultdict
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field, replace
-from datetime import UTC, date, datetime, time, timedelta
-from heapq import heapify, heappop, heappush
+from datetime import UTC, date, datetime, timedelta
 from typing import assert_never
 from zoneinfo import ZoneInfo
 
@@ -48,6 +47,7 @@ from backend.features.letters import (
     batch,
     followup_pace,
     followup_window,
+    forecast_schedule,
 )
 from backend.features.letters.chain import FIRST_STEP, MAX_STEPS
 from backend.features.letters.forecast_plan import (
@@ -67,6 +67,11 @@ from backend.features.outreach.repository import DAILY_STEPS, OutreachRepository
 from backend.features.outreach.senders import Warmup, warmup_state
 
 logger = logging.getLogger(__name__)
+
+_StageChains = forecast_schedule._StageChains
+_BoxPlan = forecast_schedule._BoxPlan
+_schedule = forecast_schedule._schedule
+_midnight = forecast_schedule.midnight
 
 #: Начало слов моста, когда письма этапа не уходят вовсе: «…: продажи к почте ещё не подключены».
 WHAT = "Первые письма этапа не уходят"
@@ -155,19 +160,11 @@ async def forecast(
         later=_later(every, domains, stage, first),
         sent=found.sent,
         idle=_idle(found, unread),
-        refused="; ".join(dict.fromkeys(b.refused for b in found.boxes if b.refused)) or None,
+        refused=_refusals(found),
         blocked=await _blocked(session, stage),
     )
     chains = await _chains(session, stage, policy, clock, moment, days)
-    scheduled, followup_at = _schedule(chains, moment, days)
-    if (
-        stage is Stage.SALES
-        and policy.followup_per_sender_per_day is None
-        and policy.followup_gap_min is None
-    ):
-        # Без своих значений сохраняем дневной план по срокам и окну первых писем.
-        # Ближайшее время ящика учитывает фактическую паузу отдельно.
-        scheduled = Chains(chains.due, chains.cap, chains.sent)
+    scheduled, followup_at = forecast_schedule.for_stage(chains, moment, days, stage, policy)
     supply = Supply(queued, answers.extra, sum((answers.stuck or {}).values()))
     planned, eta = plan(moment, days, clock, boxes, supply, scheduled)
     by_day = await _sent_by_day(session, stage, _midnight(first_day - timedelta(days=back)))
@@ -192,20 +189,11 @@ async def forecast(
     )
 
 
-def _midnight(day: date) -> datetime:
-    return datetime.combine(day, time.min, tzinfo=UTC)
+def _refusals(found: Today) -> str | None:
+    return "; ".join(dict.fromkeys(box.refused for box in found.boxes if box.refused)) or None
 
 
 type _Batch = tuple[datetime, int | None, int]
-
-
-@dataclass(frozen=True, slots=True, kw_only=True)
-class _StageChains(Chains):
-    """Сроки внутри дня и фактический конец паузы ящика на момент прогноза."""
-
-    arrivals: Mapping[int, Sequence[tuple[datetime, int]]]
-    busy: Mapping[int, datetime]
-    recent: Mapping[int, Sequence[datetime]]
 
 
 async def _chains(
@@ -246,88 +234,6 @@ async def _chains(
         busy=busy,
         recent=await followup_caps.hourly_history(session, moment, set(by_box)),
     )
-
-
-@dataclass(slots=True)
-class _BoxPlan:
-    """Сроки добивок, конец паузы и скользящий час одного ящика Продаж."""
-
-    ready: datetime
-    recent: deque[datetime]
-    pending: list[tuple[datetime, int]]
-    first: datetime | None = None
-
-    def __post_init__(self) -> None:
-        heapify(self.pending)
-
-    def take(self, start: datetime, end: datetime, gap: timedelta, room: int | None) -> int:
-        """Разместить добивки в окне с тем же часовым переносом, что у followup_pace.waits."""
-        taken = 0
-        while self.pending and (room is None or taken < room):
-            due, count = self.pending[0]
-            at = max(start, due, self.ready)
-            if at >= end:
-                break
-            heappop(self.pending)
-            # Ровно час назад письмо ещё входит в счёт this_hour_of.
-            while self.recent and self.recent[0] < at - followup_caps.HOUR:
-                self.recent.popleft()
-            if len(self.recent) >= cfg.FOLLOWUP_PER_SENDER_PER_HOUR:
-                # Позднейший срок может освободиться раньше отложенной попытки.
-                heappush(self.pending, (at + followup_pace.POSTPONE, count))
-                continue
-            if self.first is None:
-                self.first = at
-            self.recent.append(at)
-            self.ready = at + gap
-            taken += 1
-            if count > 1:
-                heappush(self.pending, (due, count - 1))
-        return taken
-
-
-def _schedule(chains: Chains, now: datetime, days: int) -> tuple[Chains, dict[int, datetime]]:
-    """Разложить добивки Продаж по доступным минутам ящика с переносом между днями.
-
-    Последнее известное письмо задаёт точную паузу прохода. У будущих писем ещё нет
-    номера для разброса, поэтому после них прогноз использует среднюю паузу этапа.
-    """
-    if not isinstance(chains, _StageChains):
-        return chains, {}
-    if cfg.FOLLOWUP_PER_SENDER_PER_HOUR <= 0:
-        return Chains(cap=chains.cap, sent=chains.sent, clock=chains.clock), {}
-    clock = chains.clock
-    if clock is None or not chains.due or (clock.window is not None and clock.zone is None):
-        return chains, {}
-    gap = timedelta(0) if clock.pace is None else clock.pace.gap
-    boxes = {
-        box: _BoxPlan(
-            ready=chains.busy.get(box, now),
-            recent=deque(chains.recent.get(box, ())),
-            pending=list(batches),
-        )
-        for box, batches in chains.arrivals.items()
-    }
-    scheduled: dict[date, Counter[int | None]] = {}
-    for offset in range(days):
-        day = now.date() + timedelta(days=offset)
-        going: Counter[int | None] = Counter()
-        scheduled[day] = going
-        # Срок без ящика остаётся в дневном счёте Chains без точного времени.
-        if missing := chains.due.get(day, {}).get(None, 0):
-            going[None] = missing
-        span = capacity.span_of(clock.window, clock.zone, day, now)
-        if span.closed is not None:
-            continue
-        start = span.start or max(now, _midnight(day))
-        end = span.end or _midnight(day + timedelta(days=1))
-        for box, lane in boxes.items():
-            room = chains.room(box, today=offset == 0)
-            if taken := lane.take(start, end, gap, room):
-                going[box] = taken
-    first = {box: lane.first for box, lane in boxes.items() if lane.first is not None}
-    # Паузы и часовой предел уже учтены. Суточный предел и окно остаются в плане.
-    return Chains(scheduled, chains.cap, chains.sent, replace(clock, pace=None)), first
 
 
 def _chain_clock(stage: Stage, clock: Clock, gap_min: int | None = None) -> Clock:
@@ -419,12 +325,10 @@ class _Answers:
 async def _answers(
     session: AsyncSession, stage: Stage, policy: stages.MailPolicy, now: datetime
 ) -> _Answers:
-    """Ответы модуля этапа прогнозу. У продаж — мостом (`core/stage_forecast.py`): сколько первых
-    писем ещё напишет сборка, пояс получателей очереди (только при окне, `capacity.queue_zone`) и
-    письма, которые не уйдут, пока их не поправят. У доноров и рекламодателей очередь собирает
-    человек; пояс получателей — только когда очередь уходит сама и у её прохода есть окно
-    (`autosend_window.queue_zone`); не уйдут, пока их не поправят, письма, оставшиеся шаблоном
-    (`_templated`)."""
+    """Запас сборки, пояс очереди и препятствия отправке. Продажи отвечают через мост.
+    У доноров и рекламодателей очередь собирает человек, шаблоны остаются до правки.
+    Пояс нужен только при действующем окне получателя.
+    """
     match stage:
         case Stage.DONORS | Stage.ADVERTISERS:
             return _Answers(
