@@ -127,6 +127,21 @@ class _UnreadableItems(list[Any]):
     """Нарушена структура ответа готовой задачи. Позиций для обхода нет."""
 
 
+def _ranked_url(item: dict[str, Any]) -> tuple[str, int] | None:
+    """Проверить адрес и положительный номер позиции до разбора редиректа."""
+    raw, position = item.get("url"), item.get("rank_absolute")
+    if not isinstance(raw, str) or not raw.strip():
+        return None
+    if not isinstance(position, int) or isinstance(position, bool) or position < 1:
+        return None
+    return raw, position
+
+
+def _snippet_text(value: object) -> str | None:
+    """Сохранить непустой текст в исходном написании."""
+    return value if isinstance(value, str) and value.strip() else None
+
+
 def organic_results(items: Sequence[Any], wanted: int, *, skipped: int = 0) -> list[SerpResult]:
     """Органические позиции из ответа.
 
@@ -150,16 +165,11 @@ def organic_results(items: Sequence[Any], wanted: int, *, skipped: int = 0) -> l
             continue
         if item["type"] != "organic":
             continue
-        raw, position = item.get("url"), item.get("rank_absolute")
-        if (
-            not isinstance(raw, str)
-            or not raw.strip()
-            or not isinstance(position, int)
-            or isinstance(position, bool)
-            or position < 1
-        ):
+        ranked = _ranked_url(item)
+        if ranked is None:
             out.unparsed += 1
             continue
+        raw, position = ranked
         url = destination(raw, item.get("breadcrumb"))
         if url is None:
             # Редирект распознан, но адрес сайта скрыт. Предупреждаем о пропуске.
@@ -168,16 +178,12 @@ def organic_results(items: Sequence[Any], wanted: int, *, skipped: int = 0) -> l
         # Заголовок и описание берём здесь же: провайдер отдаёт их в каждой
         # органической позиции, отдельного запроса они не стоят, а без них
         # судья площадки не по чему судить (`donors/publisher_judge.py`).
-        title = item.get("title")
-        description = item.get("description")
         out.append(
             SerpResult(
                 position=position + shift,
                 url=url,
-                title=title if isinstance(title, str) and title.strip() else None,
-                description=(
-                    description if isinstance(description, str) and description.strip() else None
-                ),
+                title=_snippet_text(item.get("title")),
+                description=_snippet_text(item.get("description")),
             )
         )
         if len(out) >= wanted:

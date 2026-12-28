@@ -34,6 +34,7 @@ from backend.features.runs.budget import CapExceededError
 from backend.features.runs.exclusions import ExclusionReason, counts
 from backend.features.serp.protocol import (
     SerpProvider,
+    SerpResult,
     SerpRows,
     SerpWatch,
     distinct_keywords,
@@ -283,6 +284,41 @@ class RunPlan:
         return counts(self.excluded)
 
 
+@dataclass(slots=True)
+class _SearchResults:
+    """Позиции и счётчики одной покупки в порядке ответа источника."""
+
+    best_positions: dict[str, int] = field(default_factory=dict)
+    texts: dict[str, SerpText] = field(default_factory=dict)
+    found_by: dict[str, list[str]] = field(default_factory=dict)
+    results: int = 0
+    dropped: int = 0
+    empty: list[str] = field(default_factory=list)
+    unparsed: int = 0
+
+    def add_keyword(self, keyword: str, rows: list[SerpResult], refused: set[str]) -> None:
+        errors = rows.unparsed if isinstance(rows, SerpRows) else 0
+        self.unparsed += errors
+        if not rows and not errors and keyword_key(keyword) not in refused:
+            self.empty.append(keyword)
+        for row in rows:
+            self._add_row(keyword, row)
+
+    def _add_row(self, keyword: str, row: SerpResult) -> None:
+        self.results += 1
+        host = normalize_host(row.url)
+        if not host:
+            self.dropped += 1
+            return
+        keys = self.found_by.setdefault(host, [])
+        if keyword not in keys:
+            keys.append(keyword)
+        # Лучшая позиция может прийти позже. При равенстве оставляем первую страницу.
+        if host not in self.best_positions or row.position < self.best_positions[host]:
+            self.best_positions[host] = row.position
+            self.texts[host] = SerpText(url=row.url, title=row.title, description=row.description)
+
+
 # Накопительный счётчик принадлежит экземпляру источника. Блокировка живёт,
 # пока есть покупатель или ожидающие его прогоны, и не удерживает сам источник.
 _purchase_locks: WeakValueDictionary[int, asyncio.Lock] = WeakValueDictionary()
@@ -319,46 +355,22 @@ async def gather_candidates(
     answered = {keyword_key(key) for key in answer}
     missing_refusals = [key for key in refused_keys if keyword_key(key) not in answered]
 
-    best_positions: dict[str, int] = {}
-    texts: dict[str, SerpText] = {}
-    found_by: dict[str, list[str]] = {}
-    results = 0
-    dropped = 0
-    empty: list[str] = []
-    unparsed = 0
-
+    collected = _SearchResults()
     for keyword, rows in answer.items():
-        errors = rows.unparsed if isinstance(rows, SerpRows) else 0
-        unparsed += errors
-        if not rows and not errors and keyword_key(keyword) not in refused:
-            empty.append(keyword)
-        for row in rows:
-            results += 1
-            host = normalize_host(row.url)
-            if not host:
-                dropped += 1
-                continue
-            keys = found_by.setdefault(host, [])
-            if keyword not in keys:
-                keys.append(keyword)
-            # Верхняя позиция может прийти позже, в том числе по другому ключу.
-            # При равенстве сохраняем первую страницу и порядок появления доменов.
-            if host not in best_positions or row.position < best_positions[host]:
-                best_positions[host] = row.position
-                texts[host] = SerpText(url=row.url, title=row.title, description=row.description)
+        collected.add_keyword(keyword, rows, refused)
 
     return Candidates(
-        hosts=list(best_positions),
+        hosts=list(collected.best_positions),
         keywords=len(answer) + len(missing_refusals),
-        results=results,
-        empty_keywords=empty,
+        results=collected.results,
+        empty_keywords=collected.empty,
         refused_keywords=refused_keys,
-        unparsed_results=unparsed,
+        unparsed_results=collected.unparsed,
         lost_keywords=[key for key in _lost(keywords, answer) if keyword_key(key) not in refused],
-        dropped=dropped,
+        dropped=collected.dropped,
         cost_usd=cost,
-        texts=texts,
-        found_by=found_by,
+        texts=collected.texts,
+        found_by=collected.found_by,
     )
 
 

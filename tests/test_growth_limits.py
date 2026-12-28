@@ -13,6 +13,8 @@ LIMITS = {
     "backend/features/replies/lead_auto.py": 5,
     "backend/features/crawl/judge_normalize.py": 10,
     "backend/features/crawl/judge_pass.py": 12,
+    "backend/features/runs/planning.py": 7,
+    "backend/features/serp/dataforseo_answers.py": 13,
 }
 
 
