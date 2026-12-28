@@ -264,9 +264,9 @@ async def _return_dns_letters(factory: async_sessionmaker[Any]) -> None:
     """Письма, отбитые молчащим DNS получателя, — обратно в работу. Модуль отправки — лениво, как
     у очереди писем: разбор живёт в тесном пределе памяти. Упавший возврат — строка журнала, а не
     неудача разбора: прогоны и обходы он не задевает, следующий проход повторит."""
-    if not DNS_RETURN.due():
-        return
     try:
+        if not DNS_RETURN.due():
+            return
         from backend.features.letters import dns_return  # noqa: PLC0415 — лениво, см. выше
 
         async with factory() as session:
@@ -359,11 +359,12 @@ async def feed_backlog() -> None:
 async def retry_handoffs() -> None:
     """Проход повторов передачи лидов продаж, затем — сделок лидов рекламодателей в Kommo. Импорт
     модулей — здесь, а не при загрузке процесса: упадёт он — упадёт этот цикл, а не весь разбор.
-    Сбой прохода продаж повтор сделок рекламодателей не держит: он идёт и тогда."""
+    При сбое импорта или самого прохода продаж повтор сделок рекламодателей всё равно идёт."""
     from backend.features.lead_kommo.jobs import retry_pass as lead_kommo_pass  # noqa: PLC0415
-    from backend.features.sales.handoff_jobs import retry_pass  # noqa: PLC0415 — лениво
 
     try:
+        from backend.features.sales.handoff_jobs import retry_pass  # noqa: PLC0415 — лениво
+
         await retry_pass()
     finally:
         await lead_kommo_pass()
