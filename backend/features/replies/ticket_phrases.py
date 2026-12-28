@@ -370,13 +370,13 @@ CHAT_RATING_RE = compiled(CHAT_RATING)
 FIRST_PERSON_RE = re.compile(r"\bI\b|(?i:\b(?:ich|je|ik|eu|io|yo|я)\b|\bj['’])")
 
 # Номер заказа не подтверждает регистрацию обращения.
-_ORDER_NUMBER_RE = re.compile(
+ORDER_NUMBER_RE = re.compile(
     r"\b(?:order|bestellung|bestellnummer|commande|pedido|ordine|bestelling|"
     r"ordernummer|zamówieni[ae]|заказ[а]?)\s*(?:no\.?|nr\.?|id|number|номер)?"
     r"\s*[:№#-]*\s*\d{3,}\b",
     re.I,
 )
-_COLLEAGUE_RE = re.compile(
+COLLEAGUE_RE = re.compile(
     r"\b(?:colleagues?|kolleg(?:e|en|in|innen)|collègues?|compañer[oa]s?|"
     r"colleg[ahoie]+|colegas?|collega(?:['’]s)?|koleg\w*|koleż\w*|коллег\w*)\b",
     re.I,
@@ -390,19 +390,19 @@ _RATING_OPTION_RE = re.compile(
 )
 _PARTS_RE = re.compile(r"(?<=[.!])\s+|\n{2,}")
 _SALUTATION_RE = re.compile(r"^(?:dear\s+\w+|hello|hi),\s+", re.I)
-_PROMISE_START_RE = re.compile(
+PROMISE_START_RE = re.compile(
     r"(?:(?:and|und|et|y|e|en|i|и)(?:\s+|\Z))?(?:we(?:['’]ll|\s+will)?|will|our\s+team\s+will|"
     r"wir\s+werden|nous\s+vous|le|wij\s+zullen|nemen|мы|to\s+an\s+agent\s+who\s+will|"
     r"(?:once\s+you\s+share\s+these\s+details,\s+)?team\s+will"
     r"(?:\s+review\s+your\s+request\s+and)?)?",
     re.I,
 )
-_PROMISE_END_RE = re.compile(
+PROMISE_END_RE = re.compile(
     r"(?:hours?|days?|weeks?|heures?|horas?|ore|час(?:а|ов)?|дн(?:я|ей)|"
     r"godzin(?:y|ę)?|met\s+u\s+op|to\s+możliwe)?",
     re.I,
 )
-_GREETING_RE = re.compile(
+GREETING_RE = re.compile(
     r"(?:hello|hi|dear\s+\w+|thanks?\s+for\s+writing\s+in|"
     r"(?:thanks|thank\s+you)\s+for\s+contacting\s+(?:us|(?:[\w-]+\s+){0,4}(?:support|help\s+desk))|"
     r"vielen\s+dank|bonjour|hola|gentile\s+cliente|"
@@ -410,7 +410,7 @@ _GREETING_RE = re.compile(
     r"welcome\s+to\s+\w+,\s+and)[,.! ]*",
     re.I,
 )
-_SERVICE_FOLLOWUP_RE = re.compile(
+SERVICE_FOLLOWUP_RE = re.compile(
     r"(?:you\s+will\s+be\s+notified(?:\s+via\s+email)?(?:\s+once\s+an\s+agent\s+responds)?|"
     r"если\s+предложение\s+заинтересует,?\s+с\s+вами\s+свяжутся|"
     r"your\s+enquiry\s+is\s+important\s+to\s+us|thank\s+you\s+for\s+your\s+email|"
@@ -421,7 +421,7 @@ _SERVICE_FOLLOWUP_RE = re.compile(
     r"\s+is\s+(?:one|\d+)\s+(?:business\s+)?(?:days?|hours?))",
     re.I,
 )
-_RECEIPT_TAIL_RE = re.compile(
+RECEIPT_TAIL_RE = re.compile(
     r"(?:and\s+a\s+ticket\s+was\s+opened|y\s+será\s+atendida|e\s+retornaremos|"
     r"в\s+нужный\s+отдел|и\s+зарегистрировано\s+под\s+номером\s+\d+|"
     r"ответ\s+прид[её]т\s+в\s+ближайшее\s+время|"
@@ -431,59 +431,22 @@ _RECEIPT_TAIL_RE = re.compile(
 )
 
 
-def numbered_receipt(subject: str, body: str) -> bool:
-    """Проверяем номер вне реквизитов заказа, сохраняя исходную тему письма."""
-    if not TICKET_RECEIPT_RE.search(body):
-        return False
-    return any(TICKET_NUMBER_RE.search(_ORDER_NUMBER_RE.sub("", part)) for part in (subject, body))
+def has_ticket_number(text: str) -> bool:
+    """Ищем номер заявки вне реквизитов заказа."""
+    return TICKET_NUMBER_RE.search(ORDER_NUMBER_RE.sub("", text)) is not None
 
 
-def personal_context(body: str) -> bool:
-    """Вопрос или передача коллеге важнее совпадения со сроком ответа службы."""
-    text = _WEB_LINK_RE.sub("", body)
-    return bool(FIRST_PERSON_RE.search(text) or _COLLEAGUE_RE.search(text) or "?" in text)
+def without_links(body: str) -> str:
+    return _WEB_LINK_RE.sub("", body)
 
 
-def _service_part(part: str) -> bool:
-    """Отдельная содержательная фраза не должна исчезнуть за номером заявки."""
-    text = part.strip(" \t\r\n\u200b.!")
-    if not text or _GREETING_RE.fullmatch(_SALUTATION_RE.sub("", text)):
-        return True
-    return _service_content(text)
+def receipt_parts(body: str) -> list[str]:
+    """Убираем варианты оценки вместе со ссылками до разделения на фразы."""
+    return _PARTS_RE.split(without_links(_RATING_OPTION_RE.sub("", body)))
 
 
-def _service_content(text: str) -> bool:
-    receipt = TICKET_RECEIPT_RE.search(text)
-    if receipt is None:
-        return bool(_SERVICE_FOLLOWUP_RE.fullmatch(text) or _service_tail(text))
-    before = text[: receipt.start()].strip(" ,;:\t\r\n")
-    after = text[receipt.end() :].strip(" ,;:\t\r\n")
-    return (not before or bool(_GREETING_RE.fullmatch(before))) and _service_tail(after)
-
-
-def _service_tail(tail: str) -> bool:
-    """После подтверждения допустимы только служебные уточнения и обещание ответа."""
-    if not tail or _RECEIPT_TAIL_RE.fullmatch(tail):
-        return True
-    return bool(TICKET_NUMBER_RE.fullmatch(tail) or _promise_only(tail))
-
-
-def _promise_only(text: str) -> bool:
-    """Проверяем слова до и после обещания, включая единицу измерения срока."""
-    promise = ANSWER_LATER_RE.search(text)
-    if promise is None:
-        return False
-    before = SERVICE_TEAM_RE.sub("team", text[: promise.start()].strip())
-    after = text[promise.end() :].strip()
-    return bool(_PROMISE_START_RE.fullmatch(before) and _PROMISE_END_RE.fullmatch(after))
-
-
-def receipt_only(body: str) -> bool:
-    """Номер и подтверждение не перекрывают личный ответ в том же диалоге."""
-    if personal_context(body) or _ORDER_NUMBER_RE.search(body):
-        return False
-    text = _WEB_LINK_RE.sub("", _RATING_OPTION_RE.sub("", body))
-    return all(_service_part(part) for part in _PARTS_RE.split(text))
+def without_salutation(text: str) -> str:
+    return _SALUTATION_RE.sub("", text)
 
 
 def standalone_rating(body: str) -> bool:

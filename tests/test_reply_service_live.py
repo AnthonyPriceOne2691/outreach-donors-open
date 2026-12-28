@@ -6,6 +6,7 @@ import pytest
 from backend.features.core.domain import ReplyKind, Stage
 from backend.features.replies import classify, outcome, phrases
 from backend.features.replies.inbound import Incoming
+from scripts.complexity import ROOT, measure_file
 
 # Приём, вопрос, собственное дополнение, заказ, передача, срок, оценка, короткий ответ.
 EXAMPLES = {
@@ -126,6 +127,13 @@ def _cases(lang: str) -> tuple[tuple[str, str], ...]:
         (ticket, f"{short}\n\n> {receipt}\n> {promise}"),
         (ticket, f"{own}\n{receipt}"),
     )
+
+
+@pytest.mark.parametrize("filename,limit", [("classify.py", 8), ("ticket_phrases.py", 1)])
+def test_reply_function_complexity(filename: str, limit: int) -> None:
+    """Максимумы функций по штатной метрике на основе ad4ca3dcdf96."""
+    metrics = measure_file(ROOT / "backend" / "features" / "replies" / filename)
+    assert metrics.complexity <= limit, metrics
 
 
 def test_live_matrix_covers_every_language() -> None:
