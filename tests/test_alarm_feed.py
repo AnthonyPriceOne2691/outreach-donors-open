@@ -31,6 +31,8 @@ from backend.features.ops.alarms import Alarm, Kind, cause, no_cause
 from backend.features.sales.agent import notify
 from backend.shared import alerts
 from backend.workers import reaper
+from redis.exceptions import ConnectionError as RedisConnectionError
+from redis.exceptions import WatchError
 from tests.test_mail_watch_seams import GONE, QUIET, TOLD, FakePipeline, FakeRedis
 
 CHAT = "made-up-chat-1"
@@ -853,6 +855,82 @@ async def test_unknown_delivery_requires_review_after_expiry(
     assert len(bot_requests) == before
     assert told_redis.hashes == snapshot
     assert restarted.told == ({SERP.code: SERP.title} if closing else {})
+
+
+@pytest.mark.parametrize("replacing", [False, True], ids=["free", "expired"])
+async def test_neighbor_watch_conflict_allows_fresh_claim(
+    told_redis: FakeRedis,
+    bot_requests: BotRequests,
+    monkeypatch: pytest.MonkeyPatch,
+    *,
+    replacing: bool,
+) -> None:
+    """Сосед изменил поле между WATCH и EXEC. Та же лента должна продолжить работу."""
+    feed = Feed()
+    pending = alarm_feed.pending_key()
+    start = alarm_feed.wall_clock()
+    duration = timedelta(seconds=alarm_redis.RESERVATION_SEC)
+    neighbor = alarm_redis.reservation("b" * 32, start)
+    previous = alarm_redis.reservation("a" * 32, start - duration)
+    if replacing:
+        told_redis.hashes[pending] = {SERP.code: previous}
+    execute = FakePipeline.execute
+
+    def change_neighbor(pipe: FakePipeline) -> list[object]:
+        assert pipe.claim is not None
+        assert pipe.claim[1] == SERP.code
+        assert pending in pipe.watched
+        pipe.redis.hashes.setdefault(pending, {})[QUIET.code] = neighbor
+        return execute(pipe)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(FakePipeline, "execute", change_neighbor)
+        await feed.tell([SERP])
+    assert bot_requests == []
+    assert told_redis.claims == []
+    assert len(told_redis.prepared) == 1
+    assert feed.uncertain == {}
+    assert feed.told == {}
+    assert feed.notes == {}
+    assert told_redis.hashes[pending][QUIET.code] == neighbor
+    assert told_redis.hashes[pending].get(SERP.code) == (previous if replacing else None)
+    assert f"{pending}:sending" not in told_redis.hashes
+
+    monkeypatch.setattr(alarm_feed, "wall_clock", lambda: start + duration)
+    await feed.tell([SERP])
+    await feed.tell([SERP])
+    await _restarted(feed).tell([SERP])
+    assert len(told_redis.prepared) == 2
+    assert told_redis.prepared[0][1] != told_redis.prepared[1][1]
+    assert told_redis.claims == [told_redis.prepared[1]]
+    assert len(bot_requests) == 1
+    assert bot_requests[0][1] == {QUIET.code: neighbor, SERP.code: told_redis.claims[0][1]}
+    assert told_redis.hashes[pending] == {QUIET.code: neighbor}
+    assert f"{pending}:sending" not in told_redis.hashes
+    assert told_redis.hashes[alarm_feed.told_key()] == {SERP.code: SERP.title}
+    assert feed.uncertain == {}
+
+
+@pytest.mark.parametrize("applied", [True, False], ids=["written", "not-written"])
+async def test_connection_loss_wrapped_in_watch_error_stops_retries(
+    told_redis: FakeRedis,
+    bot_requests: BotRequests,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+    *,
+    applied: bool,
+) -> None:
+    """Обрыв при исполнении под WATCH сохраняет неопределённость записи."""
+    execute = FakePipeline.execute
+
+    def lose_reply(pipe: FakePipeline) -> list[object]:
+        try:
+            return execute(pipe)
+        except RedisConnectionError as exc:
+            raise WatchError("Обрыв соединения под WATCH") from exc
+
+    monkeypatch.setattr(FakePipeline, "execute", lose_reply)
+    await _check_lost_reply(told_redis, bot_requests, caplog, applied=applied)
 
 
 async def test_changed_owner_before_send_blocks_old_worker(

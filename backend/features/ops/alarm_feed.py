@@ -227,23 +227,9 @@ class Feed:
             if code in self._release:
                 continue
             if code not in self.uncertain:
-                now = wall_clock()
-                owner = alarm_redis.reservation(uuid4().hex, now)
-                result = _store(self.name).claim(
-                    code, owner, known_here=code in self.told, closing=closing, now=now
-                )
-                if result is _Claim.CONFIRMED:
+                owner = self._claim_one(code, closing=closing)
+                if owner is not None:
                     allowed[code] = owner
-                elif result is _Claim.REFUSED:
-                    logger.warning(
-                        "лента тревог: резерв не записан, отправка отложена до нового "
-                        "подтверждения (попытка %s)",
-                        owner,
-                    )
-                elif result is _Claim.UNKNOWN:
-                    self.uncertain[code] = owner
-                elif result is _Claim.REVIEW:
-                    self.uncertain[code] = "sending"
             if self.uncertain.get(code) == "sending":
                 logger.warning(
                     "лента тревог: исход отправки для %s неизвестен, нужна сверка",
@@ -258,6 +244,27 @@ class Feed:
                     self.uncertain[code],
                 )
         return allowed
+
+    def _claim_one(self, code: str, *, closing: bool) -> str | None:
+        """Вернуть владельца только после подтверждения резерва конкретного кода."""
+        now = wall_clock()
+        owner = alarm_redis.reservation(uuid4().hex, now)
+        result = _store(self.name).claim(
+            code, owner, known_here=code in self.told, closing=closing, now=now
+        )
+        if result is _Claim.CONFIRMED:
+            return owner
+        if result is _Claim.REFUSED:
+            logger.warning(
+                "лента тревог: резерв не записан, отправка отложена до нового "
+                "подтверждения (попытка %s)",
+                owner,
+            )
+        elif result is _Claim.UNKNOWN:
+            self.uncertain[code] = owner
+        elif result is _Claim.REVIEW:
+            self.uncertain[code] = "sending"
+        return None
 
     async def _deliver(self, text: str, reserved: Mapping[str, str]) -> bool | None:
         """None оставляет резерв до истечения подготовки или сверки отправки."""

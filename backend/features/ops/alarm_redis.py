@@ -54,6 +54,31 @@ class Claim(Enum):
     REVIEW = auto()
 
 
+def _reservation_state(held: object, sending: object, now: datetime) -> Claim | None:
+    """Разрешить захват свободного кода или замену истёкшей подготовки."""
+    if sending is not None:
+        if held is None or sending != held or expired(sending, now):
+            return Claim.REVIEW
+        return Claim.BUSY
+    if held is not None and not expired(held, now):
+        return Claim.BUSY
+    return None
+
+
+def _claim_failure(exc: RedisError, *, executing: bool) -> Claim:
+    """Отличить отмену транзакции от потери ответа при её исполнении."""
+    if isinstance(exc, ExecAbortError):
+        logger.warning("лента тревог: резерв Redis, отмена EXEC (%s)", type(exc).__name__)
+        return Claim.REFUSED
+    # Клиент Redis может обернуть обрыв соединения под WATCH в WatchError.
+    if isinstance(exc, WatchError) and exc.__cause__ is None and exc.__context__ is None:
+        logger.warning("лента тревог: конфликт WATCH при захвате резерва")
+        return Claim.REFUSED
+    step = "EXEC" if executing else "подготовка"
+    logger.warning("лента тревог: резерв Redis, %s (%s)", step, type(exc).__name__)
+    return Claim.UNKNOWN if executing else Claim.REFUSED
+
+
 @dataclass(frozen=True, slots=True)
 class Note:
     """Начало тревоги, её род и имя для сообщения о завершении."""
@@ -101,12 +126,9 @@ class Store:
                     pipe.watch(self.key, self.escalated, self.pending, self.sending)
                     held = pipe.hget(self.pending, code)
                     sending = pipe.hget(self.sending, code)
-                    if sending is not None:
-                        if held is None or sending != held or expired(sending, now):
-                            return Claim.REVIEW
-                        return Claim.BUSY
-                    if held is not None and not expired(held, now):
-                        return Claim.BUSY
+                    blocked = _reservation_state(held, sending, now)
+                    if blocked is not None:
+                        return blocked
                     known = pipe.hget(self.key, code)
                     if (known is not None) != known_here:
                         return Claim.BUSY
@@ -127,13 +149,8 @@ class Store:
                         if not isinstance(reply, list) or reply[:1] != [1]:
                             return Claim.UNKNOWN
                         reply = reply[1:]
-        except ExecAbortError as exc:
-            logger.warning("лента тревог: резерв Redis, отмена EXEC (%s)", type(exc).__name__)
-            return Claim.REFUSED
         except RedisError as exc:
-            step = "EXEC" if executing else "подготовка"
-            logger.warning("лента тревог: резерв Redis, %s (%s)", step, type(exc).__name__)
-            return Claim.UNKNOWN if executing else Claim.REFUSED
+            return _claim_failure(exc, executing=executing)
         return _claim_result(reply, owner)
 
     def begin_send(self, owners: Mapping[str, str], now: datetime) -> bool:
@@ -157,7 +174,8 @@ class Store:
                     reply = pipe.execute()
         except RedisError as exc:
             logger.warning(
-                "лента тревог: начало отправки не подтверждено (%s)", type(exc).__name__
+                "лента тревог: начало отправки не подтверждено (%s)",
+                type(exc).__name__,
             )
             return False
         if not isinstance(reply, list) or len(reply) != len(owners) + 1:
