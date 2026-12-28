@@ -315,6 +315,93 @@ async def test_d03_known_non_delivery_can_retry(case: _Case) -> None:
         assert saved.due_at is None
 
 
+async def test_d03_second_lost_ack_survives_rollback_and_restart(case: _Case) -> None:
+    row_id = await case.hand()
+    gateway = case.gateway.create_complex_lead
+    gateway.side_effect = [
+        KommoUnavailableError("Соединение не установлено"),
+        KommoUnconfirmedError("Ответ второй попытки потерян"),
+    ]
+    first = await jobs.run(row_id)
+    assert first["state"] == handoff.State.RETRY.value
+    gateway.assert_awaited_once()
+    case.alert.assert_awaited_once()
+    async with case.factory() as fresh:
+        row = (await fresh.scalars(select(LeadKommoModel))).one()
+        assert row.id == row_id
+        assert row.attempts == 1
+        assert row.claimed_at is None
+        assert row.due_at is not None
+        retry_at = row.due_at
+    assert await jobs.retry_pass(now=retry_at) == [row_id]
+    assert case.queued == [row_id, row_id]
+
+    failure = _CommitError("Авария фиксации второго результата")
+    async with case.factory() as worker, case.factory() as observer:
+        observer_pid = await observer.scalar(select(func.pg_backend_pid()))
+        assert isinstance(observer_pid, int)
+
+        def interrupt(db: Session) -> None:
+            if gateway.await_count == 1:
+                return
+            assert gateway.await_count == 2
+            db.flush()
+            assert db.scalar(select(func.pg_backend_pid())) != observer_pid
+            pending = db.get(LeadKommoModel, row_id, populate_existing=True)
+            assert pending is not None
+            assert pending.state == handoff.State.UNCONFIRMED.value
+            assert pending.attempts == 2
+            assert pending.claimed_at is None
+            assert pending.last_error is not None
+            assert "Ответ второй попытки потерян" in pending.last_error
+            raise failure
+
+        event.listen(worker.sync_session, "before_commit", interrupt)
+        try:
+            with pytest.raises(_CommitError) as caught:
+                await handoff.process(worker, row_id, case.gateway, case.alert, now=retry_at)
+            assert caught.value is failure
+        finally:
+            event.remove(worker.sync_session, "before_commit", interrupt)
+        assert not worker.in_transaction()
+        saved = await observer.get(LeadKommoModel, row_id, with_for_update={"nowait": True})
+        assert saved is not None
+        assert saved.state == handoff.State.UNCONFIRMED.value
+        assert saved.attempts == 2
+        assert saved.claimed_at == retry_at
+        assert saved.due_at is None
+        assert saved.done_at is None
+        assert saved.kommo_lead_id is None
+    assert gateway.await_count == 2
+    case.alert.assert_awaited_once()
+
+    restarted = await jobs.run(row_id)
+    assert restarted["state"] == handoff.State.UNCONFIRMED.value
+    assert restarted["kommo_lead_id"] is None
+    later = retry_at + timedelta(seconds=handoff.sales_cfg.HANDOFF_CLAIM_SEC + 1)
+    assert await jobs.retry_pass(now=later) == []
+    async with case.factory() as fresh:
+        reply = await fresh.get(ReplyModel, case.reply_id)
+        assert reply is not None
+        sent = await lead_kommo_api.send_again(fresh, reply, by="оператор")
+        assert not sent.moved
+        assert sent.code == handoff.State.UNCONFIRMED.value
+        assert await handoff.due(fresh, now=later) == []
+        replay = await handoff.process(fresh, row_id, case.gateway, case.alert, now=later)
+        assert replay["state"] == handoff.State.UNCONFIRMED.value
+    async with case.factory() as check:
+        stored = (await check.scalars(select(LeadKommoModel))).one()
+        assert (stored.id, stored.reply_id) == (row_id, case.reply_id)
+        assert stored.attempts == 2
+        assert stored.state == handoff.State.UNCONFIRMED.value
+        assert stored.due_at is None
+        assert stored.done_at is None
+        assert stored.kommo_lead_id is None
+    assert case.queued == [row_id, row_id]
+    assert gateway.await_count == 2
+    case.alert.assert_awaited_once()
+
+
 async def _waiting(session: AsyncSession, reply_id: int) -> None:
     reply = (await session.scalars(reply_kind_pass.waiting())).one()
     assert reply.id == reply_id

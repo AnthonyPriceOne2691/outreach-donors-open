@@ -7,18 +7,27 @@
 
 from __future__ import annotations
 
+from contextlib import nullcontext
+from datetime import timedelta
 from typing import Any
+from unittest.mock import AsyncMock, Mock, call
 
+import dns.asyncresolver
+import dns.resolver
 import pytest
 from backend.config import storage
 from backend.features.core.domain import CrawlStatus
 from backend.features.core.models.crawl import CrawlRunModel
 from backend.features.crawl.repository import queue_crawl
 from backend.features.ops import silence
+from backend.features.outreach import domain_day
 from backend.features.outreach.repository import EVERY_STAGE
 from backend.workers import reaper
+from backend.workers.ticker import Pass
 from sqlalchemy import text
 from tests.conftest import TEST_DSN
+from tests.test_domain_day import BEFORE, MIDNIGHT, _Board, _Redis
+from tests.test_domain_set import _domain, _sender
 from tests.test_send_race import committed_sessions
 
 
@@ -123,7 +132,73 @@ def test_main_runs_all_loops(monkeypatch: pytest.MonkeyPatch) -> None:
         "Очередь писем уходит сама",
         "Вид ответа рекламодателя",
         "Письма лиду без человека",
+        "Проверка доменов рассылки",
     ]
+
+
+async def test_scheduled_domains_refresh_once_per_moscow_day(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Два запуска до полуночи дают один проход, после неё читаются оба источника заново."""
+    scheduled: list[Pass] = []
+
+    async def every(interval: float, work: Pass, *, name: str) -> None:
+        if name == "Проверка доменов рассылки":
+            assert interval == reaper.DOMAIN_POLL_SEC
+            assert 0 < interval < 86400
+            scheduled.append(work)
+
+    board = _Board()
+    clock = Mock()
+    clock.now.side_effect = [BEFORE - timedelta(hours=1), BEFORE, MIDNIGHT]
+    resolve = AsyncMock(
+        side_effect=[dns.resolver.NXDOMAIN(), ["127.0.1.2"], dns.resolver.NXDOMAIN()],
+    )
+    monkeypatch.setattr(reaper, "every", every)
+    monkeypatch.setattr(reaper, "datetime", clock)
+    monkeypatch.setattr(reaper, "connection", lambda: nullcontext(_Redis(board)))
+    monkeypatch.setattr(dns.asyncresolver, "resolve", resolve)
+    await reaper._loops()
+    [tick] = scheduled
+    assert tick is reaper.check_domains
+    first = call("mail.example.dbl.spamhaus.org.", "A", lifetime=5.0)
+    added = call("new.example.dbl.spamhaus.org.", "A", lifetime=5.0)
+
+    async with committed_sessions() as factory:
+        async with factory() as session:
+            session.add(_sender(1, "MAIL.example."))
+            await session.commit()
+        await tick()
+        assert resolve.await_args_list == [first]
+        async with factory() as session:
+            session.add(_domain("new.example", paused=True))
+            await session.commit()
+        await tick()
+        assert resolve.await_args_list == [first]
+        await tick()
+        assert resolve.await_args_list == [first, first, added]
+
+    reports = [
+        domain_day.Report.model_validate_json(value)
+        for key, value in board.data.items()
+        if ":result:" in key
+    ]
+    assert [(r.day, r.state, r.domains, r.listed) for r in reports] == [
+        (domain_day.moscow_day(BEFORE), "done", ("mail.example",), ()),
+        (
+            domain_day.moscow_day(MIDNIGHT),
+            "done",
+            ("mail.example", "new.example"),
+            ("mail.example",),
+        ),
+    ]
+
+
+async def test_domain_dns_error_is_not_a_listing(monkeypatch: pytest.MonkeyPatch) -> None:
+    resolve = AsyncMock(return_value=["127.255.255.254"])
+    monkeypatch.setattr(dns.asyncresolver, "resolve", resolve)
+    with pytest.raises(domain_day.DayError, match="DBL"):
+        await reaper._listed_domains(("mail.example",))
 
 
 async def test_reply_kind_pass_waits_for_its_switch(monkeypatch: pytest.MonkeyPatch) -> None:
