@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import os
 import re
 import sys
 from collections.abc import AsyncIterator
@@ -17,8 +18,10 @@ from backend.features.core.domain import DraftStatus, Stage
 from backend.features.sales import kpi_export as kpi
 from backend.features.sales.kpi_export import Group, KpiRow
 from sqlalchemy import text
+from sqlalchemy.engine import make_url
 from sqlalchemy.exc import DBAPIError
 from sqlalchemy.ext.asyncio import AsyncConnection, AsyncSession
+from tests.conftest import TEST_DSN
 
 AT = datetime(2026, 12, 15, tzinfo=UTC)
 TICK = timedelta(microseconds=1)
@@ -346,10 +349,18 @@ async def test_empty_snapshot_reports_all_shortfalls(reader: AsyncSession) -> No
         assert sample.missing == sample.reserve_missing == 10
 
 
-async def _python(args: list[str], source: bytes) -> tuple[int, bytes, bytes]:
+def _child_env(dsn: str) -> dict[str, str]:
+    """Движок читает адрес при импорте, поэтому задаём его до запуска Python."""
+    env = {k: v for k, v in os.environ.items() if k.upper() not in {"DSN", "TEST_DSN"}}
+    env.update(DSN=dsn, TEST_DSN=dsn)
+    return env
+
+
+async def _python(args: list[str], source: bytes, *, dsn: str) -> tuple[int, bytes, bytes]:
     process = await asyncio.create_subprocess_exec(
         sys.executable,
         *args,
+        env=_child_env(dsn),
         stdin=asyncio.subprocess.PIPE,
         stdout=asyncio.subprocess.PIPE,
         stderr=asyncio.subprocess.PIPE,
@@ -364,12 +375,10 @@ async def _python(args: list[str], source: bytes) -> tuple[int, bytes, bytes]:
     return process.returncode, stdout, stderr
 
 
-async def test_cli_from_stdin(session: AsyncSession) -> None:
-    # Сначала сверяем адрес тестового стенда без соединения и без вывода реквизитов.
-    bind = session.bind
-    assert bind is not None
-    test_engine = bind.engine if isinstance(bind, AsyncConnection) else bind
-    url = test_engine.url
+async def _check_child_database(dsn: str) -> None:
+    # Сверяем адрес без соединения и без вывода реквизитов.
+    url = make_url(dsn)
+    assert url.database
     expected = [url.drivername, url.host, url.port, url.database]
     probe = (
         "import json, sys\n"
@@ -378,18 +387,51 @@ async def test_cli_from_stdin(session: AsyncSession) -> None:
         "target = [u.drivername, u.host, u.port, u.database]\n"
         "sys.exit(0 if target == json.load(sys.stdin) else 3)\n"
     )
-    status, _, _ = await _python(["-c", probe], json.dumps(expected).encode())
+    status, _, _ = await _python(["-c", probe], json.dumps(expected).encode(), dsn=dsn)
     assert status == 0, "Подключение дочернего процесса не совпало с тестовым стендом"
+
+
+@pytest.mark.parametrize(
+    "dsn",
+    [
+        "postgresql+asyncpg://first.example:5432/kpi_first_test",
+        "postgresql+asyncpg://second.example:5544/kpi_second_test",
+    ],
+    ids=["first", "second"],
+)
+async def test_child_uses_passed_dsn(dsn: str, monkeypatch: pytest.MonkeyPatch) -> None:
+    shared = "postgresql+asyncpg://shared.example:5433/shared_test"
+    monkeypatch.setenv("DSN", shared)
+    monkeypatch.setenv("TEST_DSN", shared)
+    await _check_child_database(dsn)
+    assert os.environ["DSN"] == os.environ["TEST_DSN"] == shared
+
+
+async def test_cli_from_stdin(session: AsyncSession) -> None:
+    bind = session.bind
+    assert bind is not None
+    test_engine = bind.engine if isinstance(bind, AsyncConnection) else bind
+    actual = test_engine.url
+    url = make_url(TEST_DSN)
+    assert (actual.drivername, actual.host, actual.port, actual.database) == (
+        url.drivername,
+        url.host,
+        url.port,
+        url.database,
+    )
+    await _check_child_database(TEST_DSN)
     source = await asyncio.to_thread(Path(kpi.__file__).read_bytes)
     args = ["-", "--from", "2026-12-01", "--to", "2026-12-27"]
-    status, stdout, stderr = await _python(args, source)
+    status, stdout, stderr = await _python(args, source, dsn=TEST_DSN)
     assert status == 0
     assert stderr == b""
     payload = json.loads(stdout)
     assert payload["period"] == {"from": "2026-12-01", "to": "2026-12-27"}
     assert [category["code"] for category in payload["categories"]] == [g.value for g in Group]
     assert b"@" not in stdout
-    status, filtered, stderr = await _python([*args, "--exclude", "agent:20,11"], source)
+    status, filtered, stderr = await _python(
+        [*args, "--exclude", "agent:20,11"], source, dsn=TEST_DSN
+    )
     assert status == 0
     assert stderr == b""
     for category in json.loads(filtered)["categories"]:
