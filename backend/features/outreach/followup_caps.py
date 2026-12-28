@@ -27,6 +27,7 @@
 from __future__ import annotations
 
 from datetime import UTC, datetime, time, timedelta
+from typing import cast
 
 from sqlalchemy import ColumnElement, and_, func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -34,56 +35,14 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from backend.config import outreach as cfg
 from backend.features.core.domain import MessageStatus
 from backend.features.core.models.outreach import MessageModel
-from backend.features.letters.chain import FIRST_STEP, MAX_STEPS, RECHECK_STEP
+from backend.features.outreach import hourly_history as hourly
 
-HOUR, DAY = timedelta(hours=1), timedelta(days=1)
-
-
-def chain_followup() -> ColumnElement[bool]:
-    """Добивка цепочки: письмо после первого и до конца цепочки."""
-    return and_(MessageModel.step > FIRST_STEP, MessageModel.step < MAX_STEPS)
-
-
-def in_hourly_lane() -> ColumnElement[bool]:
-    """Письмо в часовом лейне ящика: добивка цепочки или перезапрос цены. Одно правило у прохода
-    добивок (`this_hour_of`) и у перезапроса (`letters/recheck_facts.py`)."""
-    return or_(chain_followup(), MessageModel.step == RECHECK_STEP)
-
-
-async def this_hour_of(session: AsyncSession, sender_id: int, now: datetime) -> int:
-    """Сколько писем часового лейна ушло с этого ящика за последний час.
-
-    Только шаги цепочки: ответ в переписке (`chain.ANSWER_STEP`) — тоже письмо с этого ящика, но
-    не добивка, и считать его здесь значило бы отнимать часовой запас добивок у ящика, где человек
-    ведёт разговор (ревью «Продаж» #162). И перезапрос цены (`chain.RECHECK_STEP`): он уходит
-    пачкой по нажатию и без счёта давал бы всплеск с ящика (проверка 12.10.2026).
-    """
-    total = await session.scalar(
-        select(func.count())
-        .select_from(MessageModel)
-        .where(MessageModel.sender_id == sender_id, in_hourly_lane())
-        .where(MessageModel.sent_at >= now - HOUR)
-    )
-    return int(total or 0)
-
-
-async def hourly_history(
-    session: AsyncSession, now: datetime, boxes: set[int]
-) -> dict[int, list[datetime]]:
-    """Время писем часового счёта для прогноза по тем же условиям, что у this_hour_of."""
-    if not boxes:
-        return {}
-    rows = await session.execute(
-        select(MessageModel.sender_id, MessageModel.sent_at)
-        .where(MessageModel.sender_id.in_(boxes), in_hourly_lane())
-        .where(MessageModel.sent_at >= now - HOUR)
-        .order_by(MessageModel.sent_at)
-    )
-    history: dict[int, list[datetime]] = {}
-    for box, sent_at in rows.tuples():
-        if box is not None and sent_at is not None:
-            history.setdefault(box, []).append(sent_at)
-    return history
+DAY = timedelta(days=1)
+HOUR = hourly.HOUR
+chain_followup = hourly.chain_followup
+in_hourly_lane = hourly.in_hourly_lane
+this_hour_of = hourly.this_hour_of
+hourly_history = hourly.hourly_history
 
 
 def day_start(moment: datetime) -> datetime:
@@ -107,7 +66,8 @@ async def today_by_box(session: AsyncSession, now: datetime) -> dict[int, int]:
         .where(sent_since(day_start(now)))
         .group_by(MessageModel.sender_id)
     )
-    return {sender_id: count for sender_id, count in rows.all() if sender_id is not None}
+    # Условие IS NOT NULL в запросе исключает строки без ящика.
+    return {cast("int", sender_id): count for sender_id, count in rows.tuples()}
 
 
 async def today_of(session: AsyncSession, sender_id: int, now: datetime) -> int:
@@ -126,13 +86,17 @@ def daily_cap(cap: int | None) -> int:
     return cfg.FOLLOWUP_PER_SENDER_PER_DAY if cap is None else cap
 
 
+async def _has_room(session: AsyncSession, sender_id: int, now: datetime, limit: int) -> bool:
+    """При нулевом пределе запрос счёта не нужен."""
+    return limit > 0 and await today_of(session, sender_id, now) < limit
+
+
 async def wait(
     session: AsyncSession, sender_id: int, now: datetime, cap: int | None = None
 ) -> timedelta | None:
     """Сколько ждать добивке этого ящика из-за суточного потолка — до начала следующих суток;
     `None` — потолок не выбран. Ноль в настройке держит все добивки: так их останавливают, не
     теряя сроков."""
-    limit = daily_cap(cap)
-    if limit > 0 and await today_of(session, sender_id, now) < limit:
+    if await _has_room(session, sender_id, now, daily_cap(cap)):
         return None
     return day_start(now) + DAY - now
