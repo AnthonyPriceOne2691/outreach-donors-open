@@ -375,7 +375,9 @@ async def test_export_omits_every_text_and_keeps_disjoint_tens(
 ) -> None:
     contact = f"Пишите {address}, звоните +7 (495) 123-45-67"
     async with reader.begin():
-        await reader.execute(text("INSERT INTO pg_temp.agent_settings (id, stage) VALUES (1, 'sales')"))
+        await reader.execute(
+            text("INSERT INTO pg_temp.agent_settings (id, stage) VALUES (1, 'sales')")
+        )
         await reader.execute(
             text(
                 """INSERT INTO pg_temp.agent_drafts
@@ -397,7 +399,7 @@ async def test_export_omits_every_text_and_keeps_disjoint_tens(
         KpiRow(Group.SEGMENT_JUDGE, 1, AT, verdict=contact),
         KpiRow(Group.CLASSIFIER, 1, AT, kind=contact),
     ):
-        with pytest.raises(ValueError, match="^Недопустимые метаданные результата KPI$") as error:
+        with pytest.raises(ValueError, match=r"^Недопустимые метаданные результата KPI$") as error:
             kpi.export_json(kpi.select_samples([row]))
         assert contact not in str(error.value)
     assert "@" not in output
@@ -460,11 +462,16 @@ async def test_export_omits_international_numbers(
 ) -> None:
     await _seed(reader)
     before = kpi.export_json(await kpi.read_samples(reader))
+    contact = f"PHONE_MARKER Тел. {phone}, далее"
     async with reader.begin():
         await reader.execute(
-            text("UPDATE pg_temp.messages SET body = :body, subject = :body"),
-            {"body": f"PHONE_MARKER Тел. {phone}, далее"},
+            text("UPDATE pg_temp.messages SET body = :body, subject = :subject"),
+            {"body": contact, "subject": contact},
         )
+        stored = await reader.execute(
+            text("SELECT body, subject FROM pg_temp.messages WHERE id = 10")
+        )
+        assert stored.one() == (contact, contact)
     caplog.clear()
     after = kpi.export_json(await kpi.read_samples(reader))
     assert after == before
