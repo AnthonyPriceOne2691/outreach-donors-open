@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import logging
 from dataclasses import replace
+from importlib import import_module
 
 import pytest
 from backend.api.settings import limit_panel
@@ -28,6 +30,14 @@ OWN = (
 def _limits(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(cfg, "FOLLOWUP_PER_SENDER_PER_DAY", 17)
     monkeypatch.setattr(cfg, "FOLLOWUP_PER_SENDER_PER_HOUR", 4)
+
+
+def test_stages_reexports_mail_policy() -> None:
+    """Старые импорты возвращают тот же класс и тот же экземпляр общей политики."""
+    policy = import_module("backend.features.core.mail_policy")
+    assert stages.MailPolicy is policy.MailPolicy
+    assert stages.CURRENT is policy.CURRENT
+    assert isinstance(stages.CURRENT, stages.MailPolicy)
 
 
 def _previous(key: str) -> LimitRow:
@@ -99,8 +109,10 @@ async def test_inherited_cap_preserves_previous_rows(
 
 
 async def test_unavailable_policy_leaves_other_stages_visible(
-    session: AsyncSession, monkeypatch: pytest.MonkeyPatch
+    session: AsyncSession, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
 ) -> None:
+    log_name = "backend.features.ops.mail_caps"
+    caplog.set_level(logging.WARNING, logger=log_name)
     original = stages.mail_policy
 
     async def policy(session: AsyncSession, stage: Stage, what: str) -> stages.MailPolicy:
@@ -115,5 +127,12 @@ async def test_unavailable_policy_leaves_other_stages_visible(
     expected_source = ".env OUTREACH_FOLLOWUP_PER_SENDER_PER_HOUR, политика этапа недоступна"
     assert found[SALES].source == expected_source
     assert "Суточный предел неизвестен" in (found[SALES].now or "")
+    assert "политика этапа недоступна" in (found[SALES].now or "")
+    assert "ошибка чтения политики" not in (found[SALES].now or "")
     assert found[DONORS] == _previous(DONORS)
     assert found[ADVERTISERS] == _previous(ADVERTISERS)
+    [warning] = [record for record in caplog.records if record.name == log_name]
+    assert warning.levelno == logging.WARNING
+    assert warning.__dict__["stage"] == Stage.SALES.value
+    assert "политика этапа недоступна" in warning.getMessage()
+    assert "ошибка чтения политики" not in warning.getMessage()

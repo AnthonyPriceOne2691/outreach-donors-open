@@ -27,11 +27,11 @@ from sqlalchemy import func, select
 
 from backend.config import outreach as cfg
 from backend.config import sales as sales_cfg
-from backend.features.core import stages
 from backend.features.core.domain import Stage
 from backend.features.core.models.outreach import MessageModel, SenderModel, SendingDomainModel
 from backend.features.core.window import SendWindow
 from backend.features.letters import autosend_window
+from backend.features.ops import mail_caps
 from backend.features.ops.limit_fields import BLANK, OUTREACH, SALES
 from backend.features.outreach import capacity, followup_caps, limits
 from backend.features.outreach import senders as rules
@@ -251,20 +251,7 @@ async def _followup_row(
     Часовой предел общий. Выбрано — у самого занятого ящика этапа.
     """
     hourly_source = ".env OUTREACH_FOLLOWUP_PER_SENDER_PER_HOUR"
-    daily: int | None
-    try:
-        policy = await stages.mail_policy(session, lane.stage, "Лимит добивок с ящика")
-    except stages.SalesNotConnectedError:
-        daily = None
-        daily_source = "политика этапа недоступна"
-    else:
-        cap = policy.followup_per_sender_per_day
-        daily = followup_caps.daily_cap(cap)
-        daily_source = (
-            "OUTREACH_FOLLOWUP_PER_SENDER_PER_DAY"
-            if cap is None
-            else "политика этапа MailPolicy.followup_per_sender_per_day"
-        )
+    daily, daily_source = await mail_caps.followup_daily(session, lane.stage)
     return replace(
         BLANK,
         key=f"{lane.prefix}.followup",
@@ -280,7 +267,7 @@ async def _followup_row(
         cost_note=COST_NOTE,
         now=_joined(
             "В лимит первых писем не входят: свой час и свои сутки",
-            "Суточный предел неизвестен, политика этапа недоступна"
+            f"Суточный предел неизвестен, {daily_source}"
             if daily is None
             else "Сверх суточного потолка добивка ждёт завтра",
             "Выбрано — самый занятый ящик",

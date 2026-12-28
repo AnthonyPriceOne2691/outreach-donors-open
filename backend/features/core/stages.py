@@ -66,14 +66,15 @@ from collections.abc import Awaitable, Callable, Collection, Sequence
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Literal, Protocol, assert_never, cast
 
-from backend.features.core.box_rules import SoftSignals
+from backend.features.core.box_rules import SoftSignals as SoftSignals
 from backend.features.core.domain import Stage
+from backend.features.core.mail_policy import CURRENT as CURRENT
+from backend.features.core.mail_policy import MailPolicy as MailPolicy
 
 if TYPE_CHECKING:
     from sqlalchemy.ext.asyncio import AsyncSession
 
     from backend.features.core.models.outreach import MessageModel
-    from backend.features.core.window import Pace, SendWindow
 
 logger = logging.getLogger(__name__)
 
@@ -212,36 +213,6 @@ class Recipient:
     def from_name(self, shared: str) -> str:
         """Имя в From: своё у этапа (продажи) или общее `shared`."""
         return self.sender_name or shared
-
-
-@dataclass(frozen=True, slots=True)
-class MailPolicy:
-    """Что почта делает с письмами этапа сверх общих правил (Ф4); пустая — как было."""
-
-    #: Окно получателя (`window.py`): письмо уходит в его рабочие часы. Пусто — в любой час.
-    window: SendWindow | None = None
-    #: Как этап судит ящик (`outreach/health.py`). Пусто — не судит.
-    soft: SoftSignals | None = None
-    #: Сторож почты этапа (`ops/mail_watch.py`): ящик молчит, отправить некому, все на паузе.
-    watch: bool = False
-    #: Темп автоотправки первых писем (`window.Pace`). Пусто — автоматической отправки нет.
-    pace: Pace | None = None
-    #: Добивки ящика за сутки. None наследует общий предел, ноль удерживает все добивки.
-    followup_per_sender_per_day: int | None = None
-    #: Минут между добивками. None наследует общую паузу, ноль отключает её.
-    followup_gap_min: int | None = None
-
-    def __post_init__(self) -> None:
-        cap, gap = self.followup_per_sender_per_day, self.followup_gap_min
-        if cap is not None and (type(cap) is not int or cap < 0):
-            raise ValueError("Лимит добивок должен быть целым числом не меньше нуля")
-        if gap is not None and (type(gap) is not int or not 0 <= gap <= 240):
-            raise ValueError("Пауза добивок должна быть целым числом от 0 до 240 минут")
-
-
-#: Политика доноров и рекламодателей: окна и темпа нет, ящик судят те же пороги, что у продаж
-#: (02.11.2026, `outreach/health.py`).
-CURRENT = MailPolicy(soft=SoftSignals())
 
 
 @dataclass(frozen=True, slots=True)
