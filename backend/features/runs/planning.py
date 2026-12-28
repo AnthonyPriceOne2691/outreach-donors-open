@@ -30,7 +30,14 @@ from backend.features.core.domain import Stage
 from backend.features.donors.host import normalize_host
 from backend.features.runs.budget import CapExceededError
 from backend.features.runs.exclusions import ExclusionReason, counts
-from backend.features.serp.protocol import SerpProvider, SerpWatch, keyword_key
+from backend.features.serp.protocol import (
+    SerpProvider,
+    SerpRows,
+    SerpWatch,
+    distinct_keywords,
+    keyword_key,
+    refusal_scope,
+)
 
 
 class FreshnessSource(Protocol):
@@ -157,6 +164,21 @@ class Candidates:
     """Откуда кандидаты, если не из выдачи: журнал ссылок конкурентов (`runs/competitors.py`) —
     что спросили, что пришло, во что обошлось и что выброшено почему. Пусто — выдача."""
 
+    refused_keywords: list[str] = field(default_factory=list)
+    """Ключи, по которым источник явно отказал."""
+
+    unparsed_results: int = 0
+    """Ошибки разбора ответа или отдельных позиций до нормализации адресов."""
+
+    @property
+    def serp_summary(self) -> dict[str, int]:
+        """Пустые выдачи и отказы считаются по ключам, ошибки — по элементам."""
+        return {
+            "empty": len(self.empty_keywords),
+            "refused": len(self.refused_keywords),
+            "unparsed": self.unparsed_results,
+        }
+
     @property
     def trim(self) -> str:
         """Чем сократить прогон в отказе сметы — по источнику кандидатов (`SOURCE_TRIMS`)."""
@@ -176,6 +198,8 @@ class Candidates:
             "keywords": self.keywords,
             "results": self.results,
             "empty_keywords": list(self.empty_keywords),
+            "refused_keywords": list(self.refused_keywords),
+            "unparsed_results": self.unparsed_results,
             "lost_keywords": list(self.lost_keywords),
             "dropped": self.dropped,
             # Цена сохраняется ради отчёта, а не ради повторной записи:
@@ -201,6 +225,8 @@ class Candidates:
             keywords=int(payload["keywords"]),
             results=int(payload["results"]),
             empty_keywords=list(payload.get("empty_keywords", ())),
+            refused_keywords=list(payload.get("refused_keywords", ())),
+            unparsed_results=int(payload.get("unparsed_results", 0)),
             lost_keywords=list(payload.get("lost_keywords", ())),
             dropped=int(payload.get("dropped", 0)),
             texts={
@@ -272,9 +298,14 @@ async def gather_candidates(
     страница (`serp.protocol.SerpPages`).
     """
     before = getattr(provider, "spent", 0.0)
-    answer = await provider.search(
-        keywords, country, depth_pages=depth_pages, **_named(watch, start_page)
-    )
+    with refusal_scope() as refused:
+        answer = await provider.search(
+            keywords, country, depth_pages=depth_pages, **_named(watch, start_page)
+        )
+    refused_keys = [key for key in distinct_keywords(keywords) if keyword_key(key) in refused]
+    # При отказе на постановке источник может не добавить ключ в словарь выдачи.
+    answered = {keyword_key(key) for key in answer}
+    missing_refusals = [key for key in refused_keys if keyword_key(key) not in answered]
     # Цена берётся разницей, а не полем: один адаптер живёт дольше одного
     # прогона, и его накопленный расход — это расход всех прогонов сразу.
     cost = max(0.0, getattr(provider, "spent", 0.0) - before)
@@ -285,9 +316,12 @@ async def gather_candidates(
     results = 0
     dropped = 0
     empty: list[str] = []
+    unparsed = 0
 
     for keyword, rows in answer.items():
-        if not rows:
+        errors = rows.unparsed if isinstance(rows, SerpRows) else 0
+        unparsed += errors
+        if not rows and not errors and keyword_key(keyword) not in refused:
             empty.append(keyword)
         for row in rows:
             results += 1
@@ -308,10 +342,12 @@ async def gather_candidates(
 
     return Candidates(
         hosts=list(seen),
-        keywords=len(answer),
+        keywords=len(answer) + len(missing_refusals),
         results=results,
         empty_keywords=empty,
-        lost_keywords=_lost(keywords, answer),
+        refused_keywords=refused_keys,
+        unparsed_results=unparsed,
+        lost_keywords=[key for key in _lost(keywords, answer) if keyword_key(key) not in refused],
         dropped=dropped,
         cost_usd=cost,
         texts=texts,
