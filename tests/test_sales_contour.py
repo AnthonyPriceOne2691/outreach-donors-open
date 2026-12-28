@@ -34,7 +34,8 @@ def _check_sales_complexity(root: Path, snapshot: dict[str, dict[str, object]]) 
         if name not in snapshot:
             continue
         limit = snapshot[name].get("complexity")
-        assert type(limit) is int and limit >= 0, f"{name}: неверная сложность в снимке"
+        assert type(limit) is int, f"{name}: неверный тип сложности в снимке"
+        assert limit >= 0, f"{name}: отрицательная сложность в снимке"
         metrics = complexity.measure_file(path)
         checked += 1
         if metrics.complexity > limit:
