@@ -3307,9 +3307,9 @@
       "worst": "payload:58"
     },
     "backend/features/sales/agent/facts.py": {
-      "lines": 244,
+      "lines": 261,
       "complexity": 8,
-      "worst": "_of_kind:110"
+      "worst": "_of_kind:127"
     },
     "backend/features/sales/agent/handover.py": {
       "lines": 136,
@@ -3681,6 +3681,21 @@
       "complexity": 7,
       "worst": "asked_wait:114"
     },
+    "backend/features/sales/kpi_export.py": {
+      "lines": 459,
+      "complexity": 9,
+      "worst": "_delivery_issues:241"
+    },
+    "backend/features/sales/kpi_index.py": {
+      "lines": 97,
+      "complexity": 0,
+      "worst": "—"
+    },
+    "backend/features/sales/kpi_totals.py": {
+      "lines": 23,
+      "complexity": 0,
+      "worst": "—"
+    },
     "backend/features/sales/lead_addresses.py": {
       "lines": 36,
       "complexity": 2,
@@ -3702,7 +3717,7 @@
       "worst": "_pattern:114"
     },
     "backend/features/sales/letter.py": {
-      "lines": 141,
+      "lines": 155,
       "complexity": 7,
       "worst": "problem:92"
     },
@@ -3731,6 +3746,11 @@
       "complexity": 2,
       "worst": "_enum:82"
     },
+    "backend/features/sales/niche_totals.py": {
+      "lines": 122,
+      "complexity": 2,
+      "worst": "niche_totals:109"
+    },
     "backend/features/sales/no_draft.py": {
       "lines": 58,
       "complexity": 7,
@@ -3747,9 +3767,9 @@
       "worst": "of_leads:80"
     },
     "backend/features/sales/ooo.py": {
-      "lines": 155,
+      "lines": 185,
       "complexity": 8,
-      "worst": "_candidates:73"
+      "worst": "_candidates:101"
     },
     "backend/features/sales/outside.py": {
       "lines": 90,
@@ -3877,7 +3897,7 @@
       "worst": "refer:96"
     },
     "backend/features/sales/replies.py": {
-      "lines": 493,
+      "lines": 495,
       "complexity": 8,
       "worst": "handle:197"
     },
@@ -3892,9 +3912,14 @@
       "worst": "temper:294"
     },
     "backend/features/sales/reply_routes.py": {
-      "lines": 132,
+      "lines": 144,
       "complexity": 5,
-      "worst": "decide:101"
+      "worst": "decide:102"
+    },
+    "backend/features/sales/reply_second_look.py": {
+      "lines": 72,
+      "complexity": 6,
+      "worst": "_asks:59"
     },
     "backend/features/sales/reply_sender.py": {
       "lines": 42,
