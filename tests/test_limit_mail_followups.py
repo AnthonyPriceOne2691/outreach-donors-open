@@ -112,7 +112,8 @@ async def test_unavailable_policy_leaves_other_stages_visible(
     found = await _followups(session)
     assert found[SALES].per_day is None
     assert found[SALES].per_session == 4
-    assert found[SALES].source == ".env OUTREACH_FOLLOWUP_PER_SENDER_PER_HOUR, политика этапа недоступна"
+    expected_source = ".env OUTREACH_FOLLOWUP_PER_SENDER_PER_HOUR, политика этапа недоступна"
+    assert found[SALES].source == expected_source
     assert "Суточный предел неизвестен" in (found[SALES].now or "")
     assert found[DONORS] == _previous(DONORS)
     assert found[ADVERTISERS] == _previous(ADVERTISERS)
