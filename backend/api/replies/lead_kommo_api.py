@@ -57,12 +57,12 @@ async def send_again(session: AsyncSession, reply: ReplyModel, *, by: str) -> Se
     снова в работу; сделка есть или запись не подтверждена — ничего: вторая сделка не отзывается.
     Коммитит."""
     now = datetime.now(UTC)
-    row = await lead_kommo.of_thread(session, reply.thread_id) if reply.thread_id else None
+    row = None
+    if reply.thread_id is not None:
+        row = await lead_kommo.of_thread(session, reply.thread_id, lock=True)
     if row is None:
         row = await lead_kommo.start(session, reply, by=by, now=now)
-        moved = row is not None
-    else:
-        moved = lead_kommo.again(row, now=now)
+    moved = row is not None and lead_kommo.again(row, now=now)
     await session.commit()
     if row is None:
         return Sent("off", "передача лидов в Kommo не включена", moved=False)

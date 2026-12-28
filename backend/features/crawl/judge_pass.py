@@ -59,6 +59,7 @@ from backend.features.core.usage import LlmCapExceededError, OwnCap, ensure_llm_
 from backend.features.crawl import judge_second
 from backend.features.crawl.judge import Case, Judged, Outcome, case_of, judge_seen
 from backend.features.crawl.judge_client import JudgeClient
+from backend.features.crawl.judge_facts import fact_warning_scope
 from backend.features.crawl.judge_rules import ADVICE_WORDS, Advice
 from backend.features.crawl.judge_store import JUDGEMENT_TTL_DAYS, Cohort, catalog_donors, cohort_of
 from backend.features.crawl.judge_text import Seen, gather
@@ -387,6 +388,7 @@ async def _cases(session: AsyncSession, ids: Sequence[int], report: PassReport) 
     return cases
 
 
+@fact_warning_scope()
 async def run_pass(
     session: AsyncSession,
     plan: JudgePlan,

@@ -18,7 +18,13 @@ import httpx
 
 from backend.features.core import usage_holds
 from backend.features.serp.google_redirect import destination
-from backend.features.serp.protocol import SerpProgress, SerpResult, SerpWatch
+from backend.features.serp.protocol import (
+    SerpProgress,
+    SerpResult,
+    SerpRows,
+    SerpWatch,
+    record_refusal,
+)
 from backend.shared.net.retry import maybe_delivered, reason_of, unsent, unstarted
 
 logger = logging.getLogger(__name__)
@@ -109,6 +115,10 @@ def rank_shift(skipped: int) -> int:
     return skipped if RANK_FROM_CRAWL_START else 0
 
 
+class _UnreadableItems(list[Any]):
+    """Нарушена структура ответа готовой задачи. Позиций для обхода нет."""
+
+
 def organic_results(items: Sequence[Any], wanted: int, *, skipped: int = 0) -> list[SerpResult]:
     """Органические позиции из ответа.
 
@@ -121,16 +131,30 @@ def organic_results(items: Sequence[Any], wanted: int, *, skipped: int = 0) -> l
     ответа — от начала выдачи, как у покупки без смещения.
     """
     shift = rank_shift(skipped)
-    out: list[SerpResult] = []
+    out = SerpRows()
+    if isinstance(items, _UnreadableItems):
+        out.unparsed = 1
+        return out
     hidden = 0
     for item in items:
-        if not isinstance(item, dict) or item.get("type") != "organic":
+        if not isinstance(item, dict) or not isinstance(item.get("type"), str):
+            out.unparsed += 1
+            continue
+        if item["type"] != "organic":
             continue
         raw, position = item.get("url"), item.get("rank_absolute")
-        if not isinstance(raw, str) or not isinstance(position, int):
+        if (
+            not isinstance(raw, str)
+            or not raw.strip()
+            or not isinstance(position, int)
+            or isinstance(position, bool)
+            or position < 1
+        ):
+            out.unparsed += 1
             continue
         url = destination(raw, item.get("breadcrumb"))
         if url is None:
+            # Редирект распознан, но адрес сайта скрыт. Предупреждаем о пропуске.
             hidden += 1
             continue
         # Заголовок и описание берём здесь же: провайдер отдаёт их в каждой
@@ -159,21 +183,31 @@ def task_items(task: dict[str, Any]) -> tuple[list[Any], int | None]:
     """Позиции готовой задачи и сколько страниц провайдер собрал.
     Пустой результат — законный исход: провайдер отработал и ничего не нашёл."""
     result = task.get("result")
-    if not result:
+    if result is None or result == []:
         return [], None
-    first = result[0] or {}
+    if not isinstance(result, list) or not isinstance(result[0], dict):
+        return _UnreadableItems(), None
+    first = result[0]
     pages = first.get("pages_count")
-    return list(first.get("items") or []), pages if isinstance(pages, int) else None
+    items = first.get("items")
+    if items is None:
+        items = []
+    if not isinstance(items, list):
+        return _UnreadableItems(), None
+    return list(items), pages if isinstance(pages, int) else None
 
 
 def live_items(body: dict[str, Any], keyword: str) -> tuple[list[Any], int | None]:
-    """Позиции из ответа синхронного запроса. Отклонённая задача — пустая выдача
-    с записью в журнал, как в отложенном режиме: ключ остаётся в ответе."""
-    tasks = body.get("tasks") or []
-    if not tasks or not isinstance(tasks[0], dict):
+    """Ключ отклонённой задачи остаётся в ответе с отдельной отметкой отказа."""
+    tasks = body.get("tasks")
+    if not isinstance(tasks, list) or not tasks or not isinstance(tasks[0], dict):
         raise SerpError(f"Ответ по ключу «{keyword}» не разобран: нет задач")
     task = tasks[0]
-    if task.get("status_code") != TASK_OK:
+    status = task.get("status_code")
+    if not isinstance(status, int) or isinstance(status, bool):
+        return _UnreadableItems(), None
+    if status != TASK_OK:
+        record_refusal(keyword)
         logger.error(
             "выдача: ключ «%s» отклонён (%s %s)",
             keyword,
@@ -260,6 +294,7 @@ async def report_refused(
     logger.error("выдача: провайдер отклонил задачи (%d): %s", len(refused), said[:5])
     for keyword in refused:
         if keyword:
+            record_refusal(keyword)
             await ticker.answered(keyword, cost=costs.get(keyword), pages=None)
     if none_taken:
         raise SerpError(f"Провайдер отклонил все задачи пачки: {said[0]}")

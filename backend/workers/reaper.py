@@ -96,6 +96,7 @@ from backend.shared.queue import (
     runs_queue,
     workers_alive,
 )
+from backend.workers.domain_dbl import check_domains
 from backend.workers.ticker import Pass, every
 
 logger = logging.getLogger(__name__)
@@ -176,6 +177,9 @@ class Providers:
 #: Очередь загрузки обхода — раз в минуту: обход донора идёт до часа, а место у обходчика
 #: освобождается в любую минуту.
 BACKLOG_INTERVAL_SEC = 60.0
+
+#: Интервал сверки даты. Общий захват дня в Redis разрешает один проход за сутки Москвы.
+DOMAIN_POLL_SEC = 600.0
 
 #: Опрос провайдеров фонового сторожа — с ответом между опросами.
 PROVIDERS = Providers()
@@ -308,20 +312,10 @@ def _told(what: str, outcome: Recovery) -> None:
 async def watch() -> None:
     """Один проход сторожа тишины.
 
-    Живёт в этом же процессе, а не в своём: сторож ничего не чинит
-    и никого не будит — ему нужна только сессия раз в несколько минут.
-    Отдельный процесс ради одного запроса к базе — это ещё один
-    контейнер, который однажды не поднимется, и тогда молчать будет
-    уже сам сторож.
-
-    Сессия — только на чтение тревог. Опрос провайдеров и лента тревог
-    (Telegram, Redis) идут после её закрытия: при открытой транзакции
-    соединение висело бы «idle in transaction» на время чужих ответов.
-
-    Ответы Ahrefs и Hunter из опроса ложатся в снимки второй, короткой сессией —
-    после сети и после ленты: сказанное не ждёт записи, а сбой записи его не
-    съедает (`ops/silence.keep_heard`, 16.10.2026). Свежими снимки держит
-    именно этот проход.
+    Сторож работает в общем процессе. Первую сессию закрываем до опроса
+    провайдеров и отправки тревог, чтобы не удерживать соединение с базой.
+    Снимки Ahrefs и Hunter сохраняем второй короткой сессией после отправки.
+    Сбой сохранения не препятствует уведомлению.
     """
     engine = create_async_engine(storage.DSN)
     factory = async_sessionmaker(engine, expire_on_commit=False)
@@ -478,6 +472,7 @@ async def _loops() -> None:
         every(outreach_cfg.AUTOSEND_PASS_SEC, queue_autosend, name="Очередь писем уходит сама"),
         every(reply_kind_cfg.PASS_SEC, reply_kind, name="Вид ответа рекламодателя"),
         every(lead_letters_cfg.PASS_SEC, lead_letters, name="Письма лиду без человека"),
+        every(DOMAIN_POLL_SEC, check_domains, name="Проверка доменов рассылки"),
     )
 
 
