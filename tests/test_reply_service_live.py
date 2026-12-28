@@ -172,6 +172,37 @@ def test_personal_text_inside_receipt(start: str, end: str, addition: str) -> No
             assert decision.needs_review
 
 
+@pytest.mark.parametrize(
+    ("start", "end", "addition"),
+    [
+        ("Your ticket number", "has been created", "we can publish on Tuesday"),
+        ("Your ticket No.", "has been created", "the draft is approved"),
+        ("Ihre Anfrage Nummer", "ist eingegangen", "Dienstag passt uns"),
+        ("Ihre Anfrage Nr.", "ist eingegangen", "der Entwurf ist genehmigt"),
+        ("Su solicitud número", "ha sido recibida", "el martes nos viene bien"),
+        ("La sua richiesta numero", "è stata ricevuta", "martedì va bene"),
+        ("Twoje zgłoszenie numer", "zostało przyjęte", "wtorek nam odpowiada"),
+        ("Ваше обращение номер", "получено", "публикация согласована"),
+    ],
+)
+def test_ticket_number_label_inside_receipt(start: str, end: str, addition: str) -> None:
+    subject = "Re: Publication"
+    prefix = f"{start} 87325"
+    service = classify.classify(_letter(subject, f"{prefix} {end}."))
+    assert service.kind is ReplyKind.AUTO_REPLY, service.rule
+    assert service.rule == "подтверждение заявки"
+    assert not classify.stops_chain(service.kind)
+
+    human = classify.classify(_letter(subject, f"{prefix} ({addition}) {end}."))
+    assert human.kind is ReplyKind.HUMAN, human.rule
+    assert human.reason is None
+    assert classify.stops_chain(human.kind)
+    for stage in Stage:
+        decision = outcome.decide(human.kind, stage=stage)
+        assert decision.stop_chain
+        assert decision.needs_review
+
+
 def test_polish_handoff_to_one_colleague() -> None:
     subject = "Re: Publikacja"
     promise = "Nasz zespół wsparcia odpowie w ciągu 48 godzin."

@@ -25,10 +25,12 @@ Table = dict[str, tuple[str, ...]]
 #: Проверка прода 06–09.11.2026 выявила служебные подтверждения с `support@` среди живых ответов.
 #: Для подтверждения нужны фраза приёма и номер заявки (`TICKET_NUMBER_RE`).
 #: Сумма и файл важнее. О получении письма и передаче коллеге сообщает и человек.
+# Обозначения номера общие для поиска заявки и проверки фразы подтверждения.
+_NUMBER_SIGN = r"(?:#|№|n[°º]|no\.?|nr\.?|id|number|nummer|número|numero|numer|номер)"
 # Между названием заявки и подтверждением допустим её номер без свободного текста.
 _RECEIPT_ID = (
-    r"(?:\s*[(\[]?\s*(?:(?:id|no\.?|nr\.?|n[°º]|номер)\s*[:#]?\s*)?"
-    r"(?:[#№]\s*)?(?:[a-z]{1,6}-)?\d{3,}(?:-[a-z]+)?\s*[)\]]?)?\s+"
+    rf"(?:\s*(?:[(\[]\s*)?(?:{_NUMBER_SIGN}\s*[:#]?\s*)?"
+    r"(?:[#№]\s*)?(?:[a-z]{1,6}-)?\d{3,}(?:-[a-z]+)?(?:\s*[)\]])?)?\s+"
 )
 TICKET_RECEIPT: Table = {
     "en": (
@@ -235,9 +237,6 @@ SUPPORT_DELAY_RE = compiled(SUPPORT_DELAY)
 SUPPORT_SURVEY_RE = compiled(SUPPORT_SURVEY)
 SURVEY_LINK_RE = re.compile(r"\s+(?:<https?://[^<>\s]+>|https?://[^<>\s]+)\s*$", re.I)
 
-#: Знак номера после слова заявки: «#», «№», «No.», «Nr.», «n°», «ID», «number», «номер».
-#: «ID» — проверка прода 25.11.2026: «Your ticket ID is 12345-E» номером не считался.
-_NUMBER_SIGN = r"(?:#|№|n[°º]|no\.?|nr\.?|id|number|nummer|número|numero|numer|номер)"
 _TICKET_WORDS = "|".join(word for lang in LANGUAGES for word in TICKET_WORD[lang])
 
 #: Номер заявки — в теме или в тексте. Голое число номером не считается:
@@ -398,7 +397,8 @@ _RATING_OPTION_RE = re.compile(
     r"^[ \t]*(?:10|[0-9])[ \t]*\r?\n[ \t]*<?https?://[^\s<>]+>?[ \t]*\r?$",
     re.I | re.M,
 )
-_PARTS_RE = re.compile(r"(?<=[.!])\s+|\n{2,}")
+# Точка в сокращённом обозначении номера не завершает фразу.
+_PARTS_RE = re.compile(r"(?<=[.!])(?<!\bn[or]\.)\s+|\n{2,}", re.I)
 _SALUTATION_RE = re.compile(r"^(?:dear\s+\w+|hello|hi),\s+", re.I)
 PROMISE_START_RE = re.compile(
     r"(?:(?:and|und|et|y|e|en|i|и)(?:\s+|\Z))?(?:we(?:['’]ll|\s+will)?|will|our\s+team\s+will|"
