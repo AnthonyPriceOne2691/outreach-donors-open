@@ -166,18 +166,52 @@ def test_unreadable_file_is_refused_whole_in_words(tmp_path: Path, raw: bytes, w
     assert str(refused.value).startswith(words)
 
 
-def test_a_file_inside_the_repository_is_not_read_at_all() -> None:
-    """Файла нет и не создаётся: отказ — по месту, до чтения."""
-    inside = ROOT / "delivery" / "цепочка.json"
+@pytest.fixture
+def repository(tmp_path: Path) -> Path:
+    root = tmp_path.resolve() / "repository"
+    (root / ".git").mkdir(parents=True)
+    (root / "backend/features/sales").mkdir(parents=True)
+    (root / "delivery").mkdir()
+    return root
 
-    with pytest.raises(ChainFileError) as refused:
-        chain_load.read(inside, NO_SENDER)
+
+def _assert_refused_before_read(path: Path, root: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    def forbidden_read(self: Path) -> bytes:
+        pytest.fail(f"Попытка чтения файла до отказа: {self}")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(Path, "read_bytes", forbidden_read)
+        with pytest.raises(ChainFileError) as refused:
+            chain_load.read(path, NO_SENDER)
 
     assert str(refused.value) == (
-        f"файл {inside} лежит в копии репозитория {ROOT} — тексты писем уехали бы "
+        f"файл {path} лежит в копии репозитория {root} — тексты писем уехали бы "
         "в публичную историю; положите файл вне репозитория"
     )
-    assert not inside.exists()
+
+
+def test_a_file_inside_the_repository_is_not_read_at_all(
+    repository: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Обязательная проверка во временном дереве и дополнительно в рабочей копии Git."""
+    roots = [repository]
+    if (ROOT / ".git").exists():
+        roots.append(ROOT)
+    for root in roots:
+        inside = root / "delivery" / "цепочка.json"
+        _assert_refused_before_read(inside, root, monkeypatch)
+        assert not inside.exists()
+
+
+def test_symlink_into_repository_is_refused_before_read(
+    repository: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    target = _file(repository / "delivery")
+    link = tmp_path / "external-chain.json"
+    link.symlink_to(target)
+    assert link.is_symlink()
+    assert link.resolve(strict=True) == target
+    _assert_refused_before_read(link, repository, monkeypatch)
 
 
 # --- консоль: запись, повтор, отличия --------------------------------------------------------
