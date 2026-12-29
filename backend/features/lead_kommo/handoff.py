@@ -6,7 +6,8 @@
 источник — шлюза продаж (воронка — как у лидов аутрича), тег — свой (`OUTREACH_LEAD_KOMMO_TAG`);
 по тегу Kommo своим правилом ставит ответственного — поля ответственного шлюз не принимает.
 
-**Одна сделка на переписку** (`lead_kommo`, ключ — переписка). Строка заводится в той же транзакции,
+**Одна сделка на лида.** Переписка сохраняет сделку при смене адреса. В новом диалоге того же
+рекламодателя повторный адрес использует первую передачу. Строка заводится в той же транзакции,
 что «взять в работу», задача очереди продаж (`worker-sales`: сеть и учётка Kommo там) ставится после
 коммита. Второе «взять» в той же переписке и повтор задачи вторую сделку не заведут: защиты от дублей
 у шлюза нет, и дубль сделки в Kommo не отзывается. Новое письмо лида в сделку не ложится — примечаний к
@@ -31,14 +32,15 @@ from collections.abc import Awaitable, Callable
 from datetime import UTC, datetime, timedelta
 from enum import StrEnum
 
-from sqlalchemy import or_, select, update
+from sqlalchemy import func, or_, select, update
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from backend.config import outreach as cfg
 from backend.config import sales as sales_cfg
+from backend.features.core.models.domain import DomainModel
 from backend.features.core.models.lead_kommo import LeadKommoModel
-from backend.features.core.models.outreach import ReplyModel
+from backend.features.core.models.outreach import ReplyModel, ThreadModel
 from backend.features.ops.alarms import Concern, cause, marked, no_cause
 from backend.features.replies import lead_handoff
 from backend.features.sales.handoff_text import dialog_link
@@ -103,6 +105,35 @@ def enabled() -> bool:
     return bool(cfg.LEAD_KOMMO_TAG)
 
 
+async def _previous_lead(
+    session: AsyncSession, thread_id: int, address: str
+) -> LeadKommoModel | None:
+    """Сериализовать старты разных переписок одного рекламодателя до коммита решения."""
+    domain_id = await session.scalar(
+        select(DomainModel.id)
+        .join(ThreadModel, ThreadModel.domain_id == DomainModel.id)
+        .where(ThreadModel.id == thread_id)
+        .with_for_update(of=DomainModel, key_share=True)
+    )
+    current = await of_thread(session, thread_id, lock=True)
+    if current is not None or not address or domain_id is None:
+        return current
+    previous: LeadKommoModel | None = await session.scalar(
+        select(LeadKommoModel)
+        .join(ThreadModel, ThreadModel.id == LeadKommoModel.thread_id)
+        .join(ReplyModel, ReplyModel.id == LeadKommoModel.reply_id)
+        .where(
+            ThreadModel.domain_id == domain_id,
+            func.lower(func.btrim(ReplyModel.from_email)) == address,
+        )
+        .order_by(LeadKommoModel.id)
+        .limit(1)
+        .with_for_update(of=LeadKommoModel)
+        .execution_options(populate_existing=True)
+    )
+    return previous
+
+
 async def start(
     session: AsyncSession, reply: ReplyModel, *, by: str, now: datetime
 ) -> LeadKommoModel | None:
@@ -111,6 +142,10 @@ async def start(
     ставит вызывающий после него (`queue`)."""
     if not enabled() or reply.thread_id is None:
         return None
+    address = (reply.from_email or "").strip().lower()
+    previous = await _previous_lead(session, reply.thread_id, address)
+    if previous is not None:
+        return previous
     await session.execute(
         insert(LeadKommoModel)
         .values(
