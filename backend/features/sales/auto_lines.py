@@ -34,7 +34,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from backend.config import sales as sales_cfg
 from backend.features.core.domain import Stage
-from backend.features.core.window import WEEKDAYS
+from backend.features.core.window import NO_ZONE, WEEKDAYS
 from backend.features.letters import mailbox
 from backend.features.sales import autobuild, autobuild_alarm, autosend
 from backend.features.sales.autosend import SPREAD, Stop
@@ -229,10 +229,19 @@ async def autobuild_line(session: AsyncSession, jobs: Queue, now: datetime) -> A
             f"{ready}; не хватает {letters(found.short)}, но не собирается: "
             f"{reason_head(str(found.why))}"
         )
+    short = _with_zone_wait(parts, short, found.zoneless)
     last = await _last(session, jobs)
     if last is not None:
         parts.append(last)
     return AutoLine(enabled=True, line="; ".join(parts) + ".", short=f"Включена: {short}.")
+
+
+def _with_zone_wait(parts: list[str], short: str, count: int) -> str:
+    """В обеих строках объяснить, почему часть очереди не входит в число готовых писем."""
+    if not count:
+        return short
+    parts.append(f"вне счёта готовых — {letters(count)}: {NO_ZONE}")
+    return f"{short}; {reason_head(NO_ZONE)} — {letters(count)}"
 
 
 async def _last(session: AsyncSession, jobs: Queue) -> str | None:

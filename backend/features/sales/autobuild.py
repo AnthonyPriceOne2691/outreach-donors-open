@@ -96,7 +96,7 @@ from sqlalchemy.orm import aliased
 from backend.config import sales as sales_cfg
 from backend.config import storage
 from backend.features.access.repository import AccessRepository
-from backend.features.core import usage
+from backend.features.core import usage, window
 from backend.features.core.domain import AuditAction, MessageStatus, Stage
 from backend.features.core.models.access import AuditLogModel
 from backend.features.core.models.domain import DomainModel
@@ -124,6 +124,7 @@ from backend.features.sales.models import (
 )
 from backend.features.sales.not_writing import excluded
 from backend.features.sales.plan_models import SalesPlanHypothesisModel
+from backend.features.sales.policy import zones_of
 from backend.features.sales.queue_start import LIMIT_MAX, RUNNING, build_job_id, start
 from backend.features.sales.usage_cap import sales_cap
 from backend.shared.queue import sales_bulk_queue
@@ -163,6 +164,8 @@ class Plan:
     why: str | None = None
     #: Ближайший день отправки — тот, на который собирается очередь (`needed`).
     day: date | None = None
+    #: Первые письма, для которых пока нельзя определить окно получателя.
+    zoneless: int = 0
 
     @property
     def stuck(self) -> bool:
@@ -203,6 +206,8 @@ class Queued:
     #: гипотезы: не уйдут, и пересборка не поможет — лида решит очистка или порог
     #: (`accept_all.first_letter`).
     held: frozenset[int] = frozenset()
+    #: Без пояса получателя письмо ждёт определения пояса, пересборка его не даст.
+    zoneless: frozenset[int] = frozenset()
 
     @property
     def going(self) -> int:
@@ -213,9 +218,10 @@ async def queued(session: AsyncSession) -> Queued:
     """Первые письма продаж в очереди: уйдут как есть — в счёт; собраны с прежними подписью и
     адресом или до правки лида (`letter.problem`, `lead_edit.edited` — отказ отправки) — гипотеза
     к сборке; адрес лида не проверен по-настоящему, не подтверждён или accept_all закрытой гипотезы
-    (`accept_all.first_letter`) — отдельно, без сборки; лид
-    снят или в «кому не пишем» (`not_writing.py`) — ни то ни другое. Адрес — раньше правки, как у
-    отправки (`mail._first_problem`)."""
+    (`accept_all.first_letter`) — отдельно, без сборки. Пояс получателя неизвестен — письмо ждёт
+    отдельно до определения пояса (`window.zone_of`), вне рабочего окна известного пояса письмо
+    остаётся в счёте. Лид снят или в «кому не пишем» (`not_writing.py`) — письмо не учитывается.
+    Адрес — раньше правки, как у отправки (`mail._first_problem`)."""
     found = await sender.read(session)
     rows = await session.execute(
         select(MessageModel, SalesLeadModel, DomainModel.host, SalesThreadModel.language)
@@ -227,6 +233,7 @@ async def queued(session: AsyncSession) -> Queued:
     ready: set[int] = set()
     redo: dict[int, int] = {}
     held: set[int] = set()
+    zoneless: set[int] = set()
     queue = rows.tuples().all()
     shut = await accept_all.closed_for(session, [lead for _, lead, _, _ in queue])
     for message, lead, host, language in queue:
@@ -235,11 +242,24 @@ async def queued(session: AsyncSession) -> Queued:
         signer = found.in_language(language)  # письмо подписано набором языка его цепочки
         if accept_all.first_letter(lead, shut) is not None:
             held.add(message.id)
-        elif letter.problem(message.body or "", signer) is not None or edited(lead, message):
+        elif window.zone_of(zones_of(lead)) is None:
+            zoneless.add(message.id)
+        elif _needs_rebuild(message, lead, signer):
             redo[message.id] = lead.hypothesis_id
         else:
             ready.add(message.id)
-    return Queued(frozenset(ready), frozenset(redo), frozenset(redo.values()), frozenset(held))
+    return Queued(
+        ready=frozenset(ready),
+        redo=frozenset(redo),
+        stale=frozenset(redo.values()),
+        held=frozenset(held),
+        zoneless=frozenset(zoneless),
+    )
+
+
+def _needs_rebuild(message: MessageModel, lead: SalesLeadModel, signer: sender.Sender) -> bool:
+    """Письмо устарело из-за подписи отправителя или правки лида."""
+    return letter.problem(message.body or "", signer) is not None or edited(lead, message)
 
 
 def _closed(lead: SalesLeadModel, host: str) -> bool:
@@ -310,7 +330,7 @@ async def plan(session: AsyncSession, jobs: Queue, *, now: datetime) -> Plan:
     """Хватает ли очереди и кого собрать — без записи и без постановки."""
     queue = await queued(session)
     day, need = await needed(session, now)
-    base = Plan(need, queue.going, day=day)
+    base = Plan(need, queue.going, day=day, zoneless=len(queue.zoneless))
     if not base.short:
         return base
     found = await _choose(session, jobs, now, queue.stale)

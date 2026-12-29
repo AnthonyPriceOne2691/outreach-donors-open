@@ -1,51 +1,19 @@
 """Письмо продаж в общей почте — ответы модуля продаж на вопросы моста `core/stages.py`.
 
-Почта (`letters/`) модуль продаж не импортирует (контракт `mail-does-not-know-sales`):
-о письме продаж она спрашивает мост (протокол `stages.SalesMail`), мост — этот модуль:
-он подключён к мосту при загрузке пакета продаж (`sales/__init__.py`). Своей отправки, своих добивок
-и своего балансировщика у продаж нет: письмо уходит общей отправкой (`letters/sending.py`),
-пачкой — общим `send_queue`, добивки — общим проходом (`letters/followups.py`), ящик —
-общим `sender_rules.pick` по этапу продаж. Здесь — только то, что знают продажи:
+Общая почта обращается к продажам через `stages.SalesMail` (контракт
+`mail-does-not-know-sales`). Модуль регистрируется в `sales/__init__.py`.
+Отправка, очередь, проход добивок и выбор ящика остаются общими.
 
-- `recipient` — кому и от чьего имени, до выбора учётки этапа: подключены ли продажи
-  (`connection.py`), адрес лида по явной связи диалога (`sales_threads`), имя в From
-  из «Отправителя» на языке диалога (`Sender.in_language`: набор языка, пустое поле — общее;
-  тем же набором подписаны письмо, добивки и ответы), готова ли цепочка набора, которым
-  написано первое письмо (ответу в переписке — нет: он не шаг цепочки); пояса получателя
-  для окна (`policy.zones_of`: лида, его страны). Ответ в переписке уходит тому, кто
-  написал, если это коллега лида со своего адреса на домене компании (`colleague_of`,
-  решение владельца 13.10), — и ручной, и черновик агента: оба уходят этой отправкой;
-  иначе — лиду, как прежде;
-- `check` — ветка продаж проверки перед отправкой (вместо отказа 1.1b в
-  `sending._check_review`): лид не снят, не передан телемаркетологу
-  (`handoff.handed_off` — переданному цепочка не идёт), не в стоп-листе (`unwritable` —
-  то же правило решает, писать ли агенту черновик ответа лида), а ответ коллеге — и его
-  адрес не в стоп-листе (`stopped_by` с его адресом); письмо цепочки — лиду не из
-  «кому не пишем» (`not_writing.py`, решение владельца 13.10); первое письмо — в коридоре
-  отличия, собрано после последней правки лида (`lead_edit.edited`), а адрес проверен не
-  выдуманным при живом, подтверждён и не accept_all гипотезы с частыми отказами
-  (`accept_all.first_letter`); подпись и адрес на месте, подстановок без значения нет
-  (`letter.problem`, у ответа в переписке — `letter.answer_problem`); добивку, которую так
-  не собрать, проверка останавливает;
-- `connected` — подключены ли продажи: проход добивок берёт их сроки только тогда, иначе
-  срок цел и проход называет его вслух;
-- `missing` — чего не хватает продажам, словами (`connection.missing`): отказ пачке называет
-  причину, как отказ одному письму (`core/stages.check_connected`);
-- `answer` — ответ лиду в переписке до заведения письма: продажи подключены, у переписки
-  есть лид, ему можно писать; текст — с подписью и адресом из «Отправителя» в конце, и
-  метрик Ahrefs в нём нет;
-- `followup` — текст добивки: собранный при сборке первого письма (`followup_texts.py`,
-  у переписки лида) — и после правки цепочки; не собирался или не уйдёт — шаг нынешней цепочки
-  того же набора и языка, что у первого письма, с подстановками лида; подпись и адрес — из
-  «Отправителя». Модели здесь нет. Тему даёт первое письмо — у шаблона добивки её нет;
-- `policy` — политика почты продаж (`policy.sales_policy`): окно получателя, мягкие
-  сигналы ящика, сторож и темп автоотправки (`autosend.pace`, пока она включена);
-- `threads_to` — переписки, чьи письма уходят на этот адрес: лида с ним и те, где ответ ушёл
-  коллеге лида с ним. По ним стоп-лист снимает письма продаж адресу
-  (`letters/stoplist.stop_pending`) — строки `contacts` у них нет, — а сверка событий доставки
-  узнаёт своё письмо (`letters/events`);
-- `addresses` — адрес лида каждой переписки (`lead_addresses.py`): спискам «Диалогов» и писем —
-  строки `contacts` у переписки продаж нет, и без ответа модуля там стояло «адрес не определён».
+- `recipient` определяет адресата, имя отправителя и часовые пояса диалога.
+- `check` перед отправкой перечитывает лида, сверяет статус, передачу и стоп-листы.
+  Для цепочки проверяет адрес по ключу письма, держателя компании и запреты адресатов.
+  Для первого письма дополнительно проверяет вердикт адреса, отличие и правки лида.
+  Для ответа без правки сверяет использованные записи базы знаний с черновиком.
+- `connected`, `missing` и `batch` определяют доступность продаж и пачки.
+- `answer` готовит ответ в переписке, `followup` выбирает текст добивки без модели.
+- `policy` задаёт окно получателя, сигналы ящика, сторож и темп автоотправки.
+- `threads_to` и `addresses` связывают переписки и адреса для стоп-листа,
+  событий доставки и списков писем. У диалогов продаж нет строки `contacts`.
 
 **Отказ — только словами почты** (договор моста): «писать больше нельзя» (лид снят,
 передан, в стоп-листе) — `LeadStoppedError`, наследник стоп-листа: цепочка кончается; лид в
@@ -93,7 +61,9 @@ from backend.features.sales import (
     accept_all,
     autosend,
     chain,
+    company_hold,
     connection,
+    draft_facts,
     followup_texts,
     handoff,
     lead_addresses,
@@ -122,10 +92,7 @@ class LeadStoppedError(SuppressedError):
 
 
 class LeadMissingError(NotReadyError):
-    """У письма продаж нет лида: его собрала не сборка очереди продаж, или связь с лидом
-    пропала. Письмо не уйдёт, пока его не уберут из очереди. Наследник «не готово», а не
-    просто отказ: итог пачки называет его «письмо не готово к отправке» (`letters/batch.why`),
-    а не «почта отказала» — почта тут ни при чём (ревью стыков, хвост R1 5.3)."""
+    """Письмо без связи с лидом остаётся в очереди с причиной «не готово»."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -157,6 +124,7 @@ async def _dialog(session: AsyncSession, where: ColumnElement[bool]) -> Linked |
             .join(SalesLeadModel, SalesLeadModel.id == SalesThreadModel.lead_id)
             .join(DomainModel, DomainModel.id == SalesLeadModel.domain_id)
             .where(where)
+            .execution_options(populate_existing=True)
         )
     ).first()
     return None if found is None else Linked(*found._tuple())
@@ -278,7 +246,10 @@ async def stopped_by(
     reason = await session.scalar(
         select(SuppressionModel.reason)
         .where(
-            or_(SuppressionModel.domain_id == lead.domain_id, SuppressionModel.email == email),
+            or_(
+                SuppressionModel.domain_id == lead.domain_id,
+                func.lower(SuppressionModel.email) == email.strip().lower(),
+            ),
             holds_sales(now or datetime.now(UTC)),
         )
         .limit(1)
@@ -331,7 +302,7 @@ def _first_problem(dialog: Linked, message: MessageModel, shut: accept_all.Close
     verdict = corridor_verdict(message.uniqueness_pct or 0.0)
     if verdict is not None:
         return f"{verdict} — письмо продаж уходит только в коридоре, соберите очередь заново"
-    return EDITED if edited(dialog.lead, message) else None
+    return EDITED if edited(dialog.lead, message) else letter.subject_problem(message.subject)
 
 
 class FollowupStoppedError(SuppressedError):
@@ -350,7 +321,7 @@ async def check(session: AsyncSession, message: MessageModel) -> None:
         raise LeadMissingError(f"{what}: у письма продаж нет лида — письмо стоит убрать из очереди")
     await _writable(session, dialog, what)
     await _colleague_writable(session, message, dialog, what)
-    if (refused := _chain_refused(dialog, message, what)) is not None:
+    if (refused := await _chain_refused(session, dialog, message, what)) is not None:
         raise refused
     shut = await accept_all.closed_for(session, [dialog.lead] if message.step == FIRST_STEP else [])
     if message.step == FIRST_STEP and (why := _first_problem(dialog, message, shut)) is not None:
@@ -360,17 +331,31 @@ async def check(session: AsyncSession, message: MessageModel) -> None:
     problem = rule(message.body or "", signer)
     if problem is not None:
         raise _text_refused(message, what, problem)
+    await draft_facts.check(session, message, signer)
 
 
-def _chain_refused(dialog: Linked, message: MessageModel, what: str) -> SendError | None:
-    """Почему письмо цепочки не уходит, кому бы ни шло, — отказом; `None` — уходит. Лид в «кому
-    не пишем» (`not_writing.py`, решение владельца 13.10) — как стоп-лист: цепочка кончается.
-    Ответ в переписке — не письмо цепочки; первое письмо `check` судит ещё `_first_problem`."""
+async def _chain_refused(
+    session: AsyncSession, dialog: Linked, message: MessageModel, what: str
+) -> SendError | None:
+    """Первое письмо и добивка идут только прежнему адресату своей гипотезы.
+
+    Ключ добивки наследует адрес первого письма. Вердикт прежнего адреса нельзя
+    переносить на новый, даже если время правки лида не изменилось. Держателя
+    компании определяет то же правило, что при очистке. Ответы идут отдельно.
+    """
     if message.step >= ANSWER_STEP:
         return None
-    off = excluded(dialog.lead.email, dialog.host)
+    lead = dialog.lead
+    off = excluded(lead.email, dialog.host)
     if off is not None:
         return NotWritingError(f"{what}: {off} — письма продаж этому лиду не уходят")
+    if message.idempotency_key != letter.key(dialog.host, lead.email, message.step):
+        return LeadStoppedError(
+            f"{what}: адрес лида изменился после сборки цепочки — проверьте новый адрес"
+        )
+    holder = (await company_hold.holders(session, [lead.domain_id])).get(lead.domain_id)
+    if holder is not None and holder.hypothesis_id != lead.hypothesis_id:
+        return LeadStoppedError(f"{what}: {holder.words}")
     return None
 
 
@@ -408,6 +393,7 @@ async def answer(session: AsyncSession, thread_id: int, body: str, what: str) ->
     problem = letter.answer_problem(text, found)
     if problem is not None:
         raise NotReadyError(f"{what} не уходит: {problem}")
+    await draft_facts.before_queue(session, thread_id, text, found)
     return text
 
 

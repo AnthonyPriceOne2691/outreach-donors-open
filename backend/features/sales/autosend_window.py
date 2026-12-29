@@ -32,7 +32,7 @@ from backend.features.core import window
 from backend.features.core.domain import MessageStatus, Stage
 from backend.features.core.models.outreach import CampaignModel, MessageModel
 from backend.features.letters.chain import FIRST_STEP
-from backend.features.sales import accept_all
+from backend.features.sales import accept_all, bounced_elsewhere
 from backend.features.sales.models import SalesLeadModel, SalesThreadModel
 from backend.features.sales.policy import sales_policy, zones_of
 from backend.features.sales.unconfirmed import first_letter
@@ -69,6 +69,8 @@ class Waiting:
     held: int = 0
     #: Из них — на accept_all в закрытых гипотезах (`accept_all.Closed`): ждут порога, не очистки.
     closed: int = 0
+    #: Отдельно от доли accept_all — недавние отказы именно по адресу.
+    bounced: int = 0
 
 
 async def in_window(session: AsyncSession, now: datetime) -> Waiting:
@@ -78,9 +80,9 @@ async def in_window(session: AsyncSession, now: datetime) -> Waiting:
     rows = await session.execute(_queued(MessageModel, SalesLeadModel).order_by(MessageModel.id))
     queue = rows.tuples().all()
     frame = sales_policy().window
-    shut = await accept_all.closed_for(session, [lead for _, lead in queue])
+    shut = await accept_all.closed_for(session, [lead for _, lead in queue], now=now)
     found: list[MessageModel] = []
-    queued = zoneless = held = closed = 0
+    queued = zoneless = held = closed = bounced = 0
     for letter, lead in queue:
         if first_letter(lead) is not None:
             held += 1
@@ -89,6 +91,10 @@ async def in_window(session: AsyncSession, now: datetime) -> Waiting:
             held += 1
             closed += 1
             continue
+        if shut.bounced(lead):
+            held += 1
+            bounced += 1
+            continue
         queued += 1
         late = window.check(frame, zones_of(lead), now)
         if late is None:
@@ -96,7 +102,8 @@ async def in_window(session: AsyncSession, now: datetime) -> Waiting:
         elif late.delay is None:
             zoneless += 1
     first = found[0] if found else None
-    return Waiting(queued, tuple(letter.id for letter in found), first, zoneless, held, closed)
+    ids = tuple(letter.id for letter in found)
+    return Waiting(queued, ids, first, zoneless, held, closed, bounced)
 
 
 def _queued(*columns: Any) -> Select[Any]:
@@ -143,8 +150,9 @@ async def queue_stuck(session: AsyncSession) -> dict[str, int]:
     своими словами) или пояса получателя не знает никто (`window.NO_ZONE`). Слова причины → писем;
     причин без писем нет."""
     waiting = await in_window(session, datetime.now(UTC))
-    checked = waiting.held - waiting.closed
+    checked = waiting.held - waiting.closed - waiting.bounced
     found = {
+        bounced_elsewhere.WORDS: waiting.bounced,
         HELD.format(checked): checked,
         CLOSED.format(waiting.closed): waiting.closed,
         window.NO_ZONE: waiting.zoneless,
@@ -166,7 +174,14 @@ def held(waiting: Waiting) -> str:
     """Очередь — из одних писем, которые держит адрес лида, — словами: ждущие проверки адреса и
     accept_all закрытых гипотез — каждые своими. Обе причины — впереди общий счёт (`BOTH`):
     голова строки у значка считает все письма, а не одну причину."""
-    checked = waiting.held - waiting.closed
-    if checked and waiting.closed:
-        return BOTH.format(waiting.held, HELD.format(checked), CLOSED.format(waiting.closed))
-    return HELD.format(checked) if checked else CLOSED.format(waiting.closed)
+    checked = waiting.held - waiting.closed - waiting.bounced
+    reasons = []
+    if checked:
+        reasons.append(HELD.format(checked))
+    if waiting.closed:
+        reasons.append(CLOSED.format(waiting.closed))
+    if waiting.bounced:
+        reasons.append(f"{bounced_elsewhere.WORDS} ({waiting.bounced})")
+    if len(reasons) > 1:
+        return BOTH.format(waiting.held, reasons[0], "; ".join(reasons[1:]))
+    return reasons[0] if reasons else CLOSED.format(0)
