@@ -102,6 +102,25 @@ def test_balanced_distinct_letters() -> None:
 
 
 @pytest.mark.parametrize("kind", REFUSALS)
+@pytest.mark.parametrize("mark", ["?", "\uff1f", "\u061f"])
+def test_negative_request_with_parenthetical_time(kind: SalesKind, mark: str) -> None:
+    found = KindFound(kind, 0.95, quote="Not now")
+    text = f"Not now. Could you not call me (after 6 pm){mark}"
+    assert not needs_second_look(text)
+    decision = decide(found, 0.8, text=text)
+    assert decision.route is Route.CLOSED
+    assert decision.waits is False
+    assert decision == decide(found, 0.8)
+
+    question = f"Not now. Don't call me (pricing{mark})"
+    assert needs_second_look(question)
+    manual = decide(found, 0.8, text=question)
+    assert manual.route is Route.MANUAL
+    assert manual.waits is True
+    assert "вопрос или просьба" in manual.reason
+
+
+@pytest.mark.parametrize("kind", REFUSALS)
 @pytest.mark.parametrize("text", MANUAL + EDGE_MANUAL)
 def test_refusal_with_request_waits(kind: SalesKind, text: str) -> None:
     found = KindFound(kind, 0.95, quote="Not now")
