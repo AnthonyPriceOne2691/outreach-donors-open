@@ -112,6 +112,10 @@ async def write(
         warning = await _note(kommo, row, card)
     except KommoError as exc:
         row.kommo, row.last_error = _refusal_state(exc), f"Kommo: {exc}"
+        if row.kommo is HandoffKommo.RETRY:
+            # Запрос можно повторить. Гибель задачи на тревоге или сообщении
+            # не должна оставлять в базе признак незавершённого создания сделки.
+            await session.commit()
         logger.warning(
             "продажи: Kommo не принял передачу лида",
             extra={"handoff_id": row.id, "kommo": row.kommo.value, "error": str(exc)},

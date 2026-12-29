@@ -156,6 +156,53 @@ async def test_job_killed_inside_the_deal_write_makes_no_second_deal(
     assert sum("проверить в Kommo" in text for text in alerts) == 1
 
 
+async def test_retry_survives_job_killed_on_telegram_after_connection_refusal(
+    session: AsyncSession,
+    http: httpx.AsyncClient,
+    alerts: Alerts,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Связи до отправки не было. Остановка на Telegram сохраняет безопасный повтор."""
+
+    async def killed_send(*_args: object, **_kwargs: object) -> None:
+        raise _Killed
+
+    dialog = await sales_dialog(session)
+    row = await handoff.start(session, dialog.thread.id, enqueue=lambda _id: None, now=lambda: NOW)
+    kommo = _DiesInsideTheDeal()
+    kommo.offline = True
+    kommo.dying = False
+    jobs = _job_sessions(session)
+    with monkeypatch.context() as patch:
+        patch.setattr(SalesBot, "send", killed_send)
+        async with jobs() as dying:
+            with pytest.raises(_Killed):
+                await handoff.process(dying, row.id, deps(http, alerts, kommo))
+
+    row = await reread(session, row.id)
+    assert row.kommo is HandoffKommo.RETRY
+    assert row.kommo_lead_id is None
+    assert kommo.writes == 0
+    assert not kommo.leads
+    assert not any("проверить в Kommo" in text for text in alerts)
+
+    kommo.offline = False
+    stale = NOW + timedelta(seconds=max(cfg.HANDOFF_CLAIM_SEC, cfg.HANDOFF_RETRY_SEC) + 1)
+    assert await handoff.due(session, now=stale) == [row.id]
+    async with jobs() as next_job:
+        await handoff.process(next_job, row.id, deps(http, alerts, kommo, at=stale))
+
+    row = await reread(session, row.id)
+    assert row.kommo is HandoffKommo.DONE
+    assert row.telegram is HandoffTelegram.SENT
+    assert row.kommo_lead_id is not None
+    assert list(kommo.leads) == [row.kommo_lead_id]
+    assert kommo.writes == 1
+    assert not any("проверить в Kommo" in text for text in alerts)
+    later = stale + timedelta(seconds=cfg.HANDOFF_RETRY_SEC + 1)
+    assert await handoff.due(session, now=later) == []
+
+
 # --- D2: срок прохода и постановка задачи ------------------------------------------------
 
 
