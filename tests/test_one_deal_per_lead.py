@@ -4,20 +4,25 @@ from __future__ import annotations
 
 import asyncio
 from dataclasses import replace
+from datetime import UTC, datetime, timedelta
 
-from backend.api.replies import routes
+import httpx
+import pytest
+from backend.api.replies import lead_kommo_api, routes
 from backend.api.threads import routes as threads
 from backend.features.core.domain import ReplyKind, Stage
 from backend.features.core.models.access import UserModel
 from backend.features.core.models.lead_kommo import LeadKommoModel
 from backend.features.core.models.outreach import CampaignModel, ReplyModel, ThreadModel
 from backend.features.lead_kommo import handoff, jobs
+from backend.features.lead_kommo.jobs import lead_client as real_lead_client
 from backend.features.replies import lead_auto
 from backend.features.replies.advertiser_reply import Kind, Read
 from backend.features.replies.lead_decision import MODEL_BY
 from backend.features.replies.repository import LeadError, ReplyRepository
 from sqlalchemy import select
 from tests import test_d03_rollback as rollback
+from tests import test_sales_kommo_gateway as gateway
 from tests.test_lead_auto_price import NOW, PRICE
 
 stand = rollback.case
@@ -364,3 +369,161 @@ async def test_auto_and_operator_start_together(stand: rollback._Case) -> None:
     else:
         assert manual == FIRST
         await _one_deal(stand, FIRST)
+
+
+def _wire(
+    stand: rollback._Case, monkeypatch: pytest.MonkeyPatch, body: bytes
+) -> list[httpx.Request]:
+    """Вернуть штатный клиент вместо заглушки Д03. Подставить только транспорт шлюза."""
+    requests: list[httpx.Request] = []
+
+    def respond(request: httpx.Request) -> httpx.Response:
+        requests.append(request)
+        assert request.method == "POST"
+        assert str(request.url) == gateway.URL
+        return httpx.Response(200, content=body)
+
+    def isolated_http() -> httpx.AsyncClient:
+        client = httpx.AsyncClient(transport=httpx.MockTransport(respond))
+        stand.clients.append(client)
+        return client
+
+    gateway._configure(monkeypatch, "live")
+    monkeypatch.setattr(jobs, "_http", isolated_http)
+    monkeypatch.setattr(jobs, "lead_client", real_lead_client)
+    return requests
+
+
+async def _unconfirmed_card(stand: rollback._Case, row_id: int) -> int:
+    async with stand.factory() as fresh:
+        row = (await fresh.scalars(select(LeadKommoModel))).one()
+        assert row.id == row_id
+        assert row.reply_id == stand.reply_id
+        assert row.claimed_at is None
+        assert row.done_at is None
+        assert row.due_at is None
+        assert row.kommo_lead_id is None
+        alarm = rollback._assert_attempt_alarm(row, 1)
+        view = await threads.one_thread(row.thread_id, UserModel(email=SECOND), fresh)
+        card = view.lead_kommo
+        assert card is not None
+        assert card.id == row_id
+        assert card.reply_id == stand.reply_id
+        assert card.state == handoff.State.UNCONFIRMED.value
+        assert card.kommo_lead_id is None
+        assert card.deal_url is None
+        assert card.words == alarm
+        assert "не подтверждена" in card.words
+        assert "проверить в Kommo" in card.words
+        assert "echo.example" not in card.words
+        return row.thread_id
+
+
+async def _no_second_request(stand: rollback._Case, row_id: int) -> None:
+    later = datetime.now(UTC) + timedelta(days=1)
+    async with stand.factory() as session:
+        reply = await ReplyRepository(session).reply(stand.reply_id)
+        sent = await lead_kommo_api.send_again(session, reply, by=SECOND)
+        assert not sent.moved
+        assert sent.code == handoff.State.UNCONFIRMED.value
+    assert await jobs.retry_pass(now=later) == []
+    repeated = await jobs.run(row_id)
+    assert repeated["state"] == handoff.State.UNCONFIRMED.value
+    assert repeated["kommo_lead_id"] is None
+    assert stand.queued == [row_id]
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        pytest.param(b"", id="empty"),
+        pytest.param(b'{"success":true}', id="missing-number"),
+        pytest.param(b'{"success":true,"lead_id":0}', id="zero"),
+        pytest.param(
+            b'[{"success":true,"lead_id":701},{"success":true,"lead_id":702}]',
+            id="two-deals",
+        ),
+        pytest.param(b"<html>echo.example</html>", id="not-json"),
+        pytest.param(b'{"success":true,"lead_id":9223372036854775808}', id="overflow"),
+    ],
+)
+async def test_bad_gateway_reply_needs_manual_check(
+    stand: rollback._Case, monkeypatch: pytest.MonkeyPatch, body: bytes
+) -> None:
+    requests = _wire(stand, monkeypatch, body)
+    await _take(stand, stand.reply_id, FIRST)
+    [row_id] = stand.queued
+    result = await jobs.run(row_id)
+    assert result["state"] == handoff.State.UNCONFIRMED.value
+    assert result["kommo_lead_id"] is None
+    assert len(requests) == 1
+    thread_id = await _unconfirmed_card(stand, row_id)
+    await _no_second_request(stand, row_id)
+    assert await _unconfirmed_card(stand, row_id) == thread_id
+    stand.alert.assert_awaited_once()
+    message = stand.alert.await_args_list[0].args[0]
+    assert "не подтверждена" in message
+    assert "echo.example" not in message
+    assert len(requests) == 1
+    args = ["--thread", str(thread_id), "--reply", str(stand.reply_id), "--checked-deal"]
+    await jobs.confirm_command([*args, "701"])
+    with pytest.raises(SystemExit) as refused:
+        await jobs.confirm_command([*args, "702"])
+    assert refused.value.code == 2
+    async with stand.factory() as fresh:
+        saved = (await fresh.scalars(select(LeadKommoModel))).one()
+        assert saved.id == row_id
+        assert saved.state == handoff.State.DONE.value
+        assert saved.kommo_lead_id == 701
+        assert saved.done_at is not None
+        assert saved.last_error is None
+        assert saved.due_at is None
+        assert saved.attempts == 1
+        assert saved.started_by == FIRST
+        view = await threads.one_thread(thread_id, UserModel(email=SECOND), fresh)
+        assert view.lead_kommo is not None
+        assert view.lead_kommo.state == handoff.State.DONE.value
+        assert view.lead_kommo.kommo_lead_id == 701
+        assert view.lead_kommo.words == "сделка №701"
+    assert (await jobs.run(row_id))["kommo_lead_id"] == 701
+    assert len(requests) == 1
+    assert stand.queued == [row_id]
+    stand.alert.assert_awaited_once()
+    stand.gateway.create_complex_lead.assert_not_awaited()
+
+
+async def test_gateway_confirms_one_number(
+    stand: rollback._Case, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    requests = _wire(stand, monkeypatch, b'{"success":true,"lead_id":703}')
+    row_id = await stand.hand()
+    result = await jobs.run(row_id)
+    assert result["state"] == handoff.State.DONE.value
+    assert result["kommo_lead_id"] == 703
+    assert (await jobs.run(row_id))["kommo_lead_id"] == 703
+    assert len(requests) == 1
+    stand.alert.assert_not_awaited()
+
+
+async def test_manual_check_rejects_wrong_numbers_and_active_attempt(
+    stand: rollback._Case,
+) -> None:
+    row_id = await stand.hand()
+    stand.gateway.create_complex_lead.return_value = replace(rollback.CREATED, id=0)
+    assert (await jobs.run(row_id))["state"] == handoff.State.UNCONFIRMED.value
+    thread_id = await _unconfirmed_card(stand, row_id)
+    async with stand.factory() as session:
+        for reply_id, deal_id in ((stand.reply_id, 0), (stand.reply_id + 1, 701)):
+            assert not await handoff.confirm_checked(
+                session, thread_id=thread_id, reply_id=reply_id, deal_id=deal_id
+            )
+        row = await session.get(LeadKommoModel, row_id)
+        assert row is not None
+        row.claimed_at = NOW
+        await session.flush()
+        assert not await handoff.confirm_checked(
+            session, thread_id=thread_id, reply_id=stand.reply_id, deal_id=701
+        )
+        assert row.state == handoff.State.UNCONFIRMED.value
+        assert row.kommo_lead_id is None
+    stand.gateway.create_complex_lead.assert_awaited_once()

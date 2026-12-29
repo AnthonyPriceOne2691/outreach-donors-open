@@ -48,10 +48,13 @@ from backend.features.sales.handoff_text import dialog_link
 from backend.features.sales.kommo import KommoClient
 from backend.features.sales.kommo_types import (
     KommoError,
+    KommoFormatError,
     KommoRefusedError,
     KommoUnavailableError,
     NewLead,
 )
+
+from backend.features.sales.kommo_wire import number_of
 
 logger = logging.getLogger(__name__)
 
@@ -245,6 +248,33 @@ async def _taken_in_another_thread(
     return await _by_address(session, taken.domain_id, address, lock=lock)
 
 
+async def confirm_checked(
+    session: AsyncSession, *, thread_id: int, reply_id: int, deal_id: int
+) -> bool:
+    """После ручной сверки привязать существующую сделку. Коммитит вызывающий.
+
+    Номер исходного ответа защищает от закрытия чужой передачи в связанном диалоге.
+    Пока запрос выполняется, его результат может ещё прийти — менять строку нельзя.
+    """
+    if number_of(deal_id) is None or deal_id >= 2**63:
+        return False
+    row = await of_thread(session, thread_id, lock=True)
+    if (
+        row is None
+        or row.reply_id != reply_id
+        or row.state != State.UNCONFIRMED.value
+        or row.claimed_at is not None
+        or row.kommo_lead_id is not None
+    ):
+        return False
+    row.kommo_lead_id = deal_id
+    row.state = State.DONE.value
+    row.done_at = datetime.now(UTC)
+    row.last_error = None
+    row.due_at = None
+    return True
+
+
 def again(row: LeadKommoModel, *, now: datetime) -> bool:
     """«Передать в CRM ещё раз»: отказ или повтор — снова в работу. Сделка есть или запись не
     подтверждена — нет: вторая сделка в Kommo не отзывается. Ждёт задачи — работа уже есть."""
@@ -339,6 +369,14 @@ async def _write(
     await session.commit()
     try:
         created = await kommo.create_complex_lead(lead)
+        if number_of(created.id) is None or created.id >= 2**63:
+            raise KommoFormatError("Некорректный номер сделки")
+    except KommoFormatError:
+        # Тело чужого ответа может содержать данные лида. Оставляем безопасную тревогу попытки.
+        return (
+            f"{headline(row)}: ответ шлюза не по форме, запись не подтверждена, автоповтора нет",
+            REFUSALS[State.UNCONFIRMED],
+        )
     except KommoError as exc:
         state = _refusal_state(exc)
         reason = f"Kommo: {exc}"

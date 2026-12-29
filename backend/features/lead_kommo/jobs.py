@@ -15,6 +15,7 @@
 
 from __future__ import annotations
 
+import argparse
 import asyncio
 import logging
 from dataclasses import replace
@@ -30,7 +31,7 @@ from backend.config import outreach as cfg
 from backend.config import sales as sales_cfg
 from backend.config import storage
 from backend.config.startup_checks import ConfigError, check_storage
-from backend.features.lead_kommo.handoff import due, enabled, process
+from backend.features.lead_kommo.handoff import confirm_checked, due, enabled, process
 from backend.features.runs.failures import described, is_permanent
 from backend.features.sales.kommo import KommoClient, KommoGateway
 from backend.features.sales.kommo import _gateway_account as sales_gateway_account
@@ -188,3 +189,40 @@ def send_lead_to_kommo(row_id: int) -> dict[str, Any]:
             extra={"lead_kommo": row_id, "error": described(exc)},
         )
         return {"error": described(exc), "permanent": True}
+
+
+async def confirm_command(args: list[str] | None = None) -> None:
+    """Ручная сверка без клиента Kommo и очереди.
+
+    python -m backend.features.lead_kommo.jobs --thread N --reply N --checked-deal N
+    Номера диалога и исходного ответа берутся из карточки, номер сделки — после сверки.
+    """
+    parser = argparse.ArgumentParser(description="Закрыть передачу после ручной сверки в Kommo")
+    parser.add_argument("--thread", type=int, required=True, help="номер диалога")
+    parser.add_argument("--reply", type=int, required=True, help="исходный ответ передачи")
+    parser.add_argument("--checked-deal", type=int, required=True, help="номер сверенной сделки")
+    options = parser.parse_args(args)
+    check_storage()
+    engine = create_async_engine(storage.DSN)
+    try:
+        factory = async_sessionmaker(engine, expire_on_commit=False)
+        async with factory.begin() as session:
+            changed = await confirm_checked(
+                session,
+                thread_id=options.thread,
+                reply_id=options.reply,
+                deal_id=options.checked_deal,
+            )
+        if not changed:
+            parser.error("Проверьте номера и состояние передачи. Изменений нет.")
+        logger.info(
+            "лиды: передача подтверждена после ручной сверки",
+            extra={"thread_id": options.thread, "kommo_lead_id": options.checked_deal},
+        )
+    finally:
+        await engine.dispose()
+
+
+if __name__ == "__main__":
+    setup_logging()
+    asyncio.run(confirm_command())
