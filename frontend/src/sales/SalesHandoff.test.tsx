@@ -97,6 +97,17 @@ const SETTLED: SalesHandoff = {
   telegram_words: 'отправлено',
 };
 
+const CONFIRMED: SalesHandoff = {
+  ...SETTLED,
+  kommo: 'done',
+  kommo_words: 'сделка №417',
+};
+
+const ACCEPTED = 'Telegram — личное сообщение принято сервисом';
+const DEAL = 'Kommo — сделка №417 подтверждена';
+const RECORDED =
+  'Передача записана. Задача поставлена в очередь продаж. Ответ больше не ждёт человека.';
+
 const DONE: HandedOver = {
   handoff: PENDING,
   queued: true,
@@ -124,11 +135,19 @@ function handed(handoff: SalesHandoff) {
   };
 }
 
-function line(handoff: SalesHandoff): string {
-  return (
-    `Передан в CRM ${formatDateTime(handoff.at)}: Kommo — ${handoff.kommo_words}, ` +
-    `Telegram — ${handoff.telegram_words}.`
-  );
+function expectStatus(container: HTMLElement, handoff: SalesHandoff, kommo: string, telegram: string) {
+  const status = within(container);
+  expect(status.getByText(`Передача записана ${formatDateTime(handoff.at)}`)).toBeInTheDocument();
+  expect(status.getByText(kommo)).toBeInTheDocument();
+  expect(status.getByText(telegram)).toBeInTheDocument();
+  expect(container).not.toHaveTextContent(/Передан в CRM|прочитан|прочтён|прочтено/i);
+  expect(status.queryByRole('button', { name: BUTTON })).not.toBeInTheDocument();
+}
+
+async function expectSettled() {
+  const card = await screen.findByRole('region', { name: 'Передача в CRM' });
+  await within(card).findByText(ACCEPTED);
+  expectStatus(card, SETTLED, `Kommo — ${SETTLED.kommo_words}`, ACCEPTED);
 }
 
 async function opened() {
@@ -172,12 +191,16 @@ describe('«Передать в CRM» у ответа продаж', () => {
     await user.click(within(card).getByRole('button', { name: BUTTON }));
     // Подтверждение у кнопки называет последствие: лид уходит наружу.
     const ask = await screen.findByRole('dialog');
-    expect(ask).toHaveTextContent('Уйдут сделка в Kommo и сообщение телемаркетологу в Telegram');
+    expect(ask).toHaveTextContent('Сервис запишет передачу и попробует создать сделку в Kommo');
+    expect(ask).toHaveTextContent('отправить сообщение телемаркетологу в Telegram');
+    expect(ask).toHaveTextContent('Писем продаж лиду больше не будет');
+    expect(posts(recorded.calls)).toHaveLength(0);
     await user.click(within(ask).getByRole('button', { name: 'Передать' }));
 
-    // Исход — словами под кнопкой и уведомлением.
-    await waitFor(() => expect(screen.getAllByText(DONE.said)).toHaveLength(2));
-    expect(await screen.findByText(line(SETTLED))).toBeInTheDocument();
+    // POST подтверждает запись, результаты каналов приходят при перечитывании.
+    await waitFor(() => expect(screen.getAllByText(RECORDED)).toHaveLength(2));
+    expect(screen.queryByText(DONE.said)).not.toBeInTheDocument();
+    await expectSettled();
     expect(screen.queryByRole('button', { name: BUTTON })).not.toBeInTheDocument();
     expect(posts(recorded.calls)).toHaveLength(1);
   });
@@ -198,6 +221,8 @@ describe('«Передать в CRM» у ответа продаж', () => {
     );
 
     await waitFor(() => expect(screen.getAllByText(said)).toHaveLength(2));
+    expect(screen.getByText('Запрос передачи отклонён')).toBeInTheDocument();
+    expect(screen.queryByText(/Исход запроса передачи неизвестен/)).not.toBeInTheDocument();
     const card = screen.getByRole('region', { name: 'Ответ ждёт человека' });
     expect(within(card).getByText(said)).toBeInTheDocument();
     expect(within(card).getByRole('button', { name: BUTTON })).toBeEnabled();
@@ -224,10 +249,82 @@ describe('«Передать в CRM» у ответа продаж', () => {
       within(await screen.findByRole('dialog')).getByRole('button', { name: 'Передать' }),
     );
 
-    expect(await screen.findByText(line(PENDING))).toBeInTheDocument();
+    const card = await screen.findByRole('region', { name: 'Передача в CRM' });
+    expectStatus(card, PENDING, 'Kommo — запись ждёт задачи', 'Telegram — ещё не отправлено');
     expect(screen.queryByRole('button', { name: BUTTON })).not.toBeInTheDocument();
-    const card = screen.getByRole('region', { name: 'Передача в CRM' });
-    expect(within(card).getByText(said)).toBeInTheDocument();
+    const repeated =
+      'Передача уже записана. На момент повтора — Kommo — запись ждёт задачи, ' +
+      'Telegram — ещё не отправлено; повтор ничего не меняет';
+    expect(await within(card).findByText(repeated)).toBeInTheDocument();
+    expect(screen.getAllByText(repeated)).toHaveLength(2);
+  });
+
+  it.each([true, false])('ответ POST потерян, запись при перечитывании — %s', async (saved) => {
+    let sent = 0;
+    let checked = false;
+    serve({
+      'GET /api/auth/me': { body: ADMIN },
+      'GET /api/threads/5': () => {
+        if (sent > 0) checked = true;
+        return { body: checked && saved ? handed(CONFIRMED) : WAITING };
+      },
+    });
+    const served = vi.mocked(globalThis.fetch).getMockImplementation();
+    vi.mocked(globalThis.fetch).mockImplementation((input, init) => {
+      if (init?.method !== 'POST') return served!(input, init);
+      sent += 1;
+      return Promise.reject(new TypeError('Failed to fetch'));
+    });
+    const user = userEvent.setup();
+    await opened();
+    await user.click(screen.getByRole('button', { name: BUTTON }));
+    await user.click(
+      within(await screen.findByRole('dialog')).getByRole('button', { name: 'Передать' }),
+    );
+
+    await waitFor(() => expect(checked).toBe(true));
+    const unknown = /Исход запроса передачи неизвестен/;
+    if (saved) {
+      const card = await screen.findByRole('region', { name: 'Передача в CRM' });
+      expectStatus(card, CONFIRMED, DEAL, ACCEPTED);
+      await waitFor(() => expect(screen.queryAllByText(unknown)).toHaveLength(0));
+      expect(card).not.toHaveTextContent('Failed to fetch');
+      expect(screen.queryByRole('button', { name: BUTTON })).not.toBeInTheDocument();
+    } else {
+      const card = screen.getByRole('region', { name: 'Ответ ждёт человека' });
+      expect(await within(card).findByText(unknown)).toBeInTheDocument();
+      expect(screen.getAllByText(unknown)).toHaveLength(2);
+      expect(card).not.toHaveTextContent('Передача записана');
+    }
+    expect(screen.queryByText('Запрос передачи отклонён')).not.toBeInTheDocument();
+    expect(sent).toBe(1);
+  });
+
+  it('после обработки по расписанию карточка больше не сообщает об ожидании', async () => {
+    let saved = false;
+    const recorded = serve({
+      'GET /api/auth/me': { body: ADMIN },
+      'GET /api/threads/5': () => ({ body: saved ? handed(CONFIRMED) : WAITING }),
+      [`POST ${PATH}`]: () => {
+        saved = true;
+        return { body: { ...DONE, queued: false } };
+      },
+    });
+    const user = userEvent.setup();
+    await opened();
+    await user.click(screen.getByRole('button', { name: BUTTON }));
+    await user.click(
+      within(await screen.findByRole('dialog')).getByRole('button', { name: 'Передать' }),
+    );
+
+    const card = await screen.findByRole('region', { name: 'Передача в CRM' });
+    expectStatus(card, CONFIRMED, DEAL, ACCEPTED);
+    expect(
+      await within(card).findByText('Передача записана. Ответ больше не ждёт человека.'),
+    ).toBeInTheDocument();
+    expect(screen.queryAllByText(/Передача ждёт обработки/)).toHaveLength(0);
+    expect(screen.getByText(/При регистрации задача не попала в очередь/)).toBeInTheDocument();
+    expect(posts(recorded.calls)).toHaveLength(1);
   });
 
   it('пока запрос идёт, кнопка занята — второе нажатие не уходит', async () => {
@@ -265,8 +362,13 @@ describe('«Передать в CRM» у ответа продаж', () => {
       );
       await Promise.resolve();
     });
-    // Под кнопкой и в уведомлении.
-    await waitFor(() => expect(screen.getAllByText(DONE.said)).toHaveLength(2));
+    // Под кнопкой и в уведомлении подтверждается только регистрация.
+    await waitFor(() => expect(screen.getAllByText(RECORDED)).toHaveLength(2));
+    const card = screen.getByRole('region', { name: 'Ответ ждёт человека' });
+    expectStatus(card, PENDING, 'Kommo — запись ждёт задачи', 'Telegram — ещё не отправлено');
+    expect(card).not.toHaveTextContent('сделка №');
+    expect(card).not.toHaveTextContent(ACCEPTED);
+    expect(sent).toBe(1);
   });
 
   it('передача уже есть — строка состояния вместо кнопки; сбой — янтарной плашкой', async () => {
@@ -284,11 +386,93 @@ describe('«Передать в CRM» у ответа продаж', () => {
     await opened();
 
     const card = screen.getByRole('region', { name: 'Передача в CRM' });
-    expect(within(card).getByRole('alert')).toHaveTextContent(line(failed));
+    expectStatus(
+      within(card).getByRole('alert'),
+      failed,
+      `Kommo — ${failed.kommo_words}`,
+      `Telegram — ${failed.telegram_words}`,
+    );
     expect(screen.queryByRole('button', { name: BUTTON })).not.toBeInTheDocument();
     // Ничего не ждёт человека — и закрывать нечего (`SalesClose.test.tsx`: у переданного лида,
     // чей ответ ждёт, «Закрыть без ответа» есть).
     expect(screen.queryByRole('button', { name: 'Закрыть без ответа' })).not.toBeInTheDocument();
+  });
+
+  it.each([
+    {
+      name: 'всё дошло',
+      handoff: CONFIRMED,
+      kommo: DEAL,
+      telegram: ACCEPTED,
+      trouble: false,
+    },
+    {
+      name: 'отказ Kommo при успешной доставке в Telegram',
+      handoff: { ...CONFIRMED, kommo: 'failed', kommo_words: 'отказ: нет прав' },
+      kommo: 'Kommo — отказ: нет прав',
+      telegram: ACCEPTED,
+      trouble: true,
+    },
+    {
+      name: 'сделка подтверждена, сообщение не доставлено',
+      handoff: {
+        ...CONFIRMED,
+        telegram: 'undelivered',
+        telegram_words: 'не доставлено, повторим по расписанию',
+      },
+      kommo: DEAL,
+      telegram: 'Telegram — не доставлено, повторим по расписанию',
+      trouble: true,
+    },
+    {
+      name: 'исход Kommo неизвестен, Telegram принял сообщение',
+      handoff: {
+        ...CONFIRMED,
+        kommo: 'unconfirmed',
+        kommo_words: 'запись не подтверждена — проверить в Kommo руками',
+      },
+      kommo: 'Kommo — исход неизвестен — запись не подтверждена — проверить в Kommo руками',
+      telegram: ACCEPTED,
+      trouble: true,
+    },
+    {
+      name: 'ручное закрытие без сделки',
+      handoff: { ...CONFIRMED, kommo_words: 'передача закрыта руками, сделки нет' },
+      kommo: 'Kommo — передача закрыта руками, сделки нет',
+      telegram: ACCEPTED,
+      trouble: false,
+    },
+    {
+      name: 'Kommo ждёт повтора по расписанию',
+      handoff: {
+        ...CONFIRMED,
+        kommo: 'retry',
+        kommo_words: 'не ответил — повторяем по расписанию',
+      },
+      kommo: 'Kommo — не ответил — повторяем по расписанию',
+      telegram: ACCEPTED,
+      trouble: true,
+    },
+  ] satisfies Array<{
+    name: string;
+    handoff: SalesHandoff;
+    kommo: string;
+    telegram: string;
+    trouble: boolean;
+  }>)('$name', async ({ handoff, kommo, telegram, trouble }) => {
+    const recorded = serve({
+      'GET /api/auth/me': { body: ADMIN },
+      'GET /api/threads/5': { body: handed(handoff) },
+    });
+    await opened();
+    const card = screen.getByRole('region', { name: 'Передача в CRM' });
+    expectStatus(card, handoff, kommo, telegram);
+    if (trouble) {
+      expectStatus(within(card).getByRole('alert'), handoff, kommo, telegram);
+    } else {
+      expect(within(card).queryByRole('alert')).not.toBeInTheDocument();
+    }
+    expect(posts(recorded.calls)).toHaveLength(0);
   });
 
   it('лид ответил, ответ уже разобран, передачи нет — «Передать в CRM» без «Закрыть»; после подтверждения — передача', async () => {
@@ -327,7 +511,9 @@ describe('«Передать в CRM» у ответа продаж', () => {
     const ask = await screen.findByRole('dialog');
     await user.click(within(ask).getByRole('button', { name: 'Передать' }));
 
-    expect(await screen.findByText(line(SETTLED))).toBeInTheDocument();
+    await expectSettled();
+    const receipt = 'Передача записана. Задача поставлена в очередь продаж.';
+    await waitFor(() => expect(screen.getAllByText(receipt)).toHaveLength(2));
     expect(screen.queryByRole('button', { name: BUTTON })).not.toBeInTheDocument();
     expect(posts(recorded.calls)).toHaveLength(1);
   });
@@ -394,6 +580,22 @@ describe('итог задачи передачи — перечитывание�
 });
 
 describe('итог нажатия — только своей переписки', () => {
+  it('при сбое очереди ожидание показывается до получения результата задачи', () => {
+    const data = { ...DONE, queued: false, released: [21, 22] };
+    const hand = { variables: 5, data, isPending: false, error: null } as unknown as HandMutation;
+    expect(pressedOn(hand, 5)).toEqual({
+      busy: false,
+      said:
+        'Передача записана. Задача не попала в очередь. Передача ждёт обработки по расписанию. ' +
+        'С ожидания человека снято ответов — 2.',
+      refusal: null,
+      handoff: PENDING,
+    });
+    expect(pressedOn(hand, 5, CONFIRMED).said).toBe(
+      'Передача записана. С ожидания человека снято ответов — 2.',
+    );
+  });
+
   it('нажатие в соседней переписке здесь не показывается: ни итог, ни отказ, ни занятая кнопка', () => {
     const pressed = { variables: 5, isPending: true, data: DONE, error: new Error('отказ') };
     const hand = pressed as unknown as HandMutation;
@@ -401,7 +603,7 @@ describe('итог нажатия — только своей переписки
     expect(pressedOn(hand, 6)).toEqual({ busy: false, said: null, refusal: null, handoff: null });
     expect(pressedOn(hand, 5)).toEqual({
       busy: true,
-      said: DONE.said,
+      said: RECORDED,
       refusal: pressed.error,
       handoff: DONE.handoff,
     });

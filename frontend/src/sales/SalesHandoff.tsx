@@ -18,8 +18,9 @@
  * «пишите другому», «не сейчас»), — одна строка с «Передать в CRM» (слово владельца 30.11.2026:
  * лида, ответившего письмом, передают и после разбора). Отписавшемуся — нет:
  * звонить тому, кто просил не писать, нельзя (сервер откажет и сам, `handoff_manual`). Передача
- * уже есть — вместо кнопки строка состояния «Передан в CRM <дата>: Kommo — …, Telegram — …»
- * словами сервера; сбой Kommo или недоставленное сообщение — янтарной плашкой: нужно внимание.
+ * уже есть — вместо кнопки показываем дату записи и два независимых результата.
+ * Регистрация передачи не подтверждает создание сделки. Telegram подтверждает приём сообщения.
+ * Сбой Kommo или недоставленное сообщение выделяем янтарной плашкой.
  *
  * **Лид передан, а его ответ ждёт человека** (замечание 08.12.2026). Новое письмо переданного
  * лида уходит той же передачей, но вид, который модель не разобрала уверенно, ждёт человека
@@ -47,9 +48,10 @@
 
 import { Alert, Button, Card, Group, Stack, Text } from '@mantine/core';
 import { useMutation, useQuery } from '@tanstack/react-query';
+import { useEffect } from 'react';
 import type { ReactNode } from 'react';
 
-import { refusalOf } from '../api/client';
+import { ApiError, refusalOf } from '../api/client';
 import { fetchThread } from '../api/outreach';
 import type { ThreadView } from '../api/thread';
 import type { IncomingCard } from '../api/types';
@@ -59,7 +61,7 @@ import { shownAddress } from '../hostName';
 import { notify, refuse, settle } from '../notices';
 import { activeReply } from '../threads/threadTimeline';
 import { handOver } from './handoffApi';
-import type { SalesHandoff as Handoff, ThreadHandoff } from './handoffApi';
+import type { HandedOver, SalesHandoff as Handoff, ThreadHandoff } from './handoffApi';
 import { CloseButton, closedOn, useCloseWithoutAnswer, useRereadThread } from './SalesClose';
 import { useMayWrite, WriteRight } from './WriteRight';
 
@@ -68,17 +70,18 @@ export const SETTLE_EVERY_MS = 4000;
 /** …и не дольше этого от передачи: дальше передачу берёт проход по расписанию. */
 export const SETTLE_FOR_MS = 2 * 60 * 1000;
 
-/** Состояния, на которые нужно внимание человека: Kommo не записал, сообщение не дошло. */
+/** Отказ, ожидание повтора и неизвестный исход записи требуют внимания. */
 const TROUBLE_KOMMO: ReadonlySet<string> = new Set(['retry', 'unconfirmed', 'failed']);
 
 const ASK =
-  'Передать лида в CRM? Уйдут сделка в Kommo и сообщение телемаркетологу в Telegram; писем ' +
-  'продаж лиду больше не будет, ответы переписки перестанут ждать человека.';
+  'Передать лида в CRM? Сервис запишет передачу и попробует создать сделку в Kommo ' +
+  'и отправить сообщение телемаркетологу в Telegram. Писем продаж лиду больше не будет, ' +
+  'ответы переписки перестанут ждать человека.';
 
 /** Подтверждение закрытия у переданного лида: сделка и передача остаются, а не «их не будет». */
 const HANDED_ASK =
-  'Закрыть без ответа? Ответ перестанет ждать человека. Лид уже передан телемаркетологу: ' +
-  'передача и сделка в Kommo остаются как есть, писем продаж лиду и так нет.';
+  'Закрыть без ответа? Ответ перестанет ждать человека. Передача уже записана. ' +
+  'Если сделка создана, передача и сделка в Kommo остаются как есть. Писем продаж лиду и так нет.';
 
 /** Передача ещё в пути: задача Kommo и Telegram не отработала, и прошло меньше двух минут. */
 export function settling(handoff: Handoff | null): boolean {
@@ -99,6 +102,37 @@ function useSettling(threadId: number, handoff: Handoff | null): void {
 
 /** Ключ отказа в уведомлениях — свой у каждой переписки (`notices.ts`). */
 const actionOf = (threadId: number) => `thread-handoff-${threadId}`;
+const unknownOf = (threadId: number) => `${actionOf(threadId)}-unknown`;
+const UNKNOWN = 'Исход запроса передачи неизвестен. Проверьте переписку перед повтором.';
+
+/** Потеря ответа и ошибка сервера возможны уже после регистрации передачи. */
+function explicitRefusal(failure: Error): boolean {
+  return failure instanceof ApiError && [400, 401, 403, 404, 409, 422].includes(failure.status);
+}
+
+/** У повтора сохраняем подробности обоих каналов на момент ответа сервера. */
+function refusalMessage(failure: Error): string {
+  return refusalOf(failure).replace(
+    /^лид уже передан телемаркетологу: /i,
+    'Передача уже записана. На момент повтора — ',
+  );
+}
+
+/** Уведомление сообщает факт записи. Ожидание в карточке зависит от свежих состояний. */
+function recordedMessage(done: HandedOver, current: Handoff | null): string {
+  const words = ['Передача записана.'];
+  if (done.queued) {
+    words.push('Задача поставлена в очередь продаж.');
+  } else if (current === null) {
+    words.push('При регистрации задача не попала в очередь.');
+  } else if (current.kommo === 'pending' && current.telegram === 'pending') {
+    words.push('Задача не попала в очередь. Передача ждёт обработки по расписанию.');
+  }
+  const count = done.released.length;
+  if (count === 1) words.push('Ответ больше не ждёт человека.');
+  if (count > 1) words.push(`С ожидания человека снято ответов — ${count}.`);
+  return words.join(' ');
+}
 
 /** Передать — с перечитыванием переписки, списка и чисел меню: ответ перестал ждать человека.
  *  Всё — по номеру переписки из нажатия: ответ может прийти, когда открыта уже соседняя. */
@@ -106,30 +140,59 @@ function useHandOver() {
   const reread = useRereadThread();
   return useMutation({
     mutationFn: (threadId: number) => handOver(threadId),
+    retry: false,
     onSuccess: async (done, threadId) => {
       settle(actionOf(threadId));
-      notify({ message: done.said, color: 'green' });
+      settle(unknownOf(threadId));
+      notify({ message: recordedMessage(done, null), color: done.queued ? 'green' : 'yellow' });
       await reread(threadId);
     },
     onError: async (failure, threadId) => {
-      refuse(actionOf(threadId), { title: 'Не передали', message: refusalOf(failure) });
-      // «Уже передан» — переписка перечитывается: на месте кнопки встанет строка состояния.
+      if (explicitRefusal(failure)) {
+        settle(unknownOf(threadId));
+        refuse(actionOf(threadId), {
+          title: 'Запрос передачи отклонён',
+          message: refusalMessage(failure),
+        });
+      } else {
+        settle(actionOf(threadId));
+        refuse(unknownOf(threadId), { title: UNKNOWN, message: refusalOf(failure) });
+      }
+      // Проверяем наличие записи перечитыванием диалога без повторного POST.
       await reread(threadId);
     },
   });
 }
 
+/** Сервер также возвращает done при ручном закрытии без сделки. */
+function kommoResult(handoff: Handoff): string {
+  const words = handoff.kommo_words;
+  if (handoff.kommo === 'unconfirmed') return `исход неизвестен — ${words}`;
+  if (handoff.kommo === 'done' && /^сделка №\d+$/.test(words)) {
+    return `${words} подтверждена`;
+  }
+  return words;
+}
+
 function HandoffLine({ handoff }: { handoff: Handoff }) {
-  const line =
-    `Передан в CRM ${formatDateTime(handoff.at)}: Kommo — ${handoff.kommo_words}, ` +
-    `Telegram — ${handoff.telegram_words}.`;
+  const telegram =
+    handoff.telegram === 'sent' ? 'личное сообщение принято сервисом' : handoff.telegram_words;
   const trouble = TROUBLE_KOMMO.has(handoff.kommo) || handoff.telegram === 'undelivered';
+  const status = (
+    <Stack gap={2}>
+      <Text size="sm" fw={600}>
+        Передача записана {formatDateTime(handoff.at)}
+      </Text>
+      <Text size="sm">Kommo — {kommoResult(handoff)}</Text>
+      <Text size="sm">Telegram — {telegram}</Text>
+    </Stack>
+  );
   return trouble ? (
     <Alert color="yellow" py={6} px="sm">
-      <Text size="sm">{line}</Text>
+      {status}
     </Alert>
   ) : (
-    <Text size="sm">{line}</Text>
+    status
   );
 }
 
@@ -240,7 +303,7 @@ function Outcome({ said, refusal }: { said: string | null; refusal: Error | null
   if (refusal !== null) {
     return (
       <Text size="sm" c="red">
-        {refusalOf(refusal)}
+        {refusalMessage(refusal)}
       </Text>
     );
   }
@@ -255,13 +318,13 @@ export type HandMutation = ReturnType<typeof useHandOver>;
 
 /** Нажатие — только этой переписки: экран переписки не пересоздаётся при выборе соседней, и итог
  *  или отказ соседней здесь не показываются. */
-export function pressedOn(hand: HandMutation, threadId: number) {
+export function pressedOn(hand: HandMutation, threadId: number, current?: Handoff | null) {
   if (hand.variables !== threadId) {
     return { busy: false, said: null, refusal: null, handoff: null };
   }
   return {
     busy: hand.isPending,
-    said: hand.data?.said ?? null,
+    said: hand.data ? recordedMessage(hand.data, current ?? hand.data.handoff) : null,
     refusal: hand.error,
     handoff: hand.data?.handoff ?? null,
   };
@@ -333,6 +396,10 @@ type Said = { said: string | null; refusal: Error | null };
  *  после разбора его уже сказали уведомление и строка под ответом. */
 function outcomeOf(pressed: Said, closed: Said, shown: Shown): Said {
   const own = waitsIn(shown) ? closed : { said: null, refusal: null };
+  if (pressed.refusal !== null && !explicitRefusal(pressed.refusal)) {
+    if (shown.kind === 'line' || shown.kind === 'handed') return own;
+    return { said: `${UNKNOWN} ${refusalOf(pressed.refusal)}`, refusal: own.refusal };
+  }
   return { said: pressed.said ?? own.said, refusal: pressed.refusal ?? own.refusal };
 }
 
@@ -340,10 +407,15 @@ export function SalesHandoff({ thread }: { thread: ThreadView }) {
   const threadId = thread.card.id;
   const hand = useHandOver();
   const close = useCloseWithoutAnswer();
-  const pressed = pressedOn(hand, threadId);
+  const current = (thread as ThreadView & ThreadHandoff).handoff;
+  const pressed = pressedOn(hand, threadId, current);
   const closed = closedOn(close, threadId);
-  // Передача — из переписки; пока она не перечитана после нажатия — из ответа на нажатие.
-  const handoff = (thread as ThreadView & ThreadHandoff).handoff ?? pressed.handoff;
+  const handoff = current ?? pressed.handoff;
+  // Запись в переписке подтверждает регистрацию даже при потере ответа POST.
+  // Снимаем только предупреждение о неизвестном исходе этой переписки.
+  useEffect(() => {
+    if (current) settle(unknownOf(threadId));
+  }, [current, threadId, pressed.refusal]);
   useSettling(threadId, handoff);
   const shown = shownOf(thread, handoff);
   if (shown === null) return null;
