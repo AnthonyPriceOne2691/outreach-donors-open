@@ -34,7 +34,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from backend.config import sales as sales_cfg
 from backend.features.core.domain import Stage
-from backend.features.core.window import WEEKDAYS
+from backend.features.core.window import NO_ZONE, WEEKDAYS
 from backend.features.letters import mailbox
 from backend.features.sales import autobuild, autobuild_alarm, autosend
 from backend.features.sales.autosend import SPREAD, Stop
@@ -68,6 +68,7 @@ STALE = (
     "ни одно письмо в окне получателя не уйдёт как есть — они собраны с прежними подписью и "
     "адресом «Отправителя» или до правки лида"
 )
+STALE_PRICE = "старая цена — сверьте цену с текущим шагом цепочки"
 BY_AUTOBUILD = "их пересоберёт ближайший проход автосборки"
 BY_BUTTON = "соберите очередь заново кнопкой «Собрать очередь»"
 CLOSED = (
@@ -179,7 +180,8 @@ async def none_goes(session: AsyncSession, seen: autosend.Facts) -> str | None:
     if window & found.ready:
         return None
     if window & found.redo:
-        return f"{STALE}: {BY_AUTOBUILD if sales_cfg.AUTOBUILD else BY_BUTTON}"
+        reason = STALE_PRICE if window & found.stale_price else STALE
+        return f"{reason}: {BY_AUTOBUILD if sales_cfg.AUTOBUILD else BY_BUTTON}"
     # Письма, которые держит адрес лида, в окно не идут (`autosend_window.py`): очередь из одних
     # них проход называет сам (`Stop.HELD`), тем же правилом, что `Queued.held`.
     return CLOSED
@@ -229,10 +231,20 @@ async def autobuild_line(session: AsyncSession, jobs: Queue, now: datetime) -> A
             f"{ready}; не хватает {letters(found.short)}, но не собирается: "
             f"{reason_head(str(found.why))}"
         )
+    short = _with_wait(parts, short, found.zoneless, NO_ZONE)
+    short = _with_wait(parts, short, found.stale_price, STALE_PRICE)
     last = await _last(session, jobs)
     if last is not None:
         parts.append(last)
     return AutoLine(enabled=True, line="; ".join(parts) + ".", short=f"Включена: {short}.")
+
+
+def _with_wait(parts: list[str], short: str, count: int, reason: str) -> str:
+    """В обеих строках объяснить, почему часть очереди не входит в число готовых писем."""
+    if not count:
+        return short
+    parts.append(f"вне счёта готовых — {letters(count)}: {reason}")
+    return f"{short}; {reason_head(reason)} — {letters(count)}"
 
 
 async def _last(session: AsyncSession, jobs: Queue) -> str | None:

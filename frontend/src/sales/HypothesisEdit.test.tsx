@@ -10,15 +10,16 @@
  * «показать целиком».
  */
 
-import { screen, waitFor, within } from '@testing-library/react';
+import { fireEvent, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import { AppRoutes } from '../App';
 import type { HypothesisCard } from '../api/salesTypes';
 import { ADMIN, TOKEN_KEY } from '../test/fixtures';
 import { renderWith } from '../test/render';
 import { serve } from '../test/server';
+import type { HypothesisEdited } from './hypothesisData';
 import { NO_PLANS } from './planFixtures';
 import type { Answer, Call, Recorded } from '../test/server';
 
@@ -63,7 +64,13 @@ function remembering(start: HypothesisCard[]): Record<string, Route> {
       if (body.name !== undefined) row.name = body.name.split(/\s+/).filter(Boolean).join(' ');
       if (body.description !== undefined) row.description = body.description.trim() || null;
       return {
-        body: { hypothesis_id: row.id, name: row.name, description: row.description },
+        body: {
+          hypothesis_id: row.id,
+          name: row.name,
+          description: row.description,
+          other_countries: 'review',
+          excluded_countries: [],
+        } satisfies HypothesisEdited,
       };
     };
   }
@@ -167,6 +174,67 @@ describe('правка гипотезы: окно в режиме правки',
 
     expect(within(dialog).getByText(NO_NAME)).toBeInTheDocument();
     expect(patches(recorded)).toEqual([]);
+  });
+
+  it('пока идёт удаление, Enter не сохраняет правку, после 409 видны отказ и ввод', async () => {
+    const detail = 'Удалить нельзя — у гипотезы появился лид';
+    const { recorded, user } = await open({
+      ...remembering([EN, JP]),
+      'DELETE /api/sales/hypotheses/1': { status: 409, body: { detail } },
+    });
+    const dialog = within(await openEdit(user, EN.name));
+    const name = dialog.getByRole('textbox', { name: /Имя/ });
+    const description = dialog.getByRole('textbox', { name: /Описание/ });
+    const save = dialog.getByRole('button', { name: 'Сохранить' });
+    await user.clear(name);
+    await user.type(name, 'блоги EN');
+    await user.clear(description);
+    await user.type(description, 'Новое описание');
+    const remove = await dialog.findByRole('button', { name: 'Удалить гипотезу' }, SCREEN_WAIT);
+    await user.click(remove);
+    const confirm = await screen.findByRole('button', { name: 'Удалить' }, SCREEN_WAIT);
+    const fetch = vi.mocked(globalThis.fetch);
+    const respond = fetch.getMockImplementation();
+    if (!respond) throw new Error('Не установлен тестовый сервер');
+    let release!: () => void;
+    const pending = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    fetch.mockImplementationOnce(async (input, init) => {
+      const response = await respond(input, init);
+      await pending;
+      return response;
+    });
+    const deletes = () => recorded.calls.filter((call) => call.method === 'DELETE');
+    try {
+      await user.click(confirm);
+      await waitFor(() => expect(deletes()).toHaveLength(1), SCREEN_WAIT);
+      await waitFor(() => expect(save).toBeDisabled(), SCREEN_WAIT);
+      expect(remove).toBeDisabled();
+      await user.click(name);
+      await user.keyboard('{Enter}');
+      // Проверяем и сам обработчик формы независимо от блокировки кнопки браузером.
+      const form = name.closest('form');
+      if (form === null) throw new Error('Нет формы гипотезы');
+      fireEvent.submit(form);
+      expect(patches(recorded)).toEqual([]);
+      expect(save).toBeDisabled();
+    } finally {
+      release();
+    }
+
+    const title = await dialog.findByText('Гипотеза не удалена', {}, SCREEN_WAIT);
+    expect(title.closest('[role="alert"]')).toHaveTextContent(detail);
+    expect(name).toHaveValue('блоги EN');
+    expect(description).toHaveValue('Новое описание');
+    expect(deletes().map((call) => call.path)).toEqual(['/api/sales/hypotheses/1']);
+    expect(patches(recorded)).toEqual([]);
+    expect(save).toBeEnabled();
+
+    await user.click(save);
+    await waitFor(() => expect(patches(recorded)).toHaveLength(1), SCREEN_WAIT);
+    expect(patches(recorded)[0]?.body).toEqual({ name: 'блоги EN', description: 'Новое описание' });
+    await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument(), SCREEN_WAIT);
   });
 
   it('отказ сервера — словами над полями, набранное на месте, окно открыто', async () => {

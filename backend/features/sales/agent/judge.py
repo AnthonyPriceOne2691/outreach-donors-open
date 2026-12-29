@@ -67,7 +67,8 @@ PROMPT = Path(__file__).with_name("prompts") / "judge.md"
 #: Меняется при каждой правке промпта или правила, меняющего вердикт модели: калибровка
 #: сравнивает версии. v5 — утверждение внутри голого призыва не в счёт (`judge_cta.py`);
 #: v6 — и внутри предложения о собеседнике (`judge_theirs.py`), промпт тот же.
-PROMPT_VERSION = "sales-judge-v6"
+#: v7 — скидки по базе, условия оплаты в призыве и привязка чисел к предмету.
+PROMPT_VERSION = "sales-judge-v7"
 #: Сколько раз спросить судью-модель, если её ответ не разобран: битый ответ — не вердикт,
 #: но и не повод звать модель без конца.
 ATTEMPTS = 2
@@ -224,7 +225,14 @@ def parse(
         raw = json.loads(content)
     except ValueError:
         logger.warning(
-            "%s: ответ модели не JSON: %r", TOPIC, content[:200], extra={"content": content[:200]}
+            "%s: ответ модели не JSON, длина %d",
+            parts.JUDGE_OPERATION,
+            len(content),
+            extra={
+                "operation": parts.JUDGE_OPERATION,
+                "failure": "invalid_json",
+                "response_length": len(content),
+            },
         )
         return None
     shaped = _shaped(raw)

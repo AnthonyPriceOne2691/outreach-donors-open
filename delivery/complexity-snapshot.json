@@ -3277,9 +3277,9 @@
       "worst": "_mail:27"
     },
     "backend/features/sales/accept_all.py": {
-      "lines": 155,
-      "complexity": 3,
-      "worst": "tallies:116"
+      "lines": 168,
+      "complexity": 4,
+      "worst": "first_letter:113"
     },
     "backend/features/sales/agent/__init__.py": {
       "lines": 20,
@@ -3287,9 +3287,9 @@
       "worst": "—"
     },
     "backend/features/sales/agent/brief.py": {
-      "lines": 195,
+      "lines": 215,
       "complexity": 8,
-      "worst": "brief:161"
+      "worst": "brief:176"
     },
     "backend/features/sales/agent/calibration.py": {
       "lines": 471,
@@ -3307,9 +3307,9 @@
       "worst": "payload:58"
     },
     "backend/features/sales/agent/facts.py": {
-      "lines": 244,
+      "lines": 363,
       "complexity": 8,
-      "worst": "_of_kind:110"
+      "worst": "_of_kind:214"
     },
     "backend/features/sales/agent/handover.py": {
       "lines": 136,
@@ -3317,9 +3317,9 @@
       "worst": "hand_over:80"
     },
     "backend/features/sales/agent/judge.py": {
-      "lines": 319,
+      "lines": 327,
       "complexity": 7,
-      "worst": "_ids:139"
+      "worst": "_ids:140"
     },
     "backend/features/sales/agent/judge_cta.py": {
       "lines": 116,
@@ -3327,14 +3327,14 @@
       "worst": "bare:88"
     },
     "backend/features/sales/agent/judge_rules.py": {
-      "lines": 182,
+      "lines": 268,
       "complexity": 6,
-      "worst": "foreign_numbers:62"
+      "worst": "foreign_numbers:137"
     },
     "backend/features/sales/agent/judge_theirs.py": {
-      "lines": 152,
+      "lines": 194,
       "complexity": 8,
-      "worst": "_theirs:134"
+      "worst": "_theirs:176"
     },
     "backend/features/sales/agent/moves.py": {
       "lines": 230,
@@ -3357,9 +3357,9 @@
       "worst": "cap:93"
     },
     "backend/features/sales/agent/reading.py": {
-      "lines": 131,
+      "lines": 215,
       "complexity": 5,
-      "worst": "language_of:89"
+      "worst": "language_of:113"
     },
     "backend/features/sales/agent/replay.py": {
       "lines": 450,
@@ -3387,12 +3387,12 @@
       "worst": "_spec:68"
     },
     "backend/features/sales/agent/safety.py": {
-      "lines": 245,
+      "lines": 247,
       "complexity": 5,
-      "worst": "mixed_words:220"
+      "worst": "mixed_words:222"
     },
     "backend/features/sales/agent/situation.py": {
-      "lines": 260,
+      "lines": 267,
       "complexity": 10,
       "worst": "parse:191"
     },
@@ -3402,19 +3402,24 @@
       "worst": "beyond:88"
     },
     "backend/features/sales/auto_lines.py": {
-      "lines": 271,
+      "lines": 283,
       "complexity": 7,
-      "worst": "autobuild_line:202"
+      "worst": "autobuild_line:204"
     },
     "backend/features/sales/autobuild.py": {
-      "lines": 473,
+      "lines": 483,
       "complexity": 8,
-      "worst": "queued:212"
+      "worst": "queued:192"
     },
     "backend/features/sales/autobuild_alarm.py": {
       "lines": 119,
       "complexity": 7,
       "worst": "outcome_of:63"
+    },
+    "backend/features/sales/autobuild_ready.py": {
+      "lines": 58,
+      "complexity": 3,
+      "worst": "old_price:41"
     },
     "backend/features/sales/autobuild_rest.py": {
       "lines": 81,
@@ -3422,14 +3427,14 @@
       "worst": "_last:40"
     },
     "backend/features/sales/autosend.py": {
-      "lines": 471,
-      "complexity": 8,
-      "worst": "stop:233"
+      "lines": 490,
+      "complexity": 9,
+      "worst": "run:362"
     },
     "backend/features/sales/autosend_jobs.py": {
-      "lines": 235,
+      "lines": 238,
       "complexity": 8,
-      "worst": "_alarm:139"
+      "worst": "_alarm:142"
     },
     "backend/features/sales/autosend_refusals.py": {
       "lines": 85,
@@ -3437,9 +3442,14 @@
       "worst": "counted:61"
     },
     "backend/features/sales/autosend_window.py": {
-      "lines": 173,
-      "complexity": 9,
-      "worst": "in_window:74"
+      "lines": 188,
+      "complexity": 10,
+      "worst": "in_window:76"
+    },
+    "backend/features/sales/bounced_elsewhere.py": {
+      "lines": 96,
+      "complexity": 8,
+      "worst": "blocked:47"
     },
     "backend/features/sales/browse.py": {
       "lines": 259,
@@ -3457,9 +3467,9 @@
       "worst": "apply:163"
     },
     "backend/features/sales/chain_text.py": {
-      "lines": 487,
+      "lines": 500,
       "complexity": 8,
-      "worst": "zones_of:267"
+      "worst": "zones_of:280"
     },
     "backend/features/sales/clean_claim.py": {
       "lines": 69,
@@ -3487,14 +3497,14 @@
       "worst": "_seen:54"
     },
     "backend/features/sales/cleaning.py": {
-      "lines": 499,
+      "lines": 500,
       "complexity": 8,
-      "worst": "_clean_batch:327"
+      "worst": "_clean_batch:328"
     },
     "backend/features/sales/close_manual.py": {
-      "lines": 158,
-      "complexity": 8,
-      "worst": "close:70"
+      "lines": 191,
+      "complexity": 10,
+      "worst": "close:71"
     },
     "backend/features/sales/columns.py": {
       "lines": 80,
@@ -3502,7 +3512,7 @@
       "worst": "guess:72"
     },
     "backend/features/sales/company_hold.py": {
-      "lines": 429,
+      "lines": 440,
       "complexity": 5,
       "worst": "split:243"
     },
@@ -3517,9 +3527,9 @@
       "worst": "write:316"
     },
     "backend/features/sales/dead_mailbox.py": {
-      "lines": 97,
+      "lines": 149,
       "complexity": 6,
-      "worst": "colleague:56"
+      "worst": "_restrictions:100"
     },
     "backend/features/sales/deferred.py": {
       "lines": 97,
@@ -3531,10 +3541,15 @@
       "complexity": 7,
       "worst": "kept_words:61"
     },
+    "backend/features/sales/draft_facts.py": {
+      "lines": 89,
+      "complexity": 7,
+      "worst": "_check_entries:65"
+    },
     "backend/features/sales/earlier_replies.py": {
-      "lines": 60,
+      "lines": 90,
       "complexity": 4,
-      "worst": "settle_earlier:33"
+      "worst": "_earlier:52"
     },
     "backend/features/sales/elsewhere.py": {
       "lines": 82,
@@ -3542,9 +3557,9 @@
       "worst": "roles:40"
     },
     "backend/features/sales/followup_texts.py": {
-      "lines": 387,
+      "lines": 398,
       "complexity": 8,
-      "worst": "build:148"
+      "worst": "build:159"
     },
     "backend/features/sales/forecast_answers.py": {
       "lines": 44,
@@ -3552,9 +3567,9 @@
       "worst": "autosend_stop:25"
     },
     "backend/features/sales/funnel.py": {
-      "lines": 273,
+      "lines": 284,
       "complexity": 5,
-      "worst": "counts:193"
+      "worst": "counts:205"
     },
     "backend/features/sales/geo.py": {
       "lines": 396,
@@ -3562,19 +3577,24 @@
       "worst": "_by_name:351"
     },
     "backend/features/sales/handoff.py": {
-      "lines": 485,
+      "lines": 486,
       "complexity": 9,
-      "worst": "lead_of:191"
+      "worst": "lead_of:173"
     },
     "backend/features/sales/handoff_card.py": {
-      "lines": 151,
-      "complexity": 13,
-      "worst": "card_of:57"
+      "lines": 199,
+      "complexity": 10,
+      "worst": "told:156"
     },
     "backend/features/sales/handoff_console.py": {
       "lines": 278,
       "complexity": 10,
       "worst": "close:184"
+    },
+    "backend/features/sales/handoff_csv.py": {
+      "lines": 113,
+      "complexity": 6,
+      "worst": "_write_csv:57"
     },
     "backend/features/sales/handoff_jobs.py": {
       "lines": 232,
@@ -3582,24 +3602,29 @@
       "worst": "_queue_again:207"
     },
     "backend/features/sales/handoff_kommo.py": {
-      "lines": 213,
-      "complexity": 9,
-      "worst": "write:75"
+      "lines": 262,
+      "complexity": 10,
+      "worst": "write:111"
     },
     "backend/features/sales/handoff_manual.py": {
       "lines": 265,
       "complexity": 8,
       "worst": "_ready:121"
     },
+    "backend/features/sales/handoff_review.py": {
+      "lines": 223,
+      "complexity": 9,
+      "worst": "action:89"
+    },
     "backend/features/sales/handoff_telegram.py": {
-      "lines": 253,
+      "lines": 257,
       "complexity": 8,
       "worst": "step:90"
     },
     "backend/features/sales/handoff_text.py": {
-      "lines": 206,
+      "lines": 235,
       "complexity": 8,
-      "worst": "note:168"
+      "worst": "note:197"
     },
     "backend/features/sales/hold_words.py": {
       "lines": 92,
@@ -3617,7 +3642,7 @@
       "worst": "edit:399"
     },
     "backend/features/sales/hypothesis_countries.py": {
-      "lines": 148,
+      "lines": 149,
       "complexity": 6,
       "worst": "checked_codes:84"
     },
@@ -3632,9 +3657,14 @@
       "worst": "checked_kinds:64"
     },
     "backend/features/sales/intake.py": {
-      "lines": 461,
-      "complexity": 8,
-      "worst": "preview:199"
+      "lines": 485,
+      "complexity": 9,
+      "worst": "load:428"
+    },
+    "backend/features/sales/intake_duplicates.py": {
+      "lines": 60,
+      "complexity": 5,
+      "worst": "exclude:38"
     },
     "backend/features/sales/job_holder.py": {
       "lines": 41,
@@ -3642,14 +3672,14 @@
       "worst": "holder:26"
     },
     "backend/features/sales/kb.py": {
-      "lines": 365,
+      "lines": 370,
       "complexity": 7,
-      "worst": "change:340"
+      "worst": "change:345"
     },
     "backend/features/sales/kb_gaps.py": {
-      "lines": 106,
+      "lines": 171,
       "complexity": 6,
-      "worst": "gaps:81"
+      "worst": "_price_groups:89"
     },
     "backend/features/sales/kb_load.py": {
       "lines": 183,
@@ -3681,6 +3711,31 @@
       "complexity": 7,
       "worst": "asked_wait:114"
     },
+    "backend/features/sales/kpi_csv.py": {
+      "lines": 90,
+      "complexity": 6,
+      "worst": "_arguments:31"
+    },
+    "backend/features/sales/kpi_export.py": {
+      "lines": 496,
+      "complexity": 9,
+      "worst": "_delivery_issues:272"
+    },
+    "backend/features/sales/kpi_index.py": {
+      "lines": 108,
+      "complexity": 1,
+      "worst": "for_month:105"
+    },
+    "backend/features/sales/kpi_totals.py": {
+      "lines": 34,
+      "complexity": 1,
+      "worst": "for_month:31"
+    },
+    "backend/features/sales/kpi_units.py": {
+      "lines": 43,
+      "complexity": 2,
+      "worst": "read_units:26"
+    },
     "backend/features/sales/lead_addresses.py": {
       "lines": 36,
       "complexity": 2,
@@ -3702,9 +3757,14 @@
       "worst": "_pattern:114"
     },
     "backend/features/sales/letter.py": {
-      "lines": 141,
+      "lines": 167,
       "complexity": 7,
-      "worst": "problem:92"
+      "worst": "problem:104"
+    },
+    "backend/features/sales/letter_price.py": {
+      "lines": 73,
+      "complexity": 8,
+      "worst": "first_matches:32"
     },
     "backend/features/sales/limits.py": {
       "lines": 277,
@@ -3717,19 +3777,24 @@
       "worst": "__call__:121"
     },
     "backend/features/sales/mail.py": {
-      "lines": 499,
+      "lines": 487,
       "complexity": 9,
-      "worst": "check:342"
+      "worst": "check:314"
     },
     "backend/features/sales/mailing.py": {
-      "lines": 302,
+      "lines": 298,
       "complexity": 7,
-      "worst": "board:173"
+      "worst": "board:170"
     },
     "backend/features/sales/models.py": {
       "lines": 500,
       "complexity": 2,
       "worst": "_enum:82"
+    },
+    "backend/features/sales/niche_totals.py": {
+      "lines": 122,
+      "complexity": 2,
+      "worst": "niche_totals:109"
     },
     "backend/features/sales/no_draft.py": {
       "lines": 58,
@@ -3737,9 +3802,9 @@
       "worst": "absent:46"
     },
     "backend/features/sales/not_writing.py": {
-      "lines": 67,
+      "lines": 88,
       "complexity": 3,
-      "worst": "hosts_of:52"
+      "worst": "mailbox_reason:41"
     },
     "backend/features/sales/off_queue.py": {
       "lines": 155,
@@ -3747,9 +3812,9 @@
       "worst": "of_leads:80"
     },
     "backend/features/sales/ooo.py": {
-      "lines": 155,
+      "lines": 187,
       "complexity": 8,
-      "worst": "_candidates:73"
+      "worst": "_candidates:103"
     },
     "backend/features/sales/outside.py": {
       "lines": 90,
@@ -3802,7 +3867,7 @@
       "worst": "add_keys:122"
     },
     "backend/features/sales/plan_letters.py": {
-      "lines": 53,
+      "lines": 54,
       "complexity": 5,
       "worst": "build_first:37"
     },
@@ -3822,7 +3887,7 @@
       "worst": "_judged:125"
     },
     "backend/features/sales/plan_settle.py": {
-      "lines": 145,
+      "lines": 147,
       "complexity": 5,
       "worst": "give_up:65"
     },
@@ -3847,9 +3912,14 @@
       "worst": "zones_of:49"
     },
     "backend/features/sales/queue.py": {
-      "lines": 500,
+      "lines": 492,
       "complexity": 7,
-      "worst": "build:157"
+      "worst": "build:145"
+    },
+    "backend/features/sales/queue_facts.py": {
+      "lines": 24,
+      "complexity": 1,
+      "worst": "letter_facts:15"
     },
     "backend/features/sales/queue_jobs.py": {
       "lines": 104,
@@ -3857,7 +3927,7 @@
       "worst": "build_sales_queue:84"
     },
     "backend/features/sales/queue_plan.py": {
-      "lines": 240,
+      "lines": 241,
       "complexity": 7,
       "worst": "plan_of:83"
     },
@@ -3877,9 +3947,9 @@
       "worst": "refer:96"
     },
     "backend/features/sales/replies.py": {
-      "lines": 493,
-      "complexity": 8,
-      "worst": "handle:197"
+      "lines": 494,
+      "complexity": 7,
+      "worst": "_ask:477"
     },
     "backend/features/sales/reply_handoff.py": {
       "lines": 196,
@@ -3887,14 +3957,24 @@
       "worst": "_refused:158"
     },
     "backend/features/sales/reply_kind.py": {
-      "lines": 496,
+      "lines": 478,
       "complexity": 9,
-      "worst": "temper:294"
+      "worst": "temper:290"
+    },
+    "backend/features/sales/reply_phones.py": {
+      "lines": 133,
+      "complexity": 9,
+      "worst": "checked_phone:57"
     },
     "backend/features/sales/reply_routes.py": {
-      "lines": 132,
+      "lines": 144,
       "complexity": 5,
-      "worst": "decide:101"
+      "worst": "decide:102"
+    },
+    "backend/features/sales/reply_second_look.py": {
+      "lines": 92,
+      "complexity": 5,
+      "worst": "_asks:75"
     },
     "backend/features/sales/reply_sender.py": {
       "lines": 42,
@@ -3905,6 +3985,26 @@
       "lines": 74,
       "complexity": 3,
       "worst": "falls_back:39"
+    },
+    "backend/features/sales/resume_day.py": {
+      "lines": 372,
+      "complexity": 9,
+      "worst": "_first_order:191"
+    },
+    "backend/features/sales/resume_queue.py": {
+      "lines": 215,
+      "complexity": 7,
+      "worst": "_group:144"
+    },
+    "backend/features/sales/resume_reasons.py": {
+      "lines": 238,
+      "complexity": 13,
+      "worst": "_decide:185"
+    },
+    "backend/features/sales/resume_rows.py": {
+      "lines": 114,
+      "complexity": 3,
+      "worst": "rows:67"
     },
     "backend/features/sales/run_lock.py": {
       "lines": 49,
@@ -3952,7 +4052,7 @@
       "worst": "_judge_line:100"
     },
     "backend/features/sales/segment_facts.py": {
-      "lines": 351,
+      "lines": 356,
       "complexity": 10,
       "worst": "_form:232"
     },
@@ -3977,9 +4077,9 @@
       "worst": "_verdict:214"
     },
     "backend/features/sales/segment_judging.py": {
-      "lines": 306,
-      "complexity": 6,
-      "worst": "judge_run:276"
+      "lines": 348,
+      "complexity": 9,
+      "worst": "judge_run:314"
     },
     "backend/features/sales/segment_keywords.py": {
       "lines": 172,
@@ -4017,7 +4117,7 @@
       "worst": "live:194"
     },
     "backend/features/sales/segment_queue.py": {
-      "lines": 240,
+      "lines": 271,
       "complexity": 6,
       "worst": "_due:177"
     },
@@ -4042,14 +4142,14 @@
       "worst": "decide:278"
     },
     "backend/features/sales/segment_rules.py": {
-      "lines": 382,
+      "lines": 386,
       "complexity": 5,
       "worst": "market:108"
     },
     "backend/features/sales/segment_run.py": {
-      "lines": 439,
+      "lines": 420,
       "complexity": 10,
-      "worst": "execute:289"
+      "worst": "execute:268"
     },
     "backend/features/sales/segment_scope.py": {
       "lines": 186,
@@ -4057,9 +4157,9 @@
       "worst": "remembered:150"
     },
     "backend/features/sales/segment_serp.py": {
-      "lines": 500,
+      "lines": 496,
       "complexity": 8,
-      "worst": "_rows:208"
+      "worst": "_rows:198"
     },
     "backend/features/sales/segment_sites.py": {
       "lines": 328,
@@ -4087,9 +4187,9 @@
       "worst": "_cached:305"
     },
     "backend/features/sales/segment_waits.py": {
-      "lines": 236,
-      "complexity": 13,
-      "worst": "_cleaning:156"
+      "lines": 244,
+      "complexity": 11,
+      "worst": "_cleaning:159"
     },
     "backend/features/sales/segment_watch.py": {
       "lines": 174,
@@ -4172,14 +4272,14 @@
       "worst": "after_spent:48"
     },
     "backend/features/sales/verifier.py": {
-      "lines": 424,
+      "lines": 426,
       "complexity": 8,
-      "worst": "verify:223"
+      "worst": "verify:225"
     },
     "backend/features/sales/verify_again.py": {
-      "lines": 184,
-      "complexity": 5,
-      "worst": "later:109"
+      "lines": 195,
+      "complexity": 7,
+      "worst": "later:117"
     },
     "backend/features/sales/verify_again_jobs.py": {
       "lines": 240,
@@ -4197,19 +4297,19 @@
       "worst": "—"
     },
     "backend/features/sales/weekly.py": {
-      "lines": 328,
+      "lines": 369,
       "complexity": 9,
-      "worst": "_problems:279"
+      "worst": "_problems:320"
     },
     "backend/features/sales/weekly_counts.py": {
-      "lines": 292,
+      "lines": 335,
       "complexity": 9,
-      "worst": "dialogs:122"
+      "worst": "dialogs:165"
     },
     "backend/features/sales/weekly_jobs.py": {
-      "lines": 237,
+      "lines": 276,
       "complexity": 7,
-      "worst": "due:97"
+      "worst": "due:123"
     },
     "backend/features/sales/weekly_models.py": {
       "lines": 56,
@@ -4217,14 +4317,14 @@
       "worst": "—"
     },
     "backend/features/sales/weekly_text.py": {
-      "lines": 381,
+      "lines": 440,
       "complexity": 8,
-      "worst": "_problems:213"
+      "worst": "_problems:260"
     },
     "backend/features/sales/zone_country.py": {
-      "lines": 70,
+      "lines": 71,
       "complexity": 6,
-      "worst": "country_of_host:63"
+      "worst": "country_of_host:64"
     },
     "backend/features/serp/__init__.py": {
       "lines": 1,

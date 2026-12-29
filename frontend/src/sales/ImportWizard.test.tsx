@@ -7,6 +7,7 @@
  * номером. Сервер между шагами ничего не помнит — мастер шлёт всё сам.
  */
 
+import { useIsMutating } from '@tanstack/react-query';
 import { screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { describe, expect, it, vi } from 'vitest';
@@ -122,7 +123,12 @@ function mappingSent(form: FormData | undefined): unknown {
   return JSON.parse(textOf(form, 'mapping') ?? 'null') as unknown;
 }
 
-async function openWizard(routes: Record<string, Answer> = {}) {
+// Учитывает и запрос, от которого мастер уже отписался при смене файла.
+function PendingRequests() {
+  return <output data-testid="pending-requests">{useIsMutating()}</output>;
+}
+
+async function openWizard(routes: Record<string, Answer> = {}, trackRequests = false) {
   localStorage.setItem(TOKEN_KEY, 'пропуск');
   serve({
     'GET /api/auth/me': { body: ADMIN },
@@ -131,7 +137,13 @@ async function openWizard(routes: Record<string, Answer> = {}) {
     [LOAD_ROUTE]: { body: { ...PREVIEW, loaded: 97 } },
     ...routes,
   });
-  renderWith(<AppRoutes />, '/sales/import');
+  renderWith(
+    <>
+      <AppRoutes />
+      {trackRequests && <PendingRequests />}
+    </>,
+    '/sales/import',
+  );
   await screen.findByRole('heading', { name: 'Загрузка базы' }, SCREEN_WAIT);
   return userEvent.setup();
 }
@@ -220,6 +232,53 @@ describe('мастер загрузки', () => {
       'href',
       '/sales?hypothesis=1',
     );
+  });
+
+  it.each([200, 422])('после выбора Б поздний ответ %i по А не меняет мастер', async (status) => {
+    const second = { ...PREVIEW, source: 'b.csv', columns: ['Адрес Б', 'Имя', 'Компания', 'Сайт'] };
+    const user = await openWizard({ [PREVIEW_ROUTE]: { body: second } }, true);
+    await pickHypothesis(user);
+    const csv = (name: string, header: string) => new File([header], name, { type: 'text/csv' });
+    await user.upload(fileInput(), csv('a.csv', 'Адрес А;Имя;Компания;Сайт\n'));
+    const detail = 'Файл А не прочитан';
+    const first = { ...PREVIEW, source: 'a.csv', columns: ['Адрес А', 'Имя', 'Компания', 'Сайт'] };
+    let release!: () => void;
+    const pending = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    vi.mocked(globalThis.fetch).mockImplementationOnce(async () => {
+      await pending;
+      return new Response(JSON.stringify(status === 422 ? { detail } : first), { status });
+    });
+    const count = screen.getByTestId('pending-requests');
+    try {
+      await user.click(screen.getByRole('button', { name: 'Прочитать' }));
+      await waitFor(() => expect(count).toHaveTextContent(/^1$/), SCREEN_WAIT);
+      const [sent] = formsSentTo('/api/sales/import/preview');
+      expect(fileOf(sent, 'file').name).toBe('a.csv');
+      await user.upload(fileInput(), csv('b.csv', 'Адрес Б;Имя;Компания;Сайт\n'));
+      expect(screen.getByRole('button', { name: 'Прочитать' })).toBeEnabled();
+    } finally {
+      release();
+    }
+    await waitFor(() => expect(count).toHaveTextContent(/^0$/), SCREEN_WAIT);
+    expect(screen.getByText('b.csv')).toBeInTheDocument();
+    expect(screen.queryByText(detail)).not.toBeInTheDocument();
+    expect(screen.queryByText('Источник не прочитан')).not.toBeInTheDocument();
+    expect(screen.queryByText('Колонки файла и поля лида')).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'К отчёту' })).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: /^Загрузить/ })).not.toBeInTheDocument();
+    expect(formsSentTo('/api/sales/import')).toEqual([]);
+    expect(formsSentTo('/api/sales/import/preview')).toHaveLength(1);
+
+    await user.click(screen.getByRole('button', { name: 'Прочитать' }));
+    expect(await screen.findByText('Адрес Б', {}, SCREEN_WAIT)).toBeInTheDocument();
+    expect(screen.queryByText('Адрес А')).not.toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'К отчёту' })).toBeEnabled();
+    const [, sent] = formsSentTo('/api/sales/import/preview');
+    expect(fileOf(sent, 'file').name).toBe('b.csv');
+    expect(textOf(sent, 'mapping')).toBeNull();
+    expect(textOf(sent, 'header')).toBeNull();
   });
 
   it('правка сопоставления руками уходит на сервер JSON «поле → колонка»', async () => {

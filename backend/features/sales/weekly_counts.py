@@ -33,10 +33,12 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from backend.config import outreach as outreach_cfg
 from backend.features.core.domain import ReplyKind, Stage
 from backend.features.core.models.domain import DomainModel
+from backend.features.core.models.ops import UsageRecordModel
 from backend.features.core.models.outreach import ReplyModel, SenderHealthModel, SenderModel
 from backend.features.outreach.capacity import capacity
 from backend.features.outreach.repository import OutreachRepository
 from backend.features.outreach.threads import ThreadState
+from backend.features.sales import funnel
 from backend.features.sales.funnel import Period
 from backend.features.sales.handoff_text import dialog_link
 from backend.features.sales.models import (
@@ -94,11 +96,19 @@ def kind_of(rule: ReplyKind, snapshot: Mapping[str, Any] | None) -> str | None:
 
 
 async def replies(session: AsyncSession, period: Period) -> dict[int, Counter[str]]:
-    """Ответы лидов, пришедшие в период, — по гипотезам и видам (`kind_of`)."""
+    """Ответы за период по гипотезам и видам (`kind_of`).
+
+    У старого диалога без явной связи лида определяет зарегистрированная передача.
+    Обе связи уникальны по диалогу, поэтому каждый ответ даёт одну строку даже при
+    наличии обеих связей. По адресу или домену отчёт лида не подбирает.
+    """
+    lead_id = func.coalesce(SalesThreadModel.lead_id, SalesHandoffModel.lead_id)
     rows = await session.execute(
         select(SalesLeadModel.hypothesis_id, ReplyModel.kind, ReplyModel.model_parse)
-        .join(SalesThreadModel, SalesThreadModel.thread_id == ReplyModel.thread_id)
-        .join(SalesLeadModel, SalesLeadModel.id == SalesThreadModel.lead_id)
+        .select_from(ReplyModel)
+        .outerjoin(SalesThreadModel, SalesThreadModel.thread_id == ReplyModel.thread_id)
+        .outerjoin(SalesHandoffModel, SalesHandoffModel.thread_id == ReplyModel.thread_id)
+        .join(SalesLeadModel, SalesLeadModel.id == lead_id)
         .where(period.holds(ReplyModel.created_at))
     )
     found: dict[int, Counter[str]] = {}
@@ -107,6 +117,39 @@ async def replies(session: AsyncSession, period: Period) -> dict[int, Counter[st
         if kind is not None:
             found.setdefault(int(hypothesis_id), Counter())[kind] += 1
     return found
+
+
+@dataclass(frozen=True, slots=True)
+class Expense:
+    """Письма цепочек продаж и расход на разбор ответов за отчётный период."""
+
+    letters: int = 0
+    reply_calls: int = 0
+    reply_tokens: int = 0
+
+
+async def expense(
+    session: AsyncSession, period: Period, *, steps: Mapping[int, Sequence[int]] | None = None
+) -> Expense:
+    """Отправки в общем журнале не разделены по этапам, поэтому берём письма воронки.
+    Разбор ответов учитываем по времени операции в том же полуинтервале.
+    """
+    if steps is None:
+        steps = await funnel.letters(session, period)
+    query = select(
+        func.count(UsageRecordModel.id),
+        func.coalesce(func.sum(UsageRecordModel.units), 0),
+    ).where(
+        UsageRecordModel.stage == Stage.SALES,
+        UsageRecordModel.operation == "sales_reply_kind",
+        period.holds(UsageRecordModel.created_at),
+    )
+    calls, tokens = (await session.execute(query)).one()
+    return Expense(
+        letters=sum(sum(counts) for counts in steps.values()),
+        reply_calls=int(calls),
+        reply_tokens=int(tokens),
+    )
 
 
 @dataclass(frozen=True, slots=True)

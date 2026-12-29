@@ -19,13 +19,13 @@
 
 import { Modal, Select, Switch, TagsInput, Textarea, TextInput } from '@mantine/core';
 import { useMutation } from '@tanstack/react-query';
-import { useState } from 'react';
+import { useRef, useState } from 'react';
 
 import { addKbEntry, changeKbEntry } from '../api/sales';
 import { KB_KINDS, kbKindTitle } from '../api/salesLabels';
 import type { KbEntryCard, KbKind, KbLimits } from '../api/salesTypes';
 import { formatNumber } from '../format';
-import { changed, draftOf, refusalsOf } from './kbDraft';
+import { changesOf, draftOf, refusalsOf } from './kbDraft';
 import type { KbDraft } from './kbDraft';
 import { OneScrollForm } from './OneScrollForm';
 import { SaveActions } from './SaveActions';
@@ -127,14 +127,24 @@ export function KbEntryModal({ entry, kinds, limits, mayWrite, onClose, onSaved 
   // Тронутые поля: пустая новая форма не краснеет сразу — отказ «впишите»
   // встаёт под полем, которое правили и оставили пустым или слишком длинным.
   const [touched, setTouched] = useState<ReadonlySet<string>>(() => new Set());
+  // Два события могут прийти до перерисовки кнопки после первого Enter.
+  const submitting = useRef(false);
+  const changes = entry === null ? null : changesOf(draft, entry);
   const save = useMutation({
-    mutationFn: (body: KbDraft) =>
-      entry === null ? addKbEntry(body) : changeKbEntry(entry.id, body),
+    mutationFn: () =>
+      entry === null || changes === null ? addKbEntry(draft) : changeKbEntry(entry.id, changes),
     onSuccess: onSaved,
+    onError: () => {
+      submitting.current = false;
+    },
   });
+  const busy = save.isPending;
+  const close = () => {
+    if (!submitting.current && !busy) onClose();
+  };
   const refusals = refusalsOf(draft, limits);
-  const ready =
-    mayWrite && Object.keys(refusals).length === 0 && (entry === null || changed(draft, entry));
+  const hasChanges = changes === null || Object.keys(changes).length > 0;
+  const ready = mayWrite && !busy && Object.keys(refusals).length === 0 && hasChanges;
   const shown = Object.fromEntries(
     Object.entries(refusals).filter(([field]) => touched.has(field)),
   ) as typeof refusals;
@@ -142,7 +152,10 @@ export function KbEntryModal({ entry, kinds, limits, mayWrite, onClose, onSaved 
   return (
     <Modal
       opened
-      onClose={onClose}
+      onClose={close}
+      closeOnEscape={!busy}
+      closeOnClickOutside={!busy}
+      withCloseButton={!busy}
       size="lg"
       title={entry === null ? 'Новая запись базы знаний' : `Запись №${entry.id}`}
       classNames={{ content: 'oneScroll' }}
@@ -150,15 +163,18 @@ export function KbEntryModal({ entry, kinds, limits, mayWrite, onClose, onSaved 
       <OneScrollForm
         onSubmit={(event) => {
           event.preventDefault();
-          if (ready) save.mutate(draft);
+          if (!ready || submitting.current) return;
+          submitting.current = true;
+          save.mutate();
         }}
         top={save.error !== null && <SaveRefusal error={save.error} />}
         footer={
           <>
             <SaveActions
               ready={ready}
-              busy={save.isPending}
-              onCancel={onClose}
+              busy={busy}
+              cancelDisabled={busy}
+              onCancel={close}
               label={entry === null ? 'Завести' : 'Сохранить'}
             />
             {!mayWrite && <WriteRight what="Правит базу знаний" />}
@@ -170,7 +186,7 @@ export function KbEntryModal({ entry, kinds, limits, mayWrite, onClose, onSaved 
           kinds={kinds}
           limits={limits}
           refusals={shown}
-          disabled={!mayWrite}
+          disabled={!mayWrite || busy}
           onChange={(patch) => {
             setDraft((current) => ({ ...current, ...patch }));
             setTouched((current) => new Set([...current, ...Object.keys(patch)]));

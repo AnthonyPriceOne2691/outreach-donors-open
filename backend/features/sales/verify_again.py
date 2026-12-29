@@ -14,8 +14,9 @@
   не проверить» (как отказ домену, `hunter_codes.refused`): вечного круга нет, и лид не висит
   «новым» без срока;
 - **временный отказ посреди окна — как «ещё проверяет»** (`failed`): сеть, 5xx, частота и потолок
-  срок не снимают — перепроверка придёт снова; после окна лид остаётся в прежнем статусе словами
-  отказа, без срока;
+  срок не снимают — перепроверка придёт снова. С границы окна отказ сервиса сохраняет статус,
+  прежний вердикт и причину. Оба срока снимаются, ручной повтор доступен в отчёте прогона
+  (`segment_waits.py`) по общим правилам очистки;
 - **перепроверку ставит очередь** (`deferred.py`: `enqueue_at` и планировщик воркера долгих задач
   продаж) — задачу `verify_again_jobs.recheck` на самый ранний срок в базе (`plan`). Лидов прогона
   сбора, чей проход идёт (конец пуст и пульс свежий), задача не берёт (`free`): их чистит сам
@@ -42,6 +43,7 @@ from backend.features.sales.clean_report import NOT_VERIFIED, Outcome
 from backend.features.sales.models import LeadStatus, RejectionReason, SalesLeadModel
 from backend.features.sales.segment_models import SalesSegmentCandidateModel as Candidate
 from backend.features.sales.segment_models import SalesSegmentRunModel as Run
+from backend.features.sales.verifier import NO_RESPONSE
 
 #: Задача перепроверки — путём строкой: очередь импортирует её в воркере продаж.
 JOB = "backend.features.sales.verify_again_jobs.recheck"
@@ -51,6 +53,12 @@ PREFIX = "sales-verify-again-"
 EARLY = timedelta(minutes=1)
 #: Слова строки лида, чью перепроверку ждут, — в отчёте прогона и в словах лида.
 CHECKING = "Hunter ещё проверяет адрес"
+#: Отдельное пояснение при завершении окна с прежним вердиктом. Обычный 503 его не получает.
+SERVICE_UNAVAILABLE = f"{NO_RESPONSE} (HTTP 503)"
+LATE_503 = (
+    f"{NOT_VERIFIED}: {SERVICE_UNAVAILABLE} — "
+    "срок автоматической перепроверки истёк, прежний результат сохранён"
+)
 #: Проход прогона «идёт», пока его строка отмечалась не раньше этого (пульс — каждые 15 с, в
 #: очереди задача может постоять): дольше тишина — задачу потеряли или воркер убит, и задача
 #: перепроверки берёт лидов прогона сама (ревью 20.10: иначе — навсегда).
@@ -117,7 +125,10 @@ def later(lead: SalesLeadModel, moment: datetime, *, failure: str | None = None)
     if moment >= until:
         if failure is None:
             return Outcome(lead.id, LeadStatus.REJECTED, RejectionReason.UNCONFIRMED, gave_up())
-        return Outcome(lead.id, lead.status, note=f"{NOT_VERIFIED}: {failure}", kept=kept)
+        note = f"{NOT_VERIFIED}: {failure}"
+        if kept and failure == SERVICE_UNAVAILABLE:
+            note = LATE_503
+        return Outcome(lead.id, lead.status, note=note, kept=kept)
     at = min(moment + interval(), until)
     note = checking(at, until) if failure is None else failed(failure, at, until)
     return Outcome(lead.id, lead.status, note=note, kept=kept, again_at=at, since=since)
