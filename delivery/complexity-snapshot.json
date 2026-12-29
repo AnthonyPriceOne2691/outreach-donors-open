@@ -1302,8 +1302,8 @@
       "worst": "—"
     },
     "backend/features/contacts/address_check.py": {
-      "lines": 340,
-      "complexity": 17,
+      "lines": 365,
+      "complexity": 16,
       "worst": "check:246"
     },
     "backend/features/contacts/attempts.py": {
@@ -1407,7 +1407,7 @@
       "worst": "_call:353"
     },
     "backend/features/contacts/provider_step.py": {
-      "lines": 183,
+      "lines": 187,
       "complexity": 11,
       "worst": "run:88"
     },
@@ -1452,9 +1452,9 @@
       "worst": "_markers_by_length:248"
     },
     "backend/features/contacts/step_counters.py": {
-      "lines": 112,
+      "lines": 120,
       "complexity": 5,
-      "worst": "mark_found:74"
+      "worst": "mark_found:81"
     },
     "backend/features/contacts/sweep_checkpoint.py": {
       "lines": 205,
@@ -3096,6 +3096,11 @@
       "complexity": 7,
       "worst": "_answer_without_price:260"
     },
+    "backend/features/replies/parse_claim.py": {
+      "lines": 42,
+      "complexity": 2,
+      "worst": "claim_parse:21"
+    },
     "backend/features/replies/parse_input.py": {
       "lines": 41,
       "complexity": 6,
@@ -3107,9 +3112,9 @@
       "worst": "compiled:456"
     },
     "backend/features/replies/pipeline.py": {
-      "lines": 496,
-      "complexity": 8,
-      "worst": "_settle:226"
+      "lines": 498,
+      "complexity": 9,
+      "worst": "parse:357"
     },
     "backend/features/replies/quoting.py": {
       "lines": 404,
@@ -3317,13 +3322,13 @@
       "worst": "domains_of:161"
     },
     "backend/features/runs/pipeline.py": {
-      "lines": 370,
-      "complexity": 7,
-      "worst": "execute_run:220"
+      "lines": 394,
+      "complexity": 8,
+      "worst": "_buy_search:136"
     },
     "backend/features/runs/planning.py": {
-      "lines": 467,
-      "complexity": 6,
+      "lines": 471,
+      "complexity": 7,
       "worst": "gather_candidates:327"
     },
     "backend/features/runs/prune.py": {
@@ -3342,7 +3347,7 @@
       "worst": "threshold_of:73"
     },
     "backend/features/runs/report.py": {
-      "lines": 304,
+      "lines": 305,
       "complexity": 11,
       "worst": "run_stats:213"
     },
