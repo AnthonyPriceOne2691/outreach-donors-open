@@ -215,9 +215,7 @@ async def _serp(
         pass_started=started,
         mode=provider_mode(deps.serp),
     )
-    found = await collect(session, run, deps.serp)
-    run.report = advanced(run, done=_number(found["keywords"]), total=_number(found["keywords"]))
-    await session.commit()
+    await collect(session, run, deps.serp, finalize=True)
 
 
 async def _judge(

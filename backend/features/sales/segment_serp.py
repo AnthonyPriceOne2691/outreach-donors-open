@@ -8,7 +8,7 @@
 **Платная часть — один раз.** Цена выдачи пишется строкой расхода `sales_serp` в той же
 транзакции, что кандидаты и итог выдачи `report.serp`, — он и есть отметка «куплена»
 (`bought`): повтор задачи после сбоя и продолжение прогона выдачу заново не покупают
-(вызывающий коммитит сразу). Отметка — итог в отчёте, а не стадия: стадия ставится при
+(`collect` завершает этап с `finalize=True`). Отметка — итог в отчёте. Стадия ставится при
 входе в этап (`segment_progress.enter`), и «покупаем выдачу» ещё не значит «куплена».
 
 **Пока выдача покупается — её след в строке прогона** (`SerpTrail`, `serp.protocol.SerpWatch`):
@@ -20,8 +20,9 @@
 
 **Выдача упала, успев потратить** (задачи поставлены и списаны или быстрые запросы оплачены, а
 забрать не вышло) — потраченное пишется строкой расхода и коммитится сразу, до повтора задачи: откат
-унёс бы строку. То же — если после покупки упала запись доменов и кандидатов (взаимоблокировка,
-обрыв базы): откат её транзакции, и потраченное — строкой расхода. Оно же копится в
+унёс бы строку. То же — если после покупки упала запись доменов, кандидатов или итоговый коммит.
+После отката перечитываем прогон. Если база сохранила итог, а подтверждение потерялось, расход
+уже записан. Иначе сохраняем потраченное отдельной транзакцией. Оно же копится в
 `report.serp.paid_usd`, а `report.serp.cost_usd` — всегда сумма журнала по прогону: сразу после сбоя
 — оплаченное до него, после покупки — оно и сама покупка (повтор по номерам задач стоит около нуля,
 и без этого отчёт назвал бы бесплатной оплаченную выдачу). Его читает панель расхода — сумма в
@@ -261,10 +262,14 @@ async def _ensure_funds(run: SalesSegmentRunModel, provider: SerpProvider) -> No
 
 
 async def collect(
-    session: AsyncSession, run: SalesSegmentRunModel, provider: SerpProvider
+    session: AsyncSession,
+    run: SalesSegmentRunModel,
+    provider: SerpProvider,
+    *,
+    finalize: bool = False,
 ) -> dict[str, Any]:
-    """Купить выдачу по ключам прогона и завести кандидатов. Коммит — за вызывающим,
-    сразу: строка расхода, кандидаты и итог — одна транзакция. Номера задач и ход покупки
+    """Купить выдачу по ключам прогона и завести кандидатов. При `finalize` завершить этап
+    и зафиксировать расход, кандидатов и итог вместе. Иначе коммит за вызывающим. Номера и ход
     коммитит `SerpTrail` по ходу. Денег на счету мало — отказ до покупки (`_ensure_funds`).
     Страницы — с `from_page` прогона по глубину (`start_page`). Оплаченное не пришло — проход
     встаёт до повтора (`SerpLateError`, шапка модуля)."""
@@ -310,20 +315,26 @@ async def collect(
         raise SerpLateError(words)
     try:
         new = await _candidates(session, run, found)
+        tally = _tally(session, run, provider, found, watch, new)
+        if finalize:
+            run.report = advanced(run, done=found.keywords, total=found.keywords)
+            await session.commit()
     except Exception:
-        await session.rollback()  # сбой базы оставил транзакцию битой; след покупки закоммичен
+        await session.rollback()
         await session.refresh(run)
-        await _paid_anyway(
-            session,
-            run,
-            found.cost_usd,
-            kept=bool(watch.tasks) and set(watch.tasks) <= stored | trail.saved,
-            mode=provider_mode(provider),
-            paid=watch.paid,
-            lost=watch.lost_usd,
-        )
+        # Подтверждение коммита могло потеряться после записи итога и строки расхода.
+        if not bought(run):
+            await _paid_anyway(
+                session,
+                run,
+                found.cost_usd,
+                kept=bool(watch.tasks) and set(watch.tasks) <= stored | trail.saved,
+                mode=provider_mode(provider),
+                paid=watch.paid,
+                lost=watch.lost_usd,
+            )
         raise
-    return _tally(session, run, provider, found, watch, new)
+    return tally
 
 
 async def _candidates(session: AsyncSession, run: SalesSegmentRunModel, found: Candidates) -> int:
