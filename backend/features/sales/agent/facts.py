@@ -142,9 +142,20 @@ def _countries(values: Sequence[str]) -> set[str]:
     return {code for value in values if (code := _country_tag(value)) is not None}
 
 
+def _service_tags(entry: Fact) -> set[str]:
+    """Короткая метка услуги может совпадать с кодом страны, например IT или AI."""
+    name = entry.title.partition(",")[0].strip().lower()
+    services = {tag for tag in entry.tags if _country_tag(tag) is None or tag == name}
+    if not services and len(entry.tags) == 1:
+        return set(entry.tags)
+    return services
+
+
 def _price_countries(entry: Fact) -> set[str]:
-    """Страна тарифа задаётся тегом или отдельной частью заголовка «Аудит, Германия»."""
-    return _countries((*entry.tags, *entry.title.split(",")[1:]))
+    """Страна задаётся отдельным тегом либо частью заголовка после названия услуги."""
+    services = _service_tags(entry)
+    geographic = [tag for tag in entry.tags if tag not in services]
+    return _countries((*geographic, *entry.title.split(",")[1:]))
 
 
 def _local_prices(entries: Sequence[Fact], country: str) -> list[Fact]:
@@ -167,13 +178,13 @@ def _price_candidates(
 ) -> list[Fact]:
     """Страна лида имеет приоритет. Совпадение страны не заменяет совпадение услуги."""
     code = country_code(country or "")
-    mentioned = _countries(tags)
+    known_services = {tag for entry in entries for tag in _service_tags(entry)}
+    mentioned = _countries([tag for tag in tags if tag not in known_services])
     if code is None and len(mentioned) == 1:
         code = next(iter(mentioned))
     if code is None:
         return _tagged(entries, tags) if tags else entries
-    services = [tag for tag in tags if _country_tag(tag) is None]
-    matching = _tagged(entries, services) if tags else entries
+    matching = [entry for entry in entries if not tags or _service_tags(entry).intersection(tags)]
     return _local_prices(matching, code)
 
 

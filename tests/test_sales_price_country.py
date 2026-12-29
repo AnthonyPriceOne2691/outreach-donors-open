@@ -66,6 +66,33 @@ def test_numeric_service_tag_is_not_a_country() -> None:
     assert selected == [general]
 
 
+@pytest.mark.parametrize("tag", ["it", "ai"])
+def test_short_service_tag_preserves_prices(tag: str) -> None:
+    general = replace(GENERAL, title="Общий тариф", tags=(tag,))
+    local = replace(DE, title=f"{tag.upper()}, Германия", tags=(tag, "de"))
+    foreign = replace(US, title=f"{tag.upper()}, США", tags=(tag, "us"))
+    assert _prices([general, DESIGN], (tag,)) == [general]
+    assert _prices([general, foreign, DESIGN], (tag,)) == [general, foreign]
+    assert _prices([general, local, foreign, DESIGN], (tag, "de")) == [local]
+    situation = Situation(Label.ASKS_PRICE, tags=(tag,))
+    move = moves.table().move(situation.label)
+    selected = facts.chosen(
+        [foreign, general, DESIGN],
+        move=move,
+        situation=situation,
+        language="ru",
+        country="de",
+    )
+    assert selected == [general]
+    assert facts.chosen([foreign], move=move, situation=situation, language="ru", country="de") == []
+
+
+def test_short_country_tag_still_filters_another_service() -> None:
+    italian = replace(DE, title="Аудит", tags=("аудит", "it"))
+    assert _prices([italian, US, GENERAL], ("аудит", "it")) == [italian]
+    assert _prices([italian, GENERAL], ("аудит", "de")) == [GENERAL]
+
+
 def test_country_precedes_language_and_recognizes_titles() -> None:
     local = replace(DE, language="en", tags=("аудит",))
     foreign = replace(US, tags=("аудит",))
