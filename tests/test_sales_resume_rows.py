@@ -68,7 +68,14 @@ def _message(
 
 async def _snapshot(session: AsyncSession) -> list[tuple[object, ...]]:
     result: list[tuple[object, ...]] = []
-    for model in (CampaignModel, ThreadModel, SalesLeadModel, SalesThreadModel, MessageModel, ReplyModel):
+    for model in (
+        CampaignModel,
+        ThreadModel,
+        SalesLeadModel,
+        SalesThreadModel,
+        MessageModel,
+        ReplyModel,
+    ):
         table = model.__table__
         records = await session.execute(select(table).order_by(*table.primary_key.columns))
         result.extend((table.name, *row) for row in records)
