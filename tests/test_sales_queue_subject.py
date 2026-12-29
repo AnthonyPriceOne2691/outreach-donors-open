@@ -107,6 +107,8 @@ async def test_send_check_rejects_reply_prefix_in_queued_first_letter(
 
     message.subject = _rendered_subject(prefix)
     await session.flush()
+    await session.refresh(message)
+    assert message.subject == f"{prefix} Test question"
     with pytest.raises(NotReadyError) as refused:
         await mail.check(session, message)
     assert f"начинается с «{prefix}»" in str(refused.value)
