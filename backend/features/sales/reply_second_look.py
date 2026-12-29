@@ -65,11 +65,14 @@ _GREETING = re.compile(
 _SIGNATURE = re.compile(r"^--[^\S\n]*$", re.M)
 
 
+def _excluded(words: str) -> bool:
+    """Приветствие, запрет и просьба вернуться позже не требуют второго взгляда."""
+    return bool(_GREETING.fullmatch(words) or _NEGATIVE.search(words) or _EMAIL_LATER.fullmatch(words))
+
+
 def _asks(clause: str) -> bool:
     words = clause.strip()
-    if _GREETING.fullmatch(words):
-        return False
-    if not words or _NEGATIVE.search(words) or _EMAIL_LATER.fullmatch(words):
+    if not words or _excluded(words):
         return False
     return "?" in words or bool(_REQUEST.search(words) or _QUESTION.search(words))
 

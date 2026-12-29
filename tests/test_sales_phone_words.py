@@ -1,0 +1,98 @@
+"""Телефоны из собственных слов лида и авторство в передаче. Данные синтетические."""
+
+from __future__ import annotations
+
+from datetime import timedelta
+
+import pytest
+from backend.features.sales import handoff, handoff_card, handoff_text
+from backend.features.sales.models import HandoffKommo
+from backend.features.sales.reply_kind import QUOTED_ONLY, phones_of
+from sqlalchemy.ext.asyncio import AsyncSession
+from tests.test_sales_handoff_rows import SENT_AT, answer, sales_dialog
+from tests.test_sales_switch import sales_switched_on
+
+__all__ = ["sales_switched_on"]
+
+FIRST = "020 7946 0101"
+SECOND = "020 7946 0102"
+
+
+@pytest.mark.parametrize("label", ["Fax:", "FAX", "Факс:", "Telefax:"])
+def test_fax_is_not_a_contact_number(label: str) -> None:
+    text = f"Phone: {FIRST} | {label} {SECOND}"
+    numbers, notes = phones_of((FIRST, SECOND), text)
+    assert numbers == (FIRST,)
+    assert notes
+
+
+def test_fax_label_belongs_to_one_occurrence() -> None:
+    text = f"Fax: {FIRST}\nPhone: {FIRST} ext. 32"
+    assert phones_of((FIRST,), text) == ((f"{FIRST} ext. 32",), ())
+
+
+@pytest.mark.parametrize("quote", [f"> Call {FIRST}", f"-----Original Message-----\n{FIRST}"])
+def test_quoted_phone_is_not_the_leads(quote: str) -> None:
+    assert phones_of((FIRST,), quote) == ((), (QUOTED_ONLY,))
+    numbers, notes = phones_of((FIRST, SECOND), f"Call {SECOND}\n{quote}")
+    assert numbers == (SECOND,)
+    assert notes
+
+
+@pytest.mark.parametrize("suffix", [" ext. 123", " доб. 456", " x42", " extension 019"])
+def test_extension_stays_with_its_number(suffix: str) -> None:
+    complete = FIRST + suffix
+    text = f"Call me\n-- \n{complete}"
+    assert phones_of((FIRST,), text) == ((complete,), ())
+    assert phones_of((complete,), text) == ((complete,), ())
+    assert phones_of((f"{FIRST} ext. 999",), text)[0] == ()
+
+
+@pytest.mark.parametrize("separator", [" / ", "/", "\n", "; ", ", "])
+def test_two_local_numbers_do_not_gain_a_country_code(separator: str) -> None:
+    text = FIRST + separator + SECOND
+    assert phones_of((text,), text) == ((FIRST, SECOND), ())
+    assert phones_of((FIRST, SECOND), text) == ((FIRST, SECOND), ())
+    assert phones_of((f"+44 {FIRST}",), text)[0] == ()
+
+
+def test_two_international_numbers_and_one_extension() -> None:
+    first = "+44 20 7946 0101"
+    second = "+44 20 7946 0102"
+    text = f"{first} ext. 24 / {second}"
+    assert phones_of((text,), text) == ((f"{first} ext. 24", second), ())
+    assert phones_of((first, second), f"{first} {second}") == ((first, second), ())
+
+
+def test_city_code_cannot_be_dropped() -> None:
+    text = "030/12345678"
+    assert phones_of((text,), text) == ((text,), ())
+    assert phones_of(("12345678",), text)[0] == ()
+
+
+@pytest.mark.parametrize("same_author", [False, True])
+async def test_phone_authors_in_message_and_note(session: AsyncSession, same_author: bool) -> None:
+    first_sender = "one@acme.example.test"
+    second_sender = first_sender.upper() if same_author else "two@acme.example.test"
+    dialog = await sales_dialog(session, email=first_sender, text=FIRST)
+    dialog.reply.model_parse = {"stage": "sales", "phones": [FIRST]}
+    other = await answer(
+        session,
+        dialog.thread,
+        dialog.message,
+        SECOND,
+        at=SENT_AT + timedelta(days=2),
+        sender=second_sender,
+    )
+    other.model_parse = {"stage": "sales", "phones": [SECOND]}
+    await session.flush()
+    row = await handoff.start(session, dialog.thread.id, enqueue=lambda _id: None)
+    card = await handoff_card.card_of(session, row)
+    expected = (
+        f"Телефон: {FIRST}, {SECOND}"
+        if same_author
+        else f"Телефон: {FIRST} ({first_sender}), {SECOND} ({second_sender})"
+    )
+    message = handoff_text.message(None, row.thread_id, HandoffKommo.OFF, phones=card.phones)
+    assert message.splitlines()[-1] == expected
+    assert handoff_text.note(card).splitlines()[2] == expected

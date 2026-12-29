@@ -30,7 +30,7 @@ from backend.features.core.domain import ReplyKind, Stage
 from backend.features.core.models.domain import DomainModel
 from backend.features.core.models.outreach import MessageModel, ReplyModel
 from backend.features.replies.quoting import written_by_hand
-from backend.features.sales.handoff_text import WHY_KEY, Card
+from backend.features.sales.handoff_text import WHY_KEY, Card, attributed_phones
 from backend.features.sales.models import (
     SalesHandoffModel,
     SalesHypothesisModel,
@@ -78,14 +78,13 @@ async def card_of(session: AsyncSession, row: SalesHandoffModel) -> Card:
         .select_from(ReplyModel)
         .where(ReplyModel.thread_id == row.thread_id, ReplyModel.kind == ReplyKind.HUMAN)
     )
-    snapshots = list(
-        await session.scalars(
-            select(ReplyModel.model_parse)
-            .where(ReplyModel.thread_id == row.thread_id, ReplyModel.model_parse.is_not(None))
-            .order_by(ReplyModel.id)
-        )
+    parsed = await session.execute(
+        select(ReplyModel.model_parse, ReplyModel.from_email)
+        .where(ReplyModel.thread_id == row.thread_id, ReplyModel.model_parse.is_not(None))
+        .order_by(ReplyModel.id)
     )
-    project, services = told(snapshots)
+    answers = parsed.tuples().all()
+    project, services = told(snap for snap, _ in answers)
     return Card(
         thread_id=row.thread_id,
         lead_id=lead.id,
@@ -106,7 +105,7 @@ async def card_of(session: AsyncSession, row: SalesHandoffModel) -> Card:
         project=project,
         services=services,
         reply_from=(reply.from_email or "") if reply else "",
-        phones=phones(snapshots),
+        phones=_phones_by_sender(answers),
         why=_why(reply),
     )
 
@@ -134,6 +133,17 @@ def told(snapshots: Iterable[Mapping[str, Any] | None]) -> tuple[str, tuple[str,
             if isinstance(title, str) and title.strip():
                 services.setdefault(title.strip(), None)
     return project, tuple(services)
+
+
+def _phones_by_sender(
+    answers: Iterable[tuple[Mapping[str, Any] | None, str | None]],
+) -> tuple[str, ...]:
+    """У каждого номера сохраняем адрес автора первого ответа с этим номером."""
+    found: dict[str, tuple[str, str]] = {}
+    for snapshot, sender in answers:
+        for phone in phones((snapshot,)):
+            found.setdefault(phone_digits(phone), (phone, (sender or "").strip()))
+    return attributed_phones(tuple(found.values()))
 
 
 def phones(snapshots: Iterable[Mapping[str, Any] | None]) -> tuple[str, ...]:
