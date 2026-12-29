@@ -220,9 +220,16 @@ async def send_queue(
     не шлёт (`_sendable`). Адрес письма, собранного до проверки адресов, спрашивается перед ним
     (`address_gate.queued_refusal`)."""
     repository = LetterRepository(session)
-    queued = await repository.queued(stage=stage, audience=audience, limit=limit)
+    # Окно прохода может оказаться на следующей странице очереди. Повторно
+    # проверяем этап, аудиторию и статус выбранных писем до ограничения пачки.
+    queued = await repository.queued(
+        stage=stage,
+        audience=audience,
+        limit=limit,
+        only=None if paced is None else paced.only,
+    )
     report = BatchReport()
-    ids = [row.message.id for row in queued if paced is None or row.message.id in paced.only]
+    ids = [row.message.id for row in queued]
     # Шаблонное письмо проход автоотправки не шлёт; кнопка — шлёт: решает человек (`_sendable`).
     ids = await _sendable(session, stage, ids, report, paced)
     sending = Sending(session, transports)

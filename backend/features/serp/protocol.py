@@ -40,7 +40,9 @@
 from __future__ import annotations
 
 import logging
-from collections.abc import Awaitable, Callable, Iterable, Mapping, Sequence
+from collections.abc import Awaitable, Callable, Iterable, Iterator, Mapping, Sequence
+from contextlib import contextmanager
+from contextvars import ContextVar
 from dataclasses import dataclass, field
 from typing import Protocol, runtime_checkable
 
@@ -128,6 +130,35 @@ class SerpResult:
 #: Ответ источника: ключ → его позиции. Одним именем, а не повтором подписи в каждом
 #: источнике: с новым доводом подпись `search` стала копипастом трёх файлов (jscpd).
 SerpAnswer = dict[str, list[SerpResult]]
+
+
+class SerpRows(list[SerpResult]):
+    """Позиции одного ключа и число ошибок разбора до отбора доменов."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.unparsed = 0
+
+
+_refused: ContextVar[set[str] | None] = ContextVar("serp_refused", default=None)
+
+
+@contextmanager
+def refusal_scope() -> Iterator[set[str]]:
+    """Одна покупка со всеми её параллельными запросами и своим набором отказов."""
+    refused: set[str] = set()
+    previous = _refused.set(refused)
+    try:
+        yield refused
+    finally:
+        _refused.reset(previous)
+
+
+def record_refusal(keyword: str) -> None:
+    """Отказ может прийти до появления списка позиций, при постановке задачи."""
+    refused = _refused.get()
+    if refused is not None and (key := keyword_key(keyword)):
+        refused.add(key)
 
 
 @dataclass(frozen=True, slots=True)

@@ -24,7 +24,7 @@ import json
 import logging
 import time
 from collections.abc import AsyncIterator, Iterator
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 from typing import Any
 
 import pytest
@@ -39,12 +39,14 @@ from backend.features.core.stages import MailPolicy
 from backend.features.letters.events import DeliveryEvent
 from backend.features.outreach import health
 from backend.features.outreach.health import SoftSignals
+from backend.shared import queue
 from fastapi import FastAPI
 from httpx import ASGITransport, AsyncClient, Response
 from sqlalchemy import Connection, event, select, text
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 from tests.test_delivery_events import _keypair, _sign
+from tests.test_domain_day import _Board, _Redis
 from tests.test_sales_model import ROOT, _migration
 from tests.test_sales_soft_signals import NOW, _box, _journal
 from tests.test_sales_stage_bridge import FakeSalesMail
@@ -60,6 +62,8 @@ REVISION = ROOT / "backend/migrations/versions/260e2efdd0c6_sender_health_event_
 def key(monkeypatch: pytest.MonkeyPatch) -> Any:
     """Подпись платформы — своей парой ключей; модуль продаж подключён, пороги по умолчанию."""
     monkeypatch.setattr(stages._SALES, "load", None)
+    board = _Board()
+    monkeypatch.setattr(queue, "connection", lambda: nullcontext(_Redis(board)))
     found = FakeSalesMail(rules=MailPolicy(soft=SoftSignals(), watch=True))
     stages.register_sales(lambda: found)
     private, public = _keypair()

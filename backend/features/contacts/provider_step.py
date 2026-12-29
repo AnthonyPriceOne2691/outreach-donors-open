@@ -140,6 +140,7 @@ class ProviderStep:
     async def _ask(self, provider: ContactProvider, host: str) -> list[Candidate] | ContactStatus:
         """Запрос к платному сервису: адреса — или исход отказа своим именем."""
         self._counters.provider_entered += 1
+        self._counters.provider_pending += 1
         try:
             return await provider.find_emails(host)
         except ProviderBlockedError as exc:
@@ -163,6 +164,7 @@ class ProviderStep:
             # Ответ про домен, а не отказ сервиса: адресов у платной ступени нет, и
             # повтор по сроку спросил бы то же самое. В отказы ступени не идёт —
             # учётка жива, а «провайдер отказал» звало бы человека в его кабинет.
+            self._counters.provider_free += 1
             logger.info("контакты: платный сервис не ищет по %s — %s", host, exc)
             return []
         except ProviderRateLimitError as exc:
@@ -180,3 +182,5 @@ class ProviderStep:
                 self._refused(str(exc))
             logger.exception("контакты: платный сервис не ответил по %s — %s", host, exc)
             return ContactStatus.ERROR
+        finally:
+            self._counters.provider_pending -= 1

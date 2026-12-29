@@ -133,6 +133,7 @@ from backend.features.letters.chain import ANSWER_STEP, FIRST_STEP
 from backend.features.letters.donor_standing import stop_for_good
 from backend.features.letters.niche_recipients import NicheRecipients, run_hosts
 from backend.features.runs.exclusions import not_writing_reason, site_not_writing_reason
+from backend.shared.net.idn import ascii_host, shown_host
 
 
 class OfferRefused(StrEnum):
@@ -226,9 +227,13 @@ async def offer_refusal(
     audience = await session.scalar(
         select(CampaignModel.audience).where(CampaignModel.id == message.campaign_id)
     )
+    decision = _Decision(writes=bool(advertiser.in_work), at=advertiser.decided_at)
     if audience == NICHE:
-        decision = _Decision(writes=bool(advertiser.in_work), at=advertiser.decided_at)
         return await _niche_offer(session, message, decision, host=host, now=now)
+    # У бизнеса ниши тоже бывает найденная ссылка. Отзыв решения после сборки
+    # должен остановить его рассылку по ссылке, сохранив возможность ответа.
+    if not decision.writes and message.step < ANSWER_STEP:
+        return await _niche_business(session, message, decision, host=host)
     return await _link_offer(
         session,
         message,
@@ -294,7 +299,7 @@ async def _gone_link(
         )
     if (
         not page
-        or page not in (message.body or "")
+        or not _page_in_body(page, message.body or "")
         or only_rejected
         or await _rejected_link(session, host, page)
     ):
@@ -304,6 +309,21 @@ async def _gone_link(
             OfferRefused.WITHDRAWN,
         )
     return None
+
+
+def _page_in_body(page: str, body: str) -> bool:
+    """Страница целиком. Регистр имени сайта не меняет адрес, регистр пути меняет."""
+    address = page.strip()
+    authority = re.match(r"https?://[^/?#\s]+", address, re.IGNORECASE)
+    if authority is None:
+        return False
+    origin = re.escape(authority.group())
+    suffix = re.escape(address[authority.end() :])
+    # Точка и запятая завершают фразу только на границе слова. Внутри адреса
+    # точка может начинать расширение, а запятая — продолжать путь или запрос.
+    before = r"""(?:^|[\s(\[<«“"'])"""
+    after = r"""(?=[)\]>»”"']*[.,!?;:]?(?:\s|$))"""
+    return re.search(rf"{before}(?i:{origin}){suffix}{after}", body) is not None
 
 
 def _stale_offer(message: MessageModel, *, host: str, donor: str, stale: str) -> OfferRefusal:
@@ -406,9 +426,12 @@ def _stale_example(message: MessageModel, host: str) -> OfferRefusal:
 
 
 def _named(host: str, text: str) -> bool:
-    """Площадка `host` названа в тексте целым именем, а не куском другого."""
-    pattern = rf"(?<![\w.-]){re.escape(host)}(?!\.?[\w-])"
-    return re.search(pattern, text, re.IGNORECASE) is not None
+    """Целое имя площадки в записи базы или письменностью сайта, как в письме."""
+    stored = ascii_host(host)
+    names = dict.fromkeys((stored, shown_host(stored)))
+    choices = "|".join(map(re.escape, names))
+    pattern = rf"(?<![\w.-])(?:{choices})(?!\.?[\w-])"
+    return bool(host) and re.search(pattern, text, re.IGNORECASE) is not None
 
 
 def _removed(host: str, message: MessageModel) -> str:

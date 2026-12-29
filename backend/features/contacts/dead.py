@@ -49,7 +49,7 @@ async def bury_address(session: AsyncSession, email: str | None) -> int:
     if not address:
         return 0
     found = await session.scalars(
-        select(ContactModel).where(func.lower(ContactModel.email) == address)
+        select(ContactModel).where(func.lower(func.trim(ContactModel.email)) == address)
     )
     rows = found.all()
     for contact in rows:

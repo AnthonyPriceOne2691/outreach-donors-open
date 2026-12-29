@@ -34,9 +34,9 @@ from backend.features.ops.alarms import Alarm
 from backend.features.outreach.repository import EVERY_STAGE
 from backend.workers import reaper
 from httpx import AsyncClient
-from redis.exceptions import ConnectionError as RedisConnectionError
 from sqlalchemy import select, text
 from sqlalchemy.ext.asyncio import AsyncSession
+from tests import test_alarm_redis_fakes
 from tests.conftest import TEST_DSN, bearer
 from tests.test_mail_watch import NOW, _letter
 from tests.test_sales_stage_bridge import FakeSalesMail
@@ -230,65 +230,9 @@ async def admin_token(
 # --- лента тревог: перезапуск и дребезг ---------------------------------------------------------
 
 
-class FakeRedis:
-    """Redis сказанного: хэши в памяти теста — переживают «перезапуск» (новый `Feed()`);
-    значение байтами отдаётся как есть; `down` — Redis не отвечает ни на чтение, ни на запись;
-    `fails` — не ответит на столько ближайших обращений; `writes` — сколько было попыток записи."""
-
-    def __init__(self) -> None:
-        self.hashes: dict[str, dict[str, str | bytes]] = {}
-        self.down = False
-        self.fails = 0
-        self.writes = 0
-
-    def __enter__(self) -> FakeRedis:
-        return self
-
-    def __exit__(self, *_exc: object) -> None:
-        return None
-
-    def hgetall(self, key: str) -> dict[bytes, bytes]:
-        self.answer()
-        return {_raw(code): _raw(title) for code, title in self.hashes.get(key, {}).items()}
-
-    def pipeline(self) -> FakePipeline:
-        return FakePipeline(self)
-
-    def answer(self) -> None:
-        if self.down or self.fails > 0:
-            self.fails = max(self.fails - 1, 0)
-            raise RedisConnectionError("выдуманный Redis не отвечает")
-
-
-class FakePipeline:
-    """Транзакция Redis: команды копятся и применяются вместе на `execute`."""
-
-    def __init__(self, redis: FakeRedis) -> None:
-        self.redis = redis
-        self.commands: list[Callable[[], object]] = []
-
-    def __enter__(self) -> FakePipeline:
-        return self
-
-    def __exit__(self, *_exc: object) -> None:
-        return None
-
-    def delete(self, key: str) -> None:
-        self.commands.append(lambda: self.redis.hashes.pop(key, None))
-
-    def hset(self, key: str, *, mapping: dict[str, str]) -> None:
-        self.commands.append(lambda: self.redis.hashes.setdefault(key, {}).update(mapping))
-
-    def execute(self) -> None:
-        self.redis.writes += 1
-        self.redis.answer()
-        for command in self.commands:
-            command()
-
-
-def _raw(value: str | bytes) -> bytes:
-    return value if isinstance(value, bytes) else value.encode()
-
+# Сохраняем прежние имена для тестов, импортирующих подделки из этого модуля.
+FakeRedis = test_alarm_redis_fakes.FakeRedis
+FakePipeline = test_alarm_redis_fakes.FakePipeline
 
 #: Настоящая `connection` ленты: щит `tests/conftest.py` подменяет её на время каждого теста,
 #: а модуль тестов собирается раньше.

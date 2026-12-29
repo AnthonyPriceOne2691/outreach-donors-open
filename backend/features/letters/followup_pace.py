@@ -37,116 +37,35 @@
 from __future__ import annotations
 
 import logging
-import random
-from collections.abc import Callable
-from dataclasses import dataclass, field
-from datetime import datetime, timedelta
+from datetime import timedelta
 from typing import TYPE_CHECKING
 
-from sqlalchemy import ColumnElement, func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from backend.config import outreach as cfg
-from backend.features.core.domain import Stage
-from backend.features.core.models.outreach import MessageModel, SenderModel
 from backend.features.core.window import Pace
+from backend.features.letters import followup_rules
 from backend.features.letters.followup_report import PassReport
-from backend.features.outreach.followup_caps import chain_followup, sent_since
-from backend.features.outreach.repository import DAILY_STEPS
 
 if TYPE_CHECKING:
     from backend.features.letters.followups import Chain, Claimed
 
 logger = logging.getLogger(__name__)
 
-#: Этапы, чьи ящики шлют добивки с паузой — все (шапка модуля).
-PACED = frozenset({Stage.DONORS, Stage.ADVERTISERS, Stage.SALES})
-#: Разброс паузы — доля паузы в обе стороны, как у автоотправки первых писем.
-SPREAD = 0.5
+# Прежние импорты прохода и прогноза остаются доступны.
+PACED = followup_rules.PACED
+SPREAD = followup_rules.SPREAD
+Draw = followup_rules.Draw
+Gaps = followup_rules.Gaps
+Rules = followup_rules.Rules
+Rest = followup_rules.Rest
+seeded = followup_rules.seeded
+gaps = followup_rules.gaps
+
 #: На сколько откладывается добивка, если отправить её сейчас нельзя:
 #: ящик на паузе, почта отказала временно, лейн выбран. Час — потому что
 #: все три причины проходят сами, и спрашивать чаще значит долбить базу.
 POSTPONE = timedelta(hours=1)
-
-#: Генератор разброса: ящик и письмо → доля паузы в [−1, 1].
-Draw = Callable[[int, int], float]
-
-
-def seeded(box_id: int, letter_id: int) -> float:
-    """Разброс паузы ящика после письма — с зерном из ящика и письма: на всех проходах один."""
-    return random.Random(f"followup:{box_id}:{letter_id}").uniform(-1.0, 1.0)  # noqa: S311 — не секрет
-
-
-@dataclass(frozen=True, slots=True)
-class Gaps:
-    """Пауза ящика после письма: `pace.gap` с разбросом ±`pace.spread`; разброс даёт `draw`."""
-
-    pace: Pace
-    draw: Draw = seeded
-
-    def after(self, box_id: int, letter_id: int) -> timedelta:
-        """Пауза ящика `box_id` после письма `letter_id`."""
-        return self.pace.gap * (1 + self.pace.spread * self.draw(box_id, letter_id))
-
-    @property
-    def longest(self) -> timedelta:
-        """Дольше пауза не бывает: письма, ушедшие раньше, ящик уже не держат."""
-        return self.pace.gap * (1 + self.pace.spread)
-
-
-def gaps() -> Gaps:
-    """Пауза из настроек (`OUTREACH_FOLLOWUP_GAP_MIN`); ноль — паузы нет, только потолки."""
-    return Gaps(Pace(timedelta(minutes=cfg.FOLLOWUP_GAP_MIN), SPREAD))
-
-
-def _counted() -> ColumnElement[bool]:
-    """Письмо, после которого ящик отдыхает: первое, перезапрос цены, добивка цепочки — не ответ."""
-    return or_(MessageModel.step.in_(DAILY_STEPS), chain_followup())
-
-
-@dataclass(slots=True)
-class Rest:
-    """Паузы ящиков в проходе добивок: номер ящика → до какой минуты он отдыхает."""
-
-    gaps: Gaps
-    #: Ящики, чьи добивки ждут паузы (этапы `PACED`); остальных проход не держит.
-    paced: frozenset[int] = frozenset()
-    until: dict[int, datetime] = field(default_factory=dict)
-
-    @classmethod
-    async def load(cls, session: AsyncSession, now: datetime, gaps: Gaps) -> Rest:
-        """Паузы на минуту `now`: от последнего письма каждого ящика, отданного почте."""
-        boxes = await session.scalars(select(SenderModel.id).where(SenderModel.stage.in_(PACED)))
-        rest = cls(gaps, frozenset(boxes.all()))
-        if not rest.paced or gaps.longest <= timedelta(0):
-            return rest
-        handed = func.coalesce(MessageModel.sent_at, MessageModel.updated_at)
-        rows = await session.execute(
-            select(MessageModel.sender_id, MessageModel.id, handed)
-            .where(MessageModel.sender_id.in_(rest.paced), _counted())
-            .where(sent_since(now - gaps.longest))
-            .order_by(handed, MessageModel.id)
-        )
-        for box, letter, at in rows.tuples():  # по времени: последнее письмо ящика — последним
-            rest.took(box, letter, at)
-        return rest
-
-    def took(self, box: int | None, letter: int, at: datetime) -> None:
-        """Ящик `box` отдал почте письмо `letter` в минуту `at` — отдыхает паузой после него."""
-        if box is not None and box in self.paced:
-            self.until[box] = at + self.gaps.after(box, letter)
-
-    def busy(self, now: datetime) -> dict[int, datetime]:
-        """Ящики, которые в минуту `now` ещё отдыхают, — и до какой минуты."""
-        return {box: until for box, until in self.until.items() if until > now}
-
-    def free(self, now: datetime) -> tuple[ColumnElement[bool], ...]:
-        """Условие захвата: ящик переписки сейчас не отдыхает. Ящик удалён — захват берёт добивку, и
-        проход скажет, почему она ждёт (`waits`); отдыхающих нет — условия нет."""
-        busy = self.busy(now)
-        if not busy:
-            return ()
-        return (or_(MessageModel.sender_id.is_(None), MessageModel.sender_id.not_in(busy)),)
 
 
 async def waits(session: AsyncSession, chain: Chain, claimed: Claimed, report: PassReport) -> bool:
@@ -172,7 +91,7 @@ async def waits(session: AsyncSession, chain: Chain, claimed: Claimed, report: P
     return True
 
 
-def pace() -> Pace | None:
-    """Пауза ящика для плана рассылки (`forecast_plan.Chains.clock`); ноль в настройке — `None`."""
-    found = gaps().pace
+def pace(gap_min: int | None = None) -> Pace | None:
+    """Пауза добивок для прогноза. При нуле ограничение по темпу отключено."""
+    found = gaps(gap_min).pace
     return found if found.gap > timedelta(0) else None

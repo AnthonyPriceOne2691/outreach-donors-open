@@ -53,6 +53,9 @@
 адрес жалобщика для всех направлений и компанию — для продаж (`optout.complained`), а доноров
 и рекламодателей того же сайта не трогает.
 
+**Отписка через почтовую платформу** закрывает адрес получателя бессрочно на всех
+сайтах. Событие повторной подписки само по себе запись стоп-листа не снимает.
+
 **Молчание DNS получателя адрес не хоронит** (02.11.2026, `delivery_trouble.py`): платформа
 бывает называет его и обычным отказом, а адрес тут ни при чём — хостинг получателя лёг.
 
@@ -72,18 +75,16 @@ from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from typing import assert_never
 
-from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from backend.features.contacts.dead import bury, bury_address
 from backend.features.core import stages
-from backend.features.core.domain import MessageStatus, Stage, SuppressionReason
+from backend.features.core.domain import MessageStatus, Stage
 from backend.features.core.models.donor import ContactModel
-from backend.features.core.models.ops import SuppressionModel
-from backend.features.core.models.outreach import CampaignModel, MessageModel
+from backend.features.core.models.outreach import CampaignModel, MessageModel, SenderModel
 from backend.features.letters import deferrals, optout, unknown_outcome
 from backend.features.letters.delivery_trouble import Trouble, reason_of
-from backend.features.outreach import health
+from backend.features.outreach import domain_set, health
 from backend.features.outreach.autopause import AutoPause
 
 logger = logging.getLogger(__name__)
@@ -92,6 +93,7 @@ logger = logging.getLogger(__name__)
 #: слать (адрес в её собственном стоп-листе), «blocked» — принимающий
 #: сервер отказал; для нас все три означают «письмо не дошло».
 BOUNCE_EVENTS = frozenset({"bounce", "dropped", "blocked"})
+UNSUBSCRIBE_EVENTS = frozenset({"unsubscribe", "group_unsubscribe"})
 
 #: События, которые платформа шлёт только о принятом письме: всё, что она
 #: делает с письмом, начинается с приёма. Незнакомое событие не доказывает
@@ -103,8 +105,7 @@ PROVES_ACCEPTED = BOUNCE_EVENTS | {
     "open",
     "click",
     "spamreport",
-    "unsubscribe",
-    "group_unsubscribe",
+    *UNSUBSCRIBE_EVENTS,
     "group_resubscribe",
 }
 
@@ -157,6 +158,8 @@ class EventReport:
     resolved: int = 0
     #: Ящики, вставшие на паузу сами: о каждой — тревога после фиксации (`autopause.tell`).
     pauses: list[AutoPause] = field(default_factory=list)
+    #: Только сопоставленные события для учёта после фиксации базы.
+    domain_events: dict[str, list[DeliveryEvent]] = field(default_factory=dict, repr=False)
 
     @property
     def paused_domains(self) -> list[str]:
@@ -209,6 +212,15 @@ async def _listen(
     уже откладывалось, нового мягкого сигнала не даёт: отсрочку у письма пишут после журнала."""
     if message.sender_id is None:
         return
+    sender = await session.get(SenderModel, message.sender_id)
+    if sender is not None and (
+        event.kind in BOUNCE_EVENTS or event.kind in {"deferred", "spamreport"}
+    ):
+        domain = domain_set.normalize(sender.domain)
+        if domain:
+            report.domain_events.setdefault(domain, []).append(event)
+        else:
+            logger.warning("Не определён домен отправителя №%s для учёта отказов", sender.id)
     repeat = message.deferred_since is not None
     paused = await health.listen(session, message.sender_id, event, moment, repeat=repeat)
     if paused is not None:
@@ -329,6 +341,10 @@ async def _apply_one(
         await _bounced(session, message, event, report)
         return
 
+    if event.kind in UNSUBSCRIBE_EVENTS:
+        await optout.unsubscribe_event(session, message, event.email)
+        return
+
     if event.kind == "spamreport":
         await _complained(session, message, event, report)
 
@@ -378,15 +394,4 @@ async def _complained(
         await optout.complained(session, message, event.email)
         return
 
-    found = await session.execute(
-        select(SuppressionModel.id).where(SuppressionModel.domain_id == message.domain_id)
-    )
-    if found.first() is not None:
-        return
-    session.add(
-        SuppressionModel(
-            domain_id=message.domain_id,
-            reason=SuppressionReason.COMPLAINED,
-            created_by=optout.COMPLAINT,
-        )
-    )
+    await optout.complained_domain(session, message.domain_id)

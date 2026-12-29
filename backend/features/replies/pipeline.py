@@ -42,7 +42,7 @@ from __future__ import annotations
 
 import logging
 from collections.abc import Awaitable, Callable
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime
 from typing import assert_never
 
@@ -58,7 +58,9 @@ from backend.features.replies.by_sender import MAIL, SenderLookups
 from backend.features.replies.donor_card import reply_details
 from backend.features.replies.extract import ExtractClient, Extracted
 from backend.features.replies.inbound import Incoming
+from backend.features.replies.parse_claim import claim_parse
 from backend.features.replies.parse_input import parse_input
+from backend.features.replies.price_purpose import check_purpose
 from backend.features.replies.repository import Addressee, ReplyRepository
 from backend.features.replies.unbound import intake_words
 from backend.shared import llm_spend
@@ -134,8 +136,7 @@ class Parsed:
     needs_review: bool
     review_reason: str | None
     tokens_spent: int
-    #: Почему модель не звали — словами. Пусто — звали. Уходит и в итог задачи очереди: без него
-    #: второй раз пришедшая задача выглядела бы разбором с нулевой уверенностью.
+    #: Причина пропуска вызова или записи результата, если решение уже принято.
     skipped: str | None = None
 
 
@@ -357,19 +358,24 @@ class Parser:
     async def parse(self, reply_id: int) -> Parsed:
         """Разобрать один ответ и применить последствия цены."""
         reply = await self._repo.reply(reply_id)
+        if not await claim_parse(self._session, reply):
+            return _without_model(reply, "ответ уже разбирает другой обработчик")
         skipped = await self._not_for_model(reply)
         if skipped is not None:
             return skipped
 
-        # Потолок модели: исключение уходит задаче, и она ставит разбор заново
-        # на начало следующих суток UTC (`workers/jobs._parse_or_postpone`) —
-        # ответ не теряется и не судится без модели.
+        # При превышении лимита `_parse_or_postpone` переносит разбор на следующие сутки UTC.
         await usage.ensure_llm_within_cap(self._session)
         incoming = await parse_input(self._session, reply, now=self._now)
-        # Модель разбирает только ответы доноров (`_not_for_model`): этап — Этап 1 или пусто. Счёт
-        # вызова пишет сам вызов (`shared/llm.post_chat`) этапом области.
+        # `shared/llm.post_chat` записывает расход на этапе текущей области.
         with llm_spend.scope(stage=await self._repo.stage_of(reply)):
             found = await self._extractor.extract(incoming)
+        # Пока модель отвечала, человек мог сам подтвердить цену.
+        await self._session.refresh(reply, with_for_update=True)
+        skipped = await self._not_for_model(reply)
+        if skipped is not None:
+            return replace(skipped, tokens_spent=found.tokens_spent)
+        found = await check_purpose(self._session, reply, incoming, found)
         _write_back(reply, found)
 
         consequences = outcome.decide(reply.kind, found)
@@ -406,9 +412,7 @@ class Parser:
             # поставлена до того, как вид ответа уточнили.
             return _without_model(reply, "не ответ человека")
         if reply.model_parse is not None or reply.reviewed_at is not None:
-            # Задача пришла второй раз — повтор вебхука, ручная постановка.
-            # Второй вызов модели стоил бы денег и затёр бы и снимок первого
-            # разбора, по которому калибруется модель, и решение человека.
+            # Повтор сохраняет исходный снимок модели и решение человека.
             logger.info("разбор: ответ №%s уже разобран или решён — модель не зову", reply.id)
             return _without_model(reply, "уже разобран или решён человеком")
         match await self._repo.stage_of(reply):
