@@ -96,7 +96,12 @@ async def test_late_503_keeps_the_verdict_and_offers_only_manual_retry(
 
         last = await verify_again_jobs.again_pass(session, hunter, now=after)
         assert last is not None
-        assert (last.checked, last.unverified, last.still_checking, last.again_at) == (1, 1, 0, None)
+        assert (last.checked, last.unverified, last.still_checking, last.again_at) == (
+            1,
+            1,
+            0,
+            None,
+        )
         assert (last.rejected_total, last.verified, last.paid_units) == (0, 0, 0)
         await _kept(world, lead)
         assert (lead.verify_since, lead.verify_again_at) == (None, None)

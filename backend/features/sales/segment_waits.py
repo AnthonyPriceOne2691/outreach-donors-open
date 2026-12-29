@@ -167,7 +167,9 @@ async def _cleaning(session: AsyncSession, run_id: int, *, real: bool, now: date
             case(
                 (SalesLeadModel.cleaning_note.is_(None), NOT_CLEANED),
                 (
-                    SalesLeadModel.cleaning_note.startswith(f"{NOT_VERIFIED}: {NO_RESPONSE} (HTTP 5"),
+                    SalesLeadModel.cleaning_note.startswith(
+                        f"{NOT_VERIFIED}: {NO_RESPONSE} (HTTP 5"
+                    ),
                     UNANSWERED,
                 ),
                 else_=OTHER,
