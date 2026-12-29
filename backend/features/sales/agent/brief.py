@@ -145,6 +145,8 @@ def _answered(
         "lead": move.lead,
         "cta": selected.cta.value if selected.cta else None,
         "kb_ids": list(selected.kb_ids),
+        # После удаления записи менеджеру всё ещё нужно её название при отправке.
+        "kb_titles": {str(item.id): item.title for item in entries if item.id in selected.kb_ids},
     }
     if selected.no_cta_link and move.no_link_lead:
         # Ответить и позвать нечем, а лид спросил: письма нет, лида передают телемаркетологу тем

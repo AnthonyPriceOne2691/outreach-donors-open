@@ -8,6 +8,7 @@
 - `check` перед отправкой перечитывает лида, сверяет статус, передачу и стоп-листы.
   Для цепочки проверяет адрес по ключу письма, держателя компании и запреты адресатов.
   Для первого письма дополнительно проверяет вердикт адреса, отличие и правки лида.
+  Для ответа без правки сверяет использованные записи базы знаний с черновиком.
 - `connected`, `missing` и `batch` определяют доступность продаж и пачки.
 - `answer` готовит ответ в переписке, `followup` выбирает текст добивки без модели.
 - `policy` задаёт окно получателя, сигналы ящика, сторож и темп автоотправки.
@@ -37,6 +38,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from backend.features.contacts.known_addresses import FREE_MAILBOX_DOMAINS
 from backend.features.core.domain import Stage
+from backend.features.core.models.agent import AgentDraftModel
 from backend.features.core.models.domain import DomainModel
 from backend.features.core.models.ops import SuppressionModel
 from backend.features.core.models.outreach import MessageModel, ReplyModel
@@ -72,6 +74,7 @@ from backend.features.sales.intake import host_key
 from backend.features.sales.lead_edit import EDITED, edited
 from backend.features.sales.models import (
     LeadStatus,
+    SalesKbEntryModel,
     SalesLeadModel,
     SalesStoplistModel,
     SalesThreadModel,
@@ -332,6 +335,47 @@ async def check(session: AsyncSession, message: MessageModel) -> None:
     problem = rule(message.body or "", signer)
     if problem is not None:
         raise _text_refused(message, what, problem)
+    await _check_draft_facts(session, message, signer)
+
+
+async def _check_draft_facts(
+    session: AsyncSession, message: MessageModel, signer: sender.Sender
+) -> None:
+    """Сверяем факты только у прежнего текста агента с подписью отправителя.
+
+    Повторная генерация обновляет ту же строку черновика, поэтому берём updated_at.
+    Название удалённой записи остаётся в брифе новых черновиков.
+    """
+    if message.step < ANSWER_STEP or message.answers_reply_id is None:
+        return
+    draft = await session.scalar(
+        select(AgentDraftModel)
+        .where(AgentDraftModel.reply_id == message.answers_reply_id)
+        .execution_options(populate_existing=True)
+    )
+    if draft is None or not draft.body.strip():
+        return
+    ids = draft.meta.get("kb_ids")
+    if not ids or letter.answered(draft.body.strip(), signer) != message.body:
+        return
+    rows = await session.execute(
+        select(
+            SalesKbEntryModel.id,
+            SalesKbEntryModel.title,
+            SalesKbEntryModel.active,
+            SalesKbEntryModel.updated_at,
+        ).where(SalesKbEntryModel.id.in_(ids))
+    )
+    current = {row.id: row for row in rows}
+    titles = draft.meta.get("kb_titles", {})
+    for entry_id in ids:
+        entry = current.get(entry_id)
+        if entry is not None and entry.active and entry.updated_at <= draft.updated_at:
+            continue
+        title = entry.title if entry is not None else titles.get(str(entry_id), f"№{entry_id}")
+        raise NotReadyError(
+            f"Запись «{title}» изменена после черновика, поправьте ответ или запросите новый"
+        )
 
 
 async def _chain_refused(
