@@ -5,28 +5,17 @@
 у каждого домена — текст его верхней позиции: по нему судит судья сегмента. Своей копии
 разбора выдачи нет.
 
-**Платная часть — один раз.** Цена выдачи пишется строкой расхода `sales_serp` в той же
-транзакции, что кандидаты и итог выдачи `report.serp`, — он и есть отметка «куплена»
-(`bought`): повтор задачи после сбоя и продолжение прогона выдачу заново не покупают
-(`collect` завершает этап с `finalize=True`). Отметка — итог в отчёте. Стадия ставится при
-входе в этап (`segment_progress.enter`), и «покупаем выдачу» ещё не значит «куплена».
+**Покупка завершена**, когда `collect(finalize=True)` сохранил кандидатов, строку расхода
+`sales_serp` и итог `report.serp` одной транзакцией. По итогу `bought` исключает повтор.
 
-**Пока выдача покупается — её след в строке прогона** (`SerpTrail`, `serp.protocol.SerpWatch`):
-ход «готово X из Y ключей» (`report.progress`) и номера задач отложенного режима
-(`report.serp.tasks`) — своими коммитами, номера — до опроса. Повтор задачи передаёт их
-источнику, и он забирает оплаченное по номерам, а не покупает второй раз. У быстрого режима
-(`live`) номеров нет: запрос не идемпотентен, и повтор после сбоя покупает выдачу заново —
-прогон говорит это словами (`report.progress.note`) до повтора.
+`SerpTrail` отдельно сохраняет ход покупки и номера задач до опроса. В STANDARD повтор
+забирает оплаченное по номерам. В LIVE номеров нет, поэтому о новой покупке предупреждаем
+заранее в `report.progress.note`.
 
-**Выдача упала, успев потратить** (задачи поставлены и списаны или быстрые запросы оплачены, а
-забрать не вышло) — потраченное пишется строкой расхода и коммитится сразу, до повтора задачи: откат
-унёс бы строку. То же — если после покупки упала запись доменов, кандидатов или итоговый коммит.
-После отката перечитываем прогон. Если база сохранила итог, а подтверждение потерялось, расход
-уже записан. Иначе сохраняем потраченное отдельной транзакцией. Оно же копится в
-`report.serp.paid_usd`, а `report.serp.cost_usd` — всегда сумма журнала по прогону: сразу после сбоя
-— оплаченное до него, после покупки — оно и сама покупка (повтор по номерам задач стоит около нуля,
-и без этого отчёт назвал бы бесплатной оплаченную выдачу). Его читает панель расхода — сумма в
-отчёте прогона и в журнале одна и та же на любом шаге.
+**Сбой после оплаты.** При ошибке записи откатываем транзакцию и перечитываем прогон.
+Сохранённый итог означает, что расход уже учтён. Иначе фиксируем оплату отдельно,
+как при сбое источника. `paid_usd` хранит предыдущие оплаты, `cost_usd` — сумму всех
+попыток для отчёта и панели расхода.
 
 **Домен, уже собранный гипотезой, второй раз не заводится**: его не судят и не ищут ему
 адрес снова — отчёт называет его «уже в сборе гипотезы». Два прогона одной гипотезы вставляют
@@ -277,6 +266,18 @@ async def collect(
     trail = SerpTrail(session, run)
     watch = trail.watch()
     stored = set(watch.tasks)  # ключи с номерами, сохранёнными прошлой попыткой
+
+    async def record_failure(amount: float) -> None:
+        await _paid_anyway(
+            session,
+            run,
+            amount,
+            kept=bool(watch.tasks) and set(watch.tasks) <= stored | trail.saved,
+            mode=provider_mode(provider),
+            paid=watch.paid,
+            lost=watch.lost_usd,
+        )
+
     before = getattr(provider, "spent", 0.0)
     try:
         found = await gather_candidates(
@@ -289,15 +290,7 @@ async def collect(
         )
     except Exception:
         spent = max(0.0, getattr(provider, "spent", 0.0) - before)
-        await _paid_anyway(
-            session,
-            run,
-            spent,
-            kept=bool(watch.tasks) and set(watch.tasks) <= stored | trail.saved,
-            mode=provider_mode(provider),
-            paid=watch.paid,
-            lost=watch.lost_usd,
-        )
+        await record_failure(spent)
         raise
     late = [keyword for keyword in found.lost_keywords if keyword in watch.tasks]
     if late and waits(run, now := datetime.now(UTC)):
@@ -324,15 +317,7 @@ async def collect(
         await session.refresh(run)
         # Подтверждение коммита могло потеряться после записи итога и строки расхода.
         if not bought(run):
-            await _paid_anyway(
-                session,
-                run,
-                found.cost_usd,
-                kept=bool(watch.tasks) and set(watch.tasks) <= stored | trail.saved,
-                mode=provider_mode(provider),
-                paid=watch.paid,
-                lost=watch.lost_usd,
-            )
+            await record_failure(found.cost_usd)
         raise
     return tally
 
