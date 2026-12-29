@@ -57,7 +57,7 @@ async def check_domains() -> None:
         await engine.dispose()
     if report.state != "done":
         logger.warning(
-            "Проверка доменов за %s не завершена (%s)", report.day, report.error or report.state
+            "Домены рассылки за %s — не проверено (%s)", report.day, report.error or report.state
         )
     elif not report.repeated:
         logger.info(

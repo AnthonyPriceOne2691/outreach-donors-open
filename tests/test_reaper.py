@@ -7,6 +7,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import logging
 from contextlib import nullcontext
 from datetime import timedelta
@@ -21,7 +22,7 @@ from backend.features.core.domain import CrawlStatus
 from backend.features.core.models.crawl import CrawlRunModel
 from backend.features.crawl.repository import queue_crawl
 from backend.features.ops import silence
-from backend.features.outreach import domain_day
+from backend.features.outreach import domain_day, domain_set
 from backend.features.outreach.repository import EVERY_STAGE
 from backend.workers import domain_dbl, reaper
 from backend.workers.ticker import Pass
@@ -238,6 +239,122 @@ async def test_scheduled_domains_refresh_once_per_moscow_day(
             ("mail.example",),
         ),
     ]
+
+
+def _domain_worker(monkeypatch: pytest.MonkeyPatch, board: _Board, resolve: AsyncMock) -> Mock:
+    clock = Mock()
+    clock.now.return_value = BEFORE
+    monkeypatch.setattr(domain_dbl, "datetime", clock)
+    monkeypatch.setattr(domain_dbl, "connection", lambda: nullcontext(_Redis(board)))
+    monkeypatch.setattr(dns.asyncresolver, "resolve", resolve)
+    return clock
+
+
+async def test_domain_restart_keeps_the_completed_moscow_day(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    board = _Board()
+    resolve = AsyncMock(side_effect=dns.resolver.NXDOMAIN())
+    clock = _domain_worker(monkeypatch, board, resolve)
+    clock.now.return_value = BEFORE - timedelta(hours=1)
+    async with committed_sessions() as factory:
+        async with factory() as session:
+            session.add(_sender(1, "restart.example"))
+            await session.commit()
+        await domain_dbl.check_domains()
+        resolve.assert_awaited_once_with("restart.example.dbl.spamhaus.org.", "A", lifetime=5.0)
+        restarted = AsyncMock(side_effect=AssertionError("Повторный запрос в те же сутки"))
+        _domain_worker(monkeypatch, board, restarted)
+        await domain_dbl.check_domains()
+        restarted.assert_not_awaited()
+
+    [report] = [
+        domain_day.Report.model_validate_json(value)
+        for key, value in board.data.items()
+        if ":result:" in key
+    ]
+    assert (report.day, report.state, report.listed) == (domain_day.moscow_day(BEFORE), "done", ())
+
+
+async def test_interrupted_domain_check_waits_for_next_moscow_day(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    board = _Board()
+    interrupted = AsyncMock(side_effect=asyncio.CancelledError())
+    clock = _domain_worker(monkeypatch, board, interrupted)
+    clock.now.return_value = BEFORE - timedelta(hours=1)
+    async with committed_sessions() as factory:
+        async with factory() as session:
+            session.add(_sender(1, "interrupted.example"))
+            await session.commit()
+        with pytest.raises(asyncio.CancelledError):
+            await domain_dbl.check_domains()
+        interrupted.assert_awaited_once()
+        assert board.data
+
+        resolve = AsyncMock(side_effect=dns.resolver.NXDOMAIN())
+        restarted = _domain_worker(monkeypatch, board, resolve)
+        caplog.clear()
+        with caplog.at_level(logging.INFO, logger=domain_dbl.__name__):
+            await domain_dbl.check_domains()
+        resolve.assert_not_awaited()
+        assert "не проверено" in caplog.text
+        assert "в DBL" not in caplog.text
+
+        restarted.now.return_value = MIDNIGHT
+        await domain_dbl.check_domains()
+        resolve.assert_awaited_once_with("interrupted.example.dbl.spamhaus.org.", "A", lifetime=5.0)
+
+    reports = [
+        domain_day.Report.model_validate_json(value)
+        for key, value in board.data.items()
+        if ":result:" in key
+    ]
+    [today] = [report for report in reports if report.day == domain_day.moscow_day(MIDNIGHT)]
+    assert (today.state, today.domains, today.listed) == ("done", ("interrupted.example",), ())
+
+
+async def test_domain_timeout_reports_unchecked_without_a_listing(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    board = _Board()
+    resolve = AsyncMock(side_effect=dns.resolver.LifetimeTimeout())
+    _domain_worker(monkeypatch, board, resolve)
+    async with committed_sessions() as factory:
+        async with factory() as session:
+            session.add(_sender(1, "timeout.example"))
+            await session.commit()
+        with caplog.at_level(logging.INFO, logger=domain_dbl.__name__):
+            await domain_dbl.check_domains()
+
+    resolve.assert_awaited_once_with("timeout.example.dbl.spamhaus.org.", "A", lifetime=5.0)
+    [report] = [
+        domain_day.Report.model_validate_json(value)
+        for key, value in board.data.items()
+        if ":result:" in key
+    ]
+    assert report.day == domain_day.moscow_day(BEFORE)
+    assert report.state != "done"
+    assert report.listed is None
+    assert "не проверено" in caplog.text
+    assert "в DBL" not in caplog.text
+
+
+async def test_domain_sources_share_one_cyrillic_and_punycode_name(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    board = _Board()
+    resolve = AsyncMock(side_effect=dns.resolver.NXDOMAIN())
+    _domain_worker(monkeypatch, board, resolve)
+    host = "xn--e1afmkfd.example"
+    async with committed_sessions() as factory:
+        async with factory() as session:
+            session.add(_sender(1, "ПРИМЕР.example."))
+            session.add(_domain(host, paused=True))
+            await session.commit()
+            assert await domain_set.collect(session) == [host]
+        await domain_dbl.check_domains()
+    resolve.assert_awaited_once_with(f"{host}.dbl.spamhaus.org.", "A", lifetime=5.0)
 
 
 async def test_domain_dns_error_is_not_a_listing(monkeypatch: pytest.MonkeyPatch) -> None:
