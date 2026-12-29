@@ -69,7 +69,14 @@ IN_LANGUAGE = {found.code: f"на {found.after_na}" for found in segment_alphabe
 #: Подстановка без значения: сырая `{{имя}}` или громкая метка сборки («… НЕ ЗАДАНО»). Одно правило
 #: у сверки готового письма (`letter.problem`) и у записи «Отправителя» (`sender._clean`): поле
 #: «Отправителя» уходит в письмо как есть, и подстановка в нём держала бы каждое письмо.
-UNFILLED = re.compile(r"\{\{[^{}]*\}\}|«[^«»]*НЕ ЗАДАН[^«»]*»")
+UNFILLED = re.compile(
+    r"\{\{[^{}]*\}\}|«[^«»]*НЕ ЗАДАН[^«»]*»"
+    r"|(?i:\{(?:name|company|site)\}|\[(?:name|company|site)\]"
+    # Подпись Markdown-ссылки допустима. Сам адрес проверяется дальше.
+    r"(?!\([ \t]*https?://[^\s()/?#][^\s)]*[ \t]*\))"
+    r"|<(?:name|company|site)>|%(?:name|company|site)%)"
+    r"|\bYOUR_(?:NAME|COMPANY|SITE)\b"
+)
 #: Подстановки шаблона: имя адресата, компания, сайт компании — значения у лида.
 PLACEHOLDERS = ("name", "company", "site")
 #: Подстановка с запасным текстом — только у имени: `{{name|there}}` — лиду с именем имя, без
@@ -186,6 +193,12 @@ def in_language(code: str) -> str:
     return IN_LANGUAGE.get(code) or IN_LANGUAGE.get(base) or f"на другом языке ({code})"
 
 
+def reply_prefix(subject: str) -> str | None:
+    """Приставка ответа или пересылки в шаблоне и в теме после подстановок."""
+    found = _REPLY.match(subject.lstrip())
+    return found.group(0) if found is not None else None
+
+
 def _subject(step: int, value: str | None) -> str | None:
     text = " ".join((value or "").split())
     if step != FIRST_STEP:
@@ -198,9 +211,9 @@ def _subject(step: int, value: str | None) -> str | None:
         raise ChainError("у первого письма нет темы — письмо без темы выглядит как спам")
     if len(text) > SUBJECT_LENGTH:
         raise ChainError(f"тема длиннее {SUBJECT_LENGTH} знаков ({len(text)}) — нужна короткая")
-    if (prefix := _REPLY.match(text)) is not None:
+    if (prefix := reply_prefix(text)) is not None:
         raise ChainError(
-            f"тема «{text[:40]}» начинается с «{prefix.group(0)}» — переписки ещё нет, а такая "
+            f"тема «{text[:40]}» начинается с «{prefix}» — переписки ещё нет, а такая "
             "приставка выдаёт первое письмо за ответ или пересылку: это обман адресата "
             "и прямой путь в спам"
         )

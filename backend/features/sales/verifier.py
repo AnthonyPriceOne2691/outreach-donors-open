@@ -94,6 +94,8 @@ MADE_UP = "адрес проверен тестовым проверяльщик
 OPERATION = "sales_verify"
 #: Тема журнала: повторы связи и оценка потерянного вердикта.
 TOPIC = "продажи: проверка адреса"
+#: Общая формулировка отказа HTTP 5xx для карточки лида и отчёта прогона.
+NO_RESPONSE = "провайдер не ответил"
 
 #: Попыток на адрес: 429, 5xx и обрыв связи бывают временными (`net/retry.with_retries`).
 ATTEMPTS = 3
@@ -231,7 +233,7 @@ class HunterVerifier:
         if code == httpx.codes.TOO_MANY_REQUESTS:
             raise ProviderRateLimitError(TOO_OFTEN)  # повторы с паузой уже позади (`_get`)
         if code >= httpx.codes.INTERNAL_SERVER_ERROR:
-            raise ProviderError(f"провайдер не ответил (HTTP {code})")
+            raise ProviderError(f"{NO_RESPONSE} (HTTP {code})")
         if code == httpx.codes.ACCEPTED:  # переспросы позади (`asked`): перепроверка отложится
             raise hunter_codes.StillCheckingError(hunter_codes.STILL_CHECKING)
         if body is None:

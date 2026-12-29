@@ -142,18 +142,52 @@ def test_missing_file_is_refused_in_words(tmp_path: Path) -> None:
     assert str(refused.value).startswith(f"файл {tmp_path / 'нет.json'} не открылся: No such file")
 
 
-def test_a_file_inside_the_repository_is_not_read_at_all() -> None:
-    """Файла нет и не создаётся: отказ — по месту, до чтения."""
-    inside = ROOT / "delivery" / "база.json"
+@pytest.fixture
+def repository(tmp_path: Path) -> Path:
+    root = tmp_path.resolve() / "repository"
+    (root / ".git").mkdir(parents=True)
+    (root / "backend/features/sales").mkdir(parents=True)
+    (root / "delivery").mkdir()
+    return root
 
-    with pytest.raises(KbFileError) as refused:
-        kb_load.read(inside)
+
+def _assert_refused_before_read(path: Path, root: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    def forbidden_read(self: Path) -> bytes:
+        pytest.fail(f"Попытка чтения файла до отказа: {self}")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(Path, "read_bytes", forbidden_read)
+        with pytest.raises(KbFileError) as refused:
+            kb_load.read(path)
 
     assert str(refused.value) == (
-        f"файл {inside} лежит в копии репозитория {ROOT} — факты компании уехали бы "
+        f"файл {path} лежит в копии репозитория {root} — факты компании уехали бы "
         "в публичную историю; положите файл вне репозитория"
     )
-    assert not inside.exists()
+
+
+def test_a_file_inside_the_repository_is_not_read_at_all(
+    repository: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Обязательная проверка во временном дереве и дополнительно в рабочей копии Git."""
+    roots = [repository]
+    if (ROOT / ".git").exists():
+        roots.append(ROOT)
+    for root in roots:
+        inside = root / "delivery" / "база.json"
+        _assert_refused_before_read(inside, root, monkeypatch)
+        assert not inside.exists()
+
+
+def test_symlink_into_repository_is_refused_before_read(
+    repository: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    target = _file(repository / "delivery")
+    link = tmp_path / "external-kb.json"
+    link.symlink_to(target)
+    assert link.is_symlink()
+    assert link.resolve(strict=True) == target
+    _assert_refused_before_read(link, repository, monkeypatch)
 
 
 # --- консоль: запись, повтор, отличия ------------------------------------------------------

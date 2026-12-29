@@ -238,22 +238,37 @@ async def test_reason_that_cannot_reach_the_snapshot_stays_in_the_log(
     ("found", "waits"),
     [
         (KindFound(SalesKind.QUESTION, 0.91, quote="Давайте созвонимся"), True),
-        (KindFound(SalesKind.NOT_INTERESTED, 0.95, quote="Давайте созвонимся"), False),
+        (KindFound(SalesKind.NOT_INTERESTED, 0.95, quote="No thanks."), False),
+        (KindFound(SalesKind.NOT_INTERESTED, 0.95, quote="No thanks. What is the price?"), True),
+        (KindFound(SalesKind.NOT_NOW, 0.95, quote="Not now. Please send details."), True),
         (KindFound(SalesKind.WANTS_TO_TALK, 0.55, quote="Давайте созвонимся"), True),
     ],
-    ids=["question", "not_interested", "wants_to_talk-below-threshold"],
+    ids=[
+        "question",
+        "not_interested",
+        "not_interested-with-question",
+        "not_now-with-request",
+        "wants_to_talk-below-threshold",
+    ],
 )
 async def test_job_does_not_hand_over_any_other_answer(
     monkeypatch: pytest.MonkeyPatch, session: AsyncSession, found: KindFound, waits: bool
 ) -> None:
     dialog = await sales_dialog(session)
+    if found.kind in (SalesKind.NOT_INTERESTED, SalesKind.NOT_NOW):
+        assert found.quote
+        dialog.reply.raw_body = found.quote
+        await session.flush()
     events: list[str] = []
     start = Start(events)
     _job_on_test_base(monkeypatch, session, found, start, events)
 
-    await sales_jobs.handle(dialog.reply.id)
+    report = await sales_jobs.handle(dialog.reply.id)
 
     assert (events, start.calls) == (["commit"], [])
+    if found.kind in (SalesKind.NOT_INTERESTED, SalesKind.NOT_NOW):
+        expected = Route.MANUAL if waits else Route.CLOSED
+        assert (report["route"], report["waits"]) == (expected.value, waits)
     review = review_of(await _reread(session, dialog), Stage.SALES)
     assert review.waiting is waits, "ожидание решает путь вида, а не передача"
     assert HANDED_OVER not in str(review.reason)

@@ -7,7 +7,7 @@
 - **кого:** принятых кандидатов прогона без лида, у домена которых ещё нет адреса;
   правило «пора ли искать снова» — общее (`attempts.waiting`): сайт, который не ответил,
   повторяется по сроку, «адреса нет» — через срок годности;
-- **куда:** исход — в колонки попыток кандидата (`attempts.record`), адрес — в общие
+- **куда:** исход — в колонки кандидата своего прогона (`attempts.values`), адрес — в общие
   `contacts` (`save_addresses`): адрес принадлежит домену, а не роли (решение 01.10 —
   единственная запись продаж в `contacts`).
 
@@ -50,7 +50,7 @@ from collections.abc import Collection, Sequence
 from datetime import UTC, datetime, timedelta
 from enum import StrEnum
 
-from sqlalchemy import ColumnElement, and_, func, or_, select
+from sqlalchemy import ColumnElement, and_, func, or_, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from backend.config import contacts as contacts_cfg
@@ -220,7 +220,39 @@ class SegmentContactQueue:
 
     async def last_tries(self, hosts: Sequence[str]) -> set[str]:
         """Кандидаты, для которых проход — последний шанс сайту ответить."""
-        return await attempts.last_tries(self._session, Candidate, hosts)
+        if not hosts:
+            return set()
+        found = await self._session.scalars(
+            select(DomainModel.host)
+            .join(Candidate, Candidate.domain_id == DomainModel.id)
+            .where(
+                Candidate.run_id == self._run_id,
+                DomainModel.host.in_(list(hosts)),
+                attempts.on_last_try(Candidate),
+            )
+        )
+        return set(found.all())
+
+    async def _record(self, results: Sequence[LadderResult], ids: dict[str, int]) -> None:
+        """У одного домена бывают кандидаты разных гипотез. Попытки принадлежат прогону."""
+        own = Candidate.run_id == self._run_id
+        rows = await self._session.execute(
+            select(Candidate.domain_id, Candidate.contact_tries)
+            .where(own, Candidate.domain_id.in_(list(ids.values())))
+            .order_by(Candidate.id)
+            .with_for_update()
+        )
+        tries = dict(rows.tuples().all())
+        moment = datetime.now(UTC)
+        for result in results:
+            domain_id = ids.get(result.host)
+            if domain_id is None or domain_id not in tries:
+                continue
+            outcome = attempts.Outcome(result.host, result.status, result.reason)
+            fields = attempts.values(outcome, tries_before=tries[domain_id], moment=moment)
+            await self._session.execute(
+                update(Candidate).where(own, Candidate.domain_id == domain_id).values(**fields)
+            )
 
     async def save(self, results: Sequence[LadderResult]) -> int:
         """Сохранить пачку исходов. Возвращает число доменов с адресом.
@@ -234,6 +266,5 @@ class SegmentContactQueue:
             logger.warning(
                 "сбор продаж: доменов нет в базе — исход не записан", extra={"hosts": lost}
             )
-        outcomes = [attempts.Outcome(r.host, r.status, r.reason) for r in results]
-        await attempts.record(self._session, Candidate, outcomes, ids, moment=datetime.now(UTC))
+        await self._record(results, ids)
         return await save_addresses(self._session, results, ids)
