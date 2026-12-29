@@ -15,9 +15,9 @@
   ищет им адрес, а заводит лида, и отложить снова ничего не стоит;
 - **ждут очистки** — новые лиды прогона: Hunter «ещё проверяет» (срок — `verify_again.py`;
   впереди — без кнопки, прошёл — с кнопкой), первый `unknown` ждёт дня перепроверки (платная
-  проверка раньше срока — трата впустую, кнопки нет), «ещё не очищали» и прочие — одной строкой,
-  без слов лида: слова лида могли устареть («повторим следующей очисткой»), а разбирать их по
-  словам — правило одного языка. Почему у каждого — на вкладке лидов.
+  проверка раньше срока — трата впустую, кнопки нет). После завершения окна с HTTP 503 и
+  сохранённым вердиктом показываем отдельную причину (`verify_again.LATE_503`). Обычный отказ
+  остаётся в общей группе. Доступность повтора определяет `leads_waiting`.
 
 **Число у кнопки — то, что она возьмёт** (ревью 20.10): предложение (`Offer`) считается тем же
 условием, что у прохода повтора (`SegmentContactQueue` с `Retry.NOW`, `waiting_leads`), и строки
@@ -29,10 +29,11 @@
 
 from __future__ import annotations
 
+from collections import Counter
 from dataclasses import dataclass
 from datetime import datetime
 
-from sqlalchemy import ColumnElement, func, select
+from sqlalchemy import ColumnElement, case, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from backend.features.sales.models import LeadStatus, SalesLeadModel
@@ -49,7 +50,7 @@ from backend.features.sales.segment_queue import (
 from backend.features.sales.segment_sites import address_words
 from backend.features.sales.unconfirmed import recheck_on
 from backend.features.sales.verifier import waits
-from backend.features.sales.verify_again import CHECKING, ahead
+from backend.features.sales.verify_again import CHECKING, LATE_503, ahead
 
 Candidate = SalesSegmentCandidateModel
 
@@ -64,6 +65,8 @@ SILENT = "сайт не ответил поиску адреса"
 PUT_OFF = "занято другим прогоном — лида заведёт следующий проход"
 #: Лид прогона, которого очистка ещё не видела.
 NOT_CLEANED = "ещё не очищали"
+#: Отложенной задачи больше нет. Подробный код HTTP остаётся в карточке лида.
+UNANSWERED = "сервис проверки адреса не ответил — повторите проверку вручную"
 #: Очистка видела лида, а он ждёт: проверка не выполнена, ждёт держателя компании и прочее.
 OTHER = "проверка не выполнена или лид ждёт — почему, сказано у каждого лида на вкладке лидов"
 
@@ -154,29 +157,31 @@ async def _unasked(session: AsyncSession, run_id: int) -> list[Wait]:
 
 
 async def _cleaning(session: AsyncSession, run_id: int, *, real: bool, now: datetime) -> list[Wait]:
-    """Новые лиды прогона по причине ожидания — без слов лида (шапка модуля)."""
+    """Причины ожидания новых лидов. Срок и день перепроверки имеют приоритет."""
     rows = await session.execute(
         select(
             SalesLeadModel.verify_again_at,
             SalesLeadModel.verified_at,
             waits(real, now),
-            SalesLeadModel.cleaning_note.is_(None),
+            case(
+                (SalesLeadModel.cleaning_note.is_(None), NOT_CLEANED),
+                (SalesLeadModel.cleaning_note == LATE_503, UNANSWERED),
+                else_=OTHER,
+            ),
         )
         .join(Candidate, Candidate.lead_id == SalesLeadModel.id)
         .where(Candidate.run_id == run_id, SalesLeadModel.status == LeadStatus.NEW)
     )
     checking: list[datetime] = []
     unknown: list[datetime] = []
-    fresh = other = 0
-    for again_at, verified_at, unconfirmed, never in rows.tuples().all():
+    counts: Counter[str] = Counter()
+    for again_at, verified_at, unconfirmed, reason in rows.tuples().all():
         if again_at is not None:
             checking.append(again_at)
         elif unconfirmed and verified_at is not None:
             unknown.append(verified_at)
-        elif never:
-            fresh += 1
         else:
-            other += 1
+            counts[reason] += 1
     passed = [at for at in checking if at <= now]
     future = [at for at in checking if at > now]
     found = [Wait(CLEANING, CHECKING, len(passed), min(passed))] if passed else []
@@ -186,8 +191,11 @@ async def _cleaning(session: AsyncSession, run_id: int, *, real: bool, now: date
         day = f"{recheck_on(min(unknown)):%d.%m.%Y}"
         words = f"адрес не подтверждён — перепроверка не раньше {day}"
         found.append(Wait(CLEANING, words, len(unknown), again=False))
-    found += [Wait(CLEANING, NOT_CLEANED, fresh)] if fresh else []
-    return found + ([Wait(CLEANING, OTHER, other)] if other else [])
+    return found + [
+        Wait(CLEANING, reason, counts[reason])
+        for reason in (NOT_CLEANED, UNANSWERED, OTHER)
+        if counts[reason]
+    ]
 
 
 async def run_waits(

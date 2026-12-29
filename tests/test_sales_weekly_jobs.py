@@ -10,11 +10,13 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
 import logging
 import subprocess
 import sys
-from datetime import time, timedelta
+from datetime import datetime, time, timedelta
+from functools import partial
 from typing import Any
 
 import httpx
@@ -23,7 +25,7 @@ import rq
 from alembic.operations import Operations
 from alembic.runtime.migration import MigrationContext
 from backend.config import sales as cfg
-from backend.features.sales import handoff_jobs, telegram, weekly_jobs, weekly_text
+from backend.features.sales import handoff_jobs, telegram, weekly, weekly_jobs, weekly_text
 from backend.features.sales.telegram import SalesBot
 from backend.features.sales.telegram_series import MESSAGE_TRIES
 from backend.features.sales.weekly_models import SalesWeeklyReportModel, WeeklyStatus
@@ -32,6 +34,7 @@ from redis.exceptions import ConnectionError as RedisConnectionError
 from sqlalchemy import func, select, text
 from sqlalchemy.engine import Connection
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
+from tests.committed_db import committed_sessions
 from tests.migration_helpers import load_migration
 from tests.test_sales_draft_notify import APP, GROUP, TOKEN, BotApi, _Closable, down, ok
 from tests.test_sales_model import ROOT
@@ -171,6 +174,43 @@ async def test_report_goes_once_a_second_pass_and_job_send_nothing(
     assert alarms == []
 
 
+async def test_concurrent_send_once(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Вторая задача берёт ту же попытку до записи результата первой."""
+    api, alarms = BotApi(ok()), Alarms()
+    deliver = weekly_jobs._deliver
+    competing: list[dict[str, Any]] = []
+    async with committed_sessions() as factory:
+        async with factory() as first, factory() as second:
+            [(report, tries)] = await weekly_jobs.due(first, now=AT)
+            primary = SalesBot(api.client())
+
+            async def overlap(
+                bot: SalesBot, report_id: int, message: str
+            ) -> telegram.TelegramError | None:
+                if bot is primary:
+                    other = await asyncio.wait_for(
+                        _send(second, api, alarms, report, tries, AT), timeout=5
+                    )
+                    competing.append(other)
+                return await deliver(bot, report_id, message)
+
+            monkeypatch.setattr(weekly_jobs, "_deliver", overlap)
+            result = await weekly_jobs.send(
+                first, report, tries, primary, alert=alarms, now=lambda: AT
+            )
+
+        assert result == {"report": report, "status": "sent"}
+        assert len(api.seen) == 1
+        [other] = competing
+        assert other["report"] == report
+        assert other["skipped"]
+        assert alarms == []
+        async with factory() as check:
+            [row] = await _rows(check)
+            assert (row.id, row.status, row.sent_at) == (report, WeeklyStatus.SENT.value, AT)
+            assert (row.tries, row.due_at, row.text) == (0, None, api.seen[0]["text"])
+
+
 async def test_next_week_is_its_own_row_and_the_sent_one_stays(session: AsyncSession) -> None:
     api, alarms = BotApi(ok()), Alarms()
     [(first, _)] = await weekly_jobs.due(session, now=AT)
@@ -182,6 +222,72 @@ async def test_next_week_is_its_own_row_and_the_sent_one_stays(session: AsyncSes
     assert [row.week_start for row in rows] == [WEEK.start, WEEK.next.start]
     assert following == [(rows[1].id, 0)]
     assert len(api.seen) == 1
+
+
+@pytest.mark.parametrize("job_first", [False, True], ids=["pass-first", "job-first"])
+async def test_expired_pending_week(session: AsyncSession, job_first: bool) -> None:
+    """После простоя старая задача и проход могут прийти в любом порядке."""
+    api, alarms = BotApi(ok()), Alarms()
+    [(old_id, tries)] = await weekly_jobs.due(session, now=AT)
+    later = AT + timedelta(days=7)
+
+    if job_first:
+        stale = await _send(session, api, alarms, old_id, tries, later)
+        assert stale["skipped"]
+        assert api.seen == []
+
+    taken = await weekly_jobs.due(session, now=later)
+    old, current = await _rows(session)
+    assert (old.id, old.week_start) == (old_id, WEEK.start)
+    assert old.status == WeeklyStatus.UNDELIVERED.value
+    assert (old.due_at, old.sent_at, old.tries) == (None, None, 0)
+    assert "срок отправки отчёта истёк" in (old.error or "")
+    assert current.week_start == WEEK.next.start
+    assert taken == [(current.id, 0)]
+
+    late = await _send(session, api, alarms, old_id, tries, later)
+    assert late["skipped"]
+    assert api.seen == []
+    done = await _send(session, api, alarms, current.id, 0, later)
+    assert done == {"report": current.id, "status": "sent"}
+    [sent] = api.seen
+    assert sent["chat_id"] == GROUP
+    assert sent["text"].endswith(weekly_text.link(WEEK.next))
+    assert await weekly_jobs.due(session, now=later + 30 * MINUTE) == []
+    assert alarms == []
+
+
+async def test_week_expires_during_build(
+    session: AsyncSession, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """№2835. Пока собирали отчёт, наступила полночь понедельника по Москве."""
+    api, alarms = BotApi(ok()), Alarms()
+    midnight = msk(15, 0, 0)
+    moment = midnight - timedelta(seconds=1)
+    [(report, tries)] = await weekly_jobs.due(session, now=moment)
+    build = weekly.build
+
+    async def rollover(
+        session: AsyncSession, week: weekly.Week, *, now: datetime
+    ) -> weekly.WeeklyReport:
+        nonlocal moment
+        assert (week, now) == (WEEK, midnight - timedelta(seconds=1))
+        result = await build(session, week, now=now)
+        moment = midnight
+        return result
+
+    monkeypatch.setattr(weekly, "build", rollover)
+    outcome = await weekly_jobs.send(
+        session, report, tries, SalesBot(api.client()), alert=alarms, now=lambda: moment
+    )
+
+    assert moment == midnight
+    assert outcome == {"report": report, "skipped": weekly_jobs.EXPIRED}
+    assert api.seen == alarms == []
+    [row] = await _rows(session)
+    assert (row.id, row.week_start) == (report, WEEK.start)
+    assert (row.status, row.error) == (WeeklyStatus.UNDELIVERED.value, weekly_jobs.EXPIRED)
+    assert (row.sent_at, row.due_at, row.tries) == (None, None, 0)
 
 
 async def test_late_pass_sends_the_report_of_the_same_week(session: AsyncSession) -> None:
@@ -410,6 +516,7 @@ async def test_job_sends_with_its_own_session_and_client(
     )
     [(report, tries)] = await weekly_jobs.due(session, now=AT)
 
+    monkeypatch.setattr(weekly_jobs, "send", partial(weekly_jobs.send, now=lambda: AT))
     outcome = await weekly_jobs.run_send(report, tries)
 
     assert outcome == {"report": report, "status": "sent"}

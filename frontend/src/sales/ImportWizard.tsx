@@ -47,7 +47,7 @@ import {
 } from '@mantine/core';
 import { IconUpload } from '@tabler/icons-react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { useRef, useState } from 'react';
+import { useState } from 'react';
 import { Link } from 'react-router-dom';
 
 import { refusalOf } from '../api/client';
@@ -250,24 +250,25 @@ function useImportWizard() {
   const [header, setHeader] = useState(false);
   const [defaults, setDefaults] = useState<ImportDefaults>({ language: null, place: '' });
   const [outcome, setOutcome] = useState<IntakeView | null>(null);
-  // Номер последнего запроса предпросмотра: ответы на прежние — не в счёт.
-  const requests = useRef(0);
 
   const source: ImportSource = kind === 'file' ? { file, link: '' } : { file: null, link };
 
   const preview = useMutation({
-    mutationFn: async (options: ImportOptions) => {
-      const sequence = ++requests.current;
-      return { sequence, view: await previewImport(source, options) };
-    },
-    onSuccess: ({ sequence, view }) => {
-      if (sequence !== requests.current) return;
-      setFound(view);
-      setMapping(view.mapping);
-      setHeader(view.header);
-      setStep((current) => (current === 0 ? 1 : current));
-    },
+    mutationFn: (options: ImportOptions) => previewImport(source, options),
   });
+
+  // Обработчик конкретного вызова работает только до следующего mutate или reset.
+  // Поэтому прежний запрос не вернёт колонки после смены источника или сопоставления.
+  const requestPreview = (options: ImportOptions) => {
+    preview.mutate(options, {
+      onSuccess: (view) => {
+        setFound(view);
+        setMapping(view.mapping);
+        setHeader(view.header);
+        setStep((current) => (current === 0 ? 1 : current));
+      },
+    });
+  };
 
   const load = useMutation({
     mutationFn: (hypothesis: number) =>
@@ -280,7 +281,10 @@ function useImportWizard() {
 
   /** Источник сменился — прочитанное больше не про него. */
   const forget = () => {
+    preview.reset();
     setFound(null);
+    setMapping({});
+    setHeader(false);
     setStep(0);
   };
 
@@ -315,27 +319,26 @@ function useImportWizard() {
     changeLink: changing(setLink),
     read: () => {
       setOutcome(null);
-      preview.mutate({ defaults });
+      requestPreview({ defaults });
     },
     remap: (column: number, field: LeadField | null) => {
       const next = withField(mapping, column, field);
       setMapping(next);
-      preview.mutate({ mapping: next, header, defaults });
+      requestPreview({ mapping: next, header, defaults });
     },
     reheader: (checked: boolean) => {
       setHeader(checked);
-      preview.mutate({ mapping, header: checked, defaults });
+      requestPreview({ mapping, header: checked, defaults });
     },
     redefault: (next: ImportDefaults) => {
       setDefaults(next);
-      preview.mutate({ mapping, header, defaults: next });
+      requestPreview({ mapping, header, defaults: next });
     },
     again: () => {
       forget();
       setFile(null);
       setLink('');
       setOutcome(null);
-      preview.reset();
       load.reset();
     },
   };

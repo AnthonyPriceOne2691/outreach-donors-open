@@ -62,7 +62,7 @@ def gained(jobs: Queue, hypothesis_id: int) -> bool:
     if holder(jobs, build_job_id(hypothesis_id)) is None:
         return True
     report, _ = _last(jobs, hypothesis_id)
-    return report is not None and bool(report.get("prepared"))
+    return report is not None and report.get("stopped") is None and bool(report.get("prepared"))
 
 
 def _empty(report: dict[str, object]) -> bool:

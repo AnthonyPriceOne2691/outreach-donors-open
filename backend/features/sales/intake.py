@@ -31,7 +31,7 @@ import csv
 import dataclasses
 import logging
 import re
-from collections import Counter
+from collections import defaultdict
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -47,7 +47,7 @@ from backend.features.contacts.sweep_input import host_from_cell, read_records
 from backend.features.core.domain import AuditAction
 from backend.features.donors.host import normalize_host
 from backend.features.donors.repository import DonorRepository
-from backend.features.sales import geo, lead_values, sheet, upload
+from backend.features.sales import geo, intake_duplicates, lead_values, sheet, upload
 from backend.features.sales.columns import LeadField, Mapping, guess
 from backend.features.sales.lead_values import NO_DEFAULTS, Defaults
 from backend.features.sales.models import (
@@ -138,8 +138,17 @@ class Preview:
     problems: list[Problem]
     #: Умолчания загрузки и сколько лидов их получили: колонка была пуста.
     defaults: Defaults = NO_DEFAULTS
-    defaulted_language: int = 0
-    defaulted_place: int = 0
+    _defaulted: dict[str, set[int]] = dataclasses.field(default_factory=dict, repr=False)
+
+    @property
+    def defaulted_language(self) -> int:
+        lines = self._defaulted.get("language", set())
+        return sum(lead.line in lines for lead in self.leads)
+
+    @property
+    def defaulted_place(self) -> int:
+        lines = self._defaulted.get("place", set())
+        return sum(lead.line in lines for lead in self.leads)
 
     @property
     def warnings(self) -> list[str]:
@@ -205,12 +214,12 @@ def preview(
 ) -> Preview:
     """Сухой прогон: что станет лидами и что нет.
 
-    Заголовок — первая строка, если в ней есть знакомое имя колонки; `header`
-    решает вместо угадывания. Сопоставление руками заменяет угаданное целиком.
+    Заголовок угадывается по знакомому имени колонки, если в первой строке нет
+    адреса почты. Явный `header` важнее. Сопоставление руками заменяет угаданное целиком.
     Умолчания `given` ложатся только туда, где колонка пуста.
     """
     first = table.records[0][1]
-    titled = bool(guess(first)) if header is None else header
+    titled = _is_header(first) if header is None else header
     titles = first if titled else []
     records = table.records[1:] if titled else table.records
     if not records:
@@ -228,9 +237,13 @@ def preview(
         leads=rows.leads,
         problems=rows.problems,
         defaults=given,
-        defaulted_language=rows.defaulted["language"],
-        defaulted_place=rows.defaulted["place"],
+        _defaulted=rows.defaulted,
     )
+
+
+def _is_header(first: list[str]) -> bool:
+    """Должность Role может совпасть с заголовком в строке настоящего лида."""
+    return bool(guess(first)) and not any(EMAIL_RE.fullmatch(cell.strip()) for cell in first)
 
 
 def _columns(titles: list[str], width: int) -> list[str]:
@@ -257,13 +270,17 @@ class _Rows:
 
     leads: list[Lead] = dataclasses.field(default_factory=list)
     problems: list[Problem] = dataclasses.field(default_factory=list)
-    defaulted: Counter[str] = dataclasses.field(default_factory=Counter)
+    defaulted: dict[str, set[int]] = dataclasses.field(default_factory=lambda: defaultdict(set))
 
 
 def _rows(records: list[tuple[int, list[str]]], mapping: Mapping, given: Defaults) -> _Rows:
     found = _Rows()
     for line, cells in records:
         row = {field: cells[i].strip() for field, i in mapping.items() if i < len(cells)}
+        bad = next((cell for cell in row.values() if "\x00" in cell), None)
+        if bad is not None:
+            found.problems.append(Problem(line, "нулевой символ в ячейке", bad))
+            continue
         lead, notes = _lead(line, row)
         found.problems += notes
         if lead is not None:
@@ -271,24 +288,29 @@ def _rows(records: list[tuple[int, list[str]]], mapping: Mapping, given: Default
     return found
 
 
-def _filled(lead: Lead, row: dict[LeadField, str], given: Defaults, used: Counter[str]) -> Lead:
+def _filled(
+    lead: Lead, row: dict[LeadField, str], given: Defaults, used: dict[str, set[int]]
+) -> Lead:
     """Умолчания — только где колонка пуста: язык — где пуста колонка языка, страна или
     пояс — где пусты обе колонки места. Колонка файла точнее умолчания, а непонятая ячейка —
     не пустая: её лид ждёт с замечанием."""
     changes: dict[str, Any] = {}
     if given.language and not row.get(LeadField.LANGUAGE):
         changes["language"] = given.language
-        used["language"] += 1
+        used["language"].add(lead.line)
     if given.place and not (row.get(LeadField.COUNTRY) or row.get(LeadField.TIMEZONE)):
         changes |= {"country": given.place.country, "timezone": given.place.timezone}
-        used["place"] += 1
+        used["place"].add(lead.line)
     return dataclasses.replace(lead, **changes) if changes else lead
 
 
 def _lead(line: int, row: dict[LeadField, str]) -> tuple[Lead | None, list[Problem]]:
     """Строка файла → лид с замечаниями или отказ строки."""
     raw = row.get(LeadField.EMAIL, "")
-    email = "".join(raw.split()).lower()
+    # Края уже очищены в _rows. Склейка частей может дать чужой адрес.
+    if re.search(r"\s", raw):
+        return None, [Problem(line, "в адресе пробел", raw)]
+    email = raw.lower()
     mailbox = email.rpartition("@")[2]
     if len(email) > EMAIL_LENGTH or not EMAIL_RE.fullmatch(email) or not host_key(mailbox):
         return None, [Problem(line, "не адрес почты" if email else NO_ADDRESS, raw)]
@@ -386,7 +408,12 @@ def _person(row: dict[LeadField, str]) -> str:
     """Имя целиком: «Имя» и «Фамилия» складываются, полное имя не повторяется."""
     given = row.get(LeadField.NAME) or row.get(LeadField.FIRST_NAME, "")
     last = row.get(LeadField.LAST_NAME, "")
-    return f"{given} {last}".strip() if last not in given else given
+    # Фамилия может состоять из нескольких слов или совпадать с началом имени.
+    full_name = " ".join(given.split())
+    surname = " ".join(last.split())
+    if not surname or f" {surname} " in f" {full_name} ":
+        return given
+    return f"{given} {last}".strip()
 
 
 def _value(line: int, field: LeadField, text: str, notes: list[Problem]) -> str | None:
@@ -417,6 +444,8 @@ async def load(
         raise UnknownHypothesisError(
             f"гипотезы №{hypothesis_id} нет — обновите список гипотез или заведите новую"
         )
+    if found.leads:
+        await intake_duplicates.exclude(session, found, hypothesis_id, Problem, CHUNK)
     if not found.leads:
         return 0
     # По возрастанию на все пачки — порядок вставки доменов у всех один (`ensure_domains`).

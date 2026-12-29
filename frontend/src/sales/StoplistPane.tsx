@@ -92,6 +92,7 @@ export function StoplistPane() {
   const { can } = useSession();
   const stoplist = useQuery({ queryKey: STOPLIST_QUERY_KEY, queryFn: readSalesStoplist });
   const [adding, setAdding] = useState(false);
+  const [savedAtRead, setSavedAtRead] = useState<number | null>(null);
   const [removing, setRemoving] = useState<SalesStopRow | null>(null);
   const remove = useRemove(() => setRemoving(null));
   const reread = () => client.invalidateQueries({ queryKey: ['sales'] });
@@ -106,6 +107,10 @@ export function StoplistPane() {
     );
   }
   const view = stoplist.data;
+  // Подтверждение записи относится только к списку до первого успешного перечитывания.
+  const saved =
+    savedAtRead !== null &&
+    savedAtRead === client.getQueryState(STOPLIST_QUERY_KEY)?.dataUpdateCount;
   return (
     <Stack gap="md">
       <Group justify="space-between" align="flex-start" wrap="wrap" gap="md" px="md">
@@ -118,20 +123,40 @@ export function StoplistPane() {
               возвращает их в «новые».
             </InfoHint>
           </Group>
-          <Text size="sm" c="dimmed">
-            Записей — {formatNumber(view.total)}
-          </Text>
+          {stoplist.error === null && (
+            <Text size="sm" c="dimmed">
+              Записей — {formatNumber(view.total)}
+            </Text>
+          )}
           {!mayWrite && <WriteRight what="Правит стоп-лист" />}
         </Stack>
         <Button className="press" disabled={!mayWrite} onClick={() => setAdding(true)}>
           Добавить…
         </Button>
       </Group>
-      {view.total === 0 ? (
+      {stoplist.error !== null && (
+        <Alert
+          color="yellow"
+          title={saved ? 'Запись сохранена, но стоп-лист не обновился' : 'Стоп-лист не обновился'}
+        >
+          <Stack gap="xs" align="flex-start">
+            <Text size="sm">{refusalOf(stoplist.error)}</Text>
+            <Button
+              variant="default"
+              loading={stoplist.isFetching}
+              onClick={() => void client.invalidateQueries({ queryKey: STOPLIST_QUERY_KEY })}
+            >
+              Обновить
+            </Button>
+          </Stack>
+        </Alert>
+      )}
+      {view.total === 0 && stoplist.error === null && (
         <Text size="sm" c="dimmed" px="md">
           Стоп-лист продаж пуст. Список клиентов и партнёров вставляют кнопкой «Добавить…» — разом.
         </Text>
-      ) : (
+      )}
+      {view.total > 0 && (
         <FixedTable
           columns={OWN_COLUMNS}
           minWidth={OWN_MIN_WIDTH}
@@ -151,6 +176,10 @@ export function StoplistPane() {
           onPartly={() => void reread()}
           onDone={(result) => {
             setAdding(false);
+            if (result.added > 0) {
+              const reads = client.getQueryState(STOPLIST_QUERY_KEY)?.dataUpdateCount;
+              setSavedAtRead(reads ?? null);
+            }
             notify({ message: addedLine(result), color: 'green' });
             void reread();
           }}

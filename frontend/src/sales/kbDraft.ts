@@ -54,8 +54,14 @@ export function refusalsOf(
   return Object.fromEntries(Object.entries(found).filter(([, words]) => words !== null));
 }
 
-/** Изменилось ли что-нибудь против записи — без правки «Сохранить» не нужна. */
-export function changed(draft: KbDraft, entry: KbEntryCard): boolean {
-  const before = draftOf(entry, entry.kind);
-  return JSON.stringify(draft) !== JSON.stringify(before);
+/** Сравниваем с записью при открытии, чтобы не затереть чужую правку нетронутых полей. */
+export function changesOf(draft: KbDraft, entry: KbEntryCard): Partial<KbDraft> {
+  const changes: Partial<KbDraft> = {};
+  if (draft.kind !== entry.kind) changes.kind = draft.kind;
+  if (draft.language !== entry.language) changes.language = draft.language;
+  if (draft.title !== entry.title) changes.title = draft.title;
+  if (draft.text !== entry.text) changes.text = draft.text;
+  if (draft.active !== entry.active) changes.active = draft.active;
+  if (JSON.stringify(draft.tags) !== JSON.stringify(entry.tags)) changes.tags = draft.tags;
+  return changes;
 }

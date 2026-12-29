@@ -7,9 +7,9 @@
 ждёт с причиной; иначе — что писать. Решение здесь одно, а факты о лиде приходят двумя путями
 (`Facts`): у сборки — запросом на лида, как всегда (`queue._PerLead`: между лидами идёт модель), у
 счёта «сколько первых писем сборка ещё напишет» (`writable_counts`) — партией: прогноз рассылки
-спрашивает его раз в минуту, и запрос на лида там стал бы тысячами запросов. Закрытые для
-accept_all гипотезы (`accept_all.closed_for`, параметр `plan_of`) — так же: у сборки — гипотеза
-лида, у счёта — гипотезы партии одним запросом.
+спрашивает его раз в минуту, и запрос на лида там стал бы тысячами запросов. Историю доставки
+по адресам и закрытые для accept_all гипотезы сборка и счёт читают на партию
+(`accept_all.closed_for`).
 
 **Счёт — партией** (`decisions`, его число — `writable_counts`): кандидаты — одним запросом (лиды
 «готов» без письма, `off_queue.ready_unwritten`, — те же, что берёт сборка, кроме лидов с письмом в
@@ -177,10 +177,11 @@ async def decisions(
     только лиды этой гипотезы (экран её очереди). Без записи."""
     rows = await _candidates(session, hypothesis_id)
     leads = [lead for lead, _, _ in rows]
-    shut = await accept_all.closed_for(session, leads)
+    moment = now or datetime.now(UTC)
+    shut = await accept_all.closed_for(session, leads, now=moment)
     facts = _Batch(
         session,
-        await load_known(session, leads, now or datetime.now(UTC)),
+        await load_known(session, leads, moment),
         frozenset(lead.id for lead, _, handed in rows if handed),
     )
     writes: Counter[int] = Counter()
