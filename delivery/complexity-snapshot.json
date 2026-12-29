@@ -1302,14 +1302,14 @@
       "worst": "—"
     },
     "backend/features/contacts/address_check.py": {
-      "lines": 338,
+      "lines": 340,
       "complexity": 17,
       "worst": "check:246"
     },
     "backend/features/contacts/attempts.py": {
-      "lines": 260,
+      "lines": 263,
       "complexity": 5,
-      "worst": "values:184"
+      "worst": "values:187"
     },
     "backend/features/contacts/browser.py": {
       "lines": 308,
@@ -4592,7 +4592,7 @@
       "worst": "dequeue_job_and_maintain_ttl:70"
     },
     "backend/workers/domain_dbl.py": {
-      "lines": 69,
+      "lines": 72,
       "complexity": 6,
       "worst": "listed_domains:22"
     },
