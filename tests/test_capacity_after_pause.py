@@ -73,7 +73,8 @@ async def test_four_letters_then_domain_pause_and_resume(
 
 
 @pytest.mark.parametrize(
-    ("direction", "expected", "left"), [(None, 14, 8), (9, 9, 3), (3, 6, 0)]
+    ("direction", "expected", "left"),
+    [(None, 14, 8), (9, 9, 3), (3, 6, 0)],
 )
 def test_paused_domain_keeps_its_letters_beside_an_open_domain(
     monkeypatch: pytest.MonkeyPatch, direction: int | None, expected: int, left: int
@@ -81,7 +82,12 @@ def test_paused_domain_keeps_its_letters_beside_an_open_domain(
     monkeypatch.setitem(cfg.DIRECTION_LIMITS, STAGE.value, direction)
     boxes = [
         SenderModel(
-            id=i, domain=name, email=f"box{i}@{name}", stage=STAGE, enabled=True, daily_cap=10
+            id=i,
+            domain=name,
+            email=f"box{i}@{name}",
+            stage=STAGE,
+            enabled=True,
+            daily_cap=10,
         )
         for i, name in enumerate((DOMAIN, DOMAIN, "mail-b.example.test"), start=1)
     ]
@@ -102,11 +108,21 @@ def test_paused_domain_keeps_its_letters_beside_an_open_domain(
 def test_domain_limit_lowered_below_sent(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setitem(cfg.DIRECTION_LIMITS, STAGE.value, None)
     box = SenderModel(
-        id=1, domain=DOMAIN, email=f"first@{DOMAIN}", stage=STAGE, enabled=True, daily_cap=10
+        id=1,
+        domain=DOMAIN,
+        email=f"first@{DOMAIN}",
+        stage=STAGE,
+        enabled=True,
+        daily_cap=10,
     )
     domain = SendingDomainModel(domain=DOMAIN, stage=STAGE, daily_limit=2)
     found = capacity.today(
-        [box], stage=STAGE, sent={1: 4}, domains={DOMAIN: domain}, cuts={}, now=NOW
+        [box],
+        stage=STAGE,
+        sent={1: 4},
+        domains={DOMAIN: domain},
+        cuts={},
+        now=NOW,
     )
     assert (found.sent, found.capacity, found.left.total()) == (4, 4, 0)
     tomorrow = NOW.date() + timedelta(days=1)
