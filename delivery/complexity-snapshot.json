@@ -3917,7 +3917,7 @@
       "worst": "decide:102"
     },
     "backend/features/sales/reply_second_look.py": {
-      "lines": 72,
+      "lines": 75,
       "complexity": 6,
       "worst": "_asks:59"
     },
