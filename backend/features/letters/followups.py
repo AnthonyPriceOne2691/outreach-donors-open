@@ -392,6 +392,27 @@ async def send_due(
     return report
 
 
+async def _prepare_followup(
+    session: AsyncSession, chain: Chain, claimed: Claimed
+) -> MessageModel | None:
+    """Подготовить добивку, пока переписка открыта и ответ не получен."""
+    letter = await chain.compose_letter(claimed)
+    if not await session.scalar(select(_live_thread(claimed))):
+        return None
+    message = await chain.materialize(claimed, letter)
+    await session.commit()
+    # Пока готовили и фиксировали шаг, другая сессия могла завершить переписку.
+    if await session.scalar(select(_live_thread(claimed))):
+        return message
+    await session.execute(
+        update(MessageModel)
+        .where(MessageModel.id == message.id, MessageModel.status == MessageStatus.QUEUED)
+        .values(status=MessageStatus.STOPPED)
+    )
+    await session.commit()
+    return None
+
+
 async def _deliver(
     session: AsyncSession,
     chain: Chain,
@@ -406,22 +427,11 @@ async def _deliver(
         return
     try:
         # Текст продаж собирается внутри: не подключены или цепочка неполна — срок вернётся.
-        letter = await chain.compose_letter(claimed)
-        if not await session.scalar(select(_live_thread(claimed))):
+        prepared = await _prepare_followup(session, chain, claimed)
+        if prepared is None:
             report.stopped += 1
             return
-        message = await chain.materialize(claimed, letter)
-        await session.commit()
-        # Пока готовили и фиксировали шаг, другая сессия могла завершить переписку.
-        if not await session.scalar(select(_live_thread(claimed))):
-            await session.execute(
-                update(MessageModel)
-                .where(MessageModel.id == message.id, MessageModel.status == MessageStatus.QUEUED)
-                .values(status=MessageStatus.STOPPED)
-            )
-            await session.commit()
-            report.stopped += 1
-            return
+        message = prepared
         await postman.send(message.id, from_sender_id=claimed.sender_id, in_reply_to=claimed.anchor)
     except SuppressedError as exc:
         # Донор попросил не писать между первым письмом и сроком добивки.
@@ -462,9 +472,8 @@ async def _deliver(
         await session.commit()
         report.postponed += 1
         logger.warning("добивки: %s — отложена (%s)", claimed.host, exc)
-        return
-
-    await session.commit()
-    chain.rested(claimed, message.id)
-    report.sent += 1
-    logger.info("добивки: %s — ушёл шаг %s", claimed.host, claimed.step)
+    else:
+        await session.commit()
+        chain.rested(claimed, message.id)
+        report.sent += 1
+        logger.info("добивки: %s — ушёл шаг %s", claimed.host, claimed.step)
