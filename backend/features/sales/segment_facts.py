@@ -37,7 +37,7 @@ import logging
 from dataclasses import dataclass
 from typing import Any
 
-from backend.features.sales.hypothesis_countries import known_codes
+from backend.features.sales.hypothesis_countries import CODE_LENGTH, known_codes
 from backend.features.sales.segment_alphabets import LANGUAGES
 from backend.features.sales.segment_text import FETCHED_LABELS, LABELS, SiteText, excerpt
 from backend.shared.quote import MIN_QUOTE_WORDS, quote_words, unlabeled
@@ -267,9 +267,14 @@ class _Checked:
         return ""
 
     def code(self, raw: object) -> str:
-        code = str(raw).strip().upper() if isinstance(raw, str) else ""
-        if code == WORLD or code in known_codes():
+        code = raw.strip() if isinstance(raw, str) else ""
+        if code == WORLD:
             return code
+        # Проверяем исходные буквы до upper, иначе ıL превращается в IL.
+        if len(code) == CODE_LENGTH and code.isascii() and code.isalpha():
+            code = code.upper()
+            if code in known_codes():
+                return code
         self.dropped += int(bool(code))
         return ""
 

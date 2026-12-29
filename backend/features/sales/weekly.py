@@ -67,6 +67,27 @@ DRAFTS_UNTOLD = cause(
 PAUSES = "Паузы ящиков"
 
 
+def _midnight(day: date) -> datetime:
+    return datetime.combine(day, time.min, tzinfo=WEEK_ZONE)
+
+
+def calendar_period(start: date, stop: date) -> Period:
+    """Сутки, неделя или месяц по Москве. Полночь даты stop открывает следующий период."""
+    return Period(_midnight(start), _midnight(stop))
+
+
+async def month_expense(
+    session: AsyncSession, *, now: datetime, week: Week | None = None
+) -> weekly_counts.Expense:
+    """Расход московского месяца целиком или только за его дни в отчётной неделе."""
+    start = now.astimezone(WEEK_ZONE).date().replace(day=1)
+    stop = (start + timedelta(days=31)).replace(day=1)
+    if week is not None:
+        start = max(start, week.start)
+        stop = min(stop, week.next.start)
+    return await weekly_counts.expense(session, calendar_period(start, stop))
+
+
 @dataclass(frozen=True, slots=True, order=True)
 class Week:
     """Неделя отчёта: с понедельника `start` по воскресенье включительно, по Москве."""
@@ -86,16 +107,16 @@ class Week:
 
     @property
     def since(self) -> datetime:
-        return datetime.combine(self.start, time.min, tzinfo=WEEK_ZONE)
+        return _midnight(self.start)
 
     @property
     def until(self) -> datetime:
-        return datetime.combine(self.start + WEEK, time.min, tzinfo=WEEK_ZONE)
+        return _midnight(self.start + WEEK)
 
     @property
     def period(self) -> Period:
         """Полуинтервал недели — тем же типом, что период экрана воронки."""
-        return Period(self.since, self.until)
+        return calendar_period(self.start, self.start + WEEK)
 
     @property
     def days(self) -> list[date]:
@@ -106,8 +127,11 @@ class Week:
         return Week(self.start + WEEK)
 
     def words(self) -> str:
-        """«05.10–11.10» — так неделю называют отчёт и экран."""
-        return f"{self.start:%d.%m}–{self.days[-1]:%d.%m}"
+        """Для недели на стыке лет указываем год у каждой даты."""
+        last = self.days[-1]
+        if self.start.year != last.year:
+            return f"{self.start:%d.%m.%Y}–{last:%d.%m.%Y}"
+        return f"{self.start:%d.%m}–{last:%d.%m}"
 
 
 def recent(now: datetime) -> list[Week]:
@@ -208,6 +232,9 @@ class WeeklyReport:
     leads: list[Handed]
     problems: list[Problem]
     plan: Plan
+    expense: weekly_counts.Expense = field(default_factory=weekly_counts.Expense)
+    #: Только для недели на стыке месяцев. Ключ — первое число московского месяца.
+    expense_by_month: dict[date, weekly_counts.Expense] = field(default_factory=dict)
 
 
 @dataclass(frozen=True, slots=True)
@@ -238,6 +265,18 @@ class _Found:
             unwritten=line.unwritten,
             queued=line.queued,
         )
+
+
+async def _expense_by_month(session: AsyncSession, week: Week) -> dict[date, weekly_counts.Expense]:
+    """У недели внутри одного месяца достаточно недельного итога."""
+    first = week.start.replace(day=1)
+    last = week.days[-1].replace(day=1)
+    if first == last:
+        return {}
+    return {
+        month: await month_expense(session, now=_midnight(month), week=week)
+        for month in (first, last)
+    }
 
 
 async def build(session: AsyncSession, week: Week, *, now: datetime) -> WeeklyReport:
@@ -273,6 +312,8 @@ async def build(session: AsyncSession, week: Week, *, now: datetime) -> WeeklyRe
         leads=leads,
         problems=await _problems(session, period, now=now, mail=mail),
         plan=Plan(week.next, await weekly_counts.runway(session, sending, now=now)),
+        expense=await weekly_counts.expense(session, period, steps=found.steps),
+        expense_by_month=await _expense_by_month(session, week),
     )
 
 

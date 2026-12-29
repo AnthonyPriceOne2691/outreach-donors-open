@@ -121,9 +121,14 @@ def _language(value: str) -> str:
     return code
 
 
+def _has_content(value: str) -> bool:
+    """Пробелы и невидимые знаки сами по себе не заполняют поле записи."""
+    return any(char.isprintable() and not char.isspace() for char in value)
+
+
 def _title(value: str) -> str:
     title = _squash(value)
-    if not title:
+    if not _has_content(title):
         raise KbError("нет заголовка — по нему запись узнают на экране и при загрузке файла")
     if len(title) > TITLE_LENGTH:
         raise KbError(f"заголовок длиннее {TITLE_LENGTH} знаков ({len(title)}) — нужен короткий")
@@ -132,7 +137,7 @@ def _title(value: str) -> str:
 
 def _text(value: str) -> str:
     text = value.replace("\r\n", "\n").replace("\r", "\n").strip()
-    if not text:
+    if not _has_content(text):
         raise KbError("нет текста — пустая запись агенту ничего не скажет")
     if len(text) > TEXT_LENGTH:
         raise KbError(f"текст длиннее {TEXT_LENGTH} знаков ({len(text)}) — разбейте на записи")

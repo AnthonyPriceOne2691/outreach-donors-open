@@ -16,6 +16,7 @@
   по каналу: созвон, Telegram, «ответьте письмом»; в одном предложении со
   ссылкой созвона или Telegram «напишите» — тот же призыв, а не второй.
 - **Язык** — как у письма собеседника, по алфавиту (`reading.language_of`).
+  В английском черновике даже одна кириллическая буква вне ссылок — нарушение.
 - **Форма** — от двух до пяти предложений, без «!» и эмодзи.
 - **Отсрочка** — уже сказанную в переписке не повторять: обещание выполняют.
 
@@ -27,8 +28,9 @@ from __future__ import annotations
 
 import re
 from collections.abc import Iterable
+from decimal import Decimal
 
-from backend.features.sales.agent import reading
+from backend.features.sales.agent import judge_cta, reading
 from backend.features.sales.agent.facts import Context
 from backend.features.sales.agent.moves import Cta
 
@@ -59,15 +61,92 @@ def _named(channels: Iterable[str]) -> str:
     return ", ".join(_WORDS[channel] for channel in _WORDS if channel in set(channels))
 
 
+def _foreign_amounts(draft: str, records: Iterable[str], amounts: set[Decimal]) -> set[Decimal]:
+    """Каждую цену сверяем с одной записью базы вместе с валютой."""
+    priced = {pair for record in records for pair in reading.prices_in(record)}
+    prices = reading.prices_in(draft)
+    foreign = {value for value, _ in prices - priced}
+    # Сумму без надёжно распознанной валюты нельзя подтвердить одним числом.
+    return foreign | (amounts - {value for value, _ in prices})
+
+
+_PERCENT = re.compile(r"(?<![\d.,])(\d+(?:[.,]\d+)?)\s*(?:%|процент\w*\b|percent\b)", re.I)
+_DISCOUNT = re.compile(
+    r"\b(?:скидк\w*|дадим|даём|даем|предоставим|предложим|снизим|сделаем|уступим"
+    r"|discount\w*|give|offer|save|off)\b",
+    re.I,
+)
+_QUESTION = re.compile(
+    r"\b(?:вы\s+(?:спросили|спрашивали|уточняли)\s+(?:про|о|об)"
+    r"|you\s+asked\s+about)\s+(?:скидк\w*\s+|a\s+discount\s+of\s+)?$",
+    re.I,
+)
+
+
+_DISCOUNT_BOUNDARY = re.compile(r"[\d;,.!?%]|" + judge_cta.JOINS, re.I)
+
+
+def _discount_context(match: re.Match[str]) -> bool:
+    """Союз разделяет показатели: рост и скидка имеют каждый свой процент."""
+    left = _DISCOUNT_BOUNDARY.split(match.string[: match.start()])[-1]
+    right = _DISCOUNT_BOUNDARY.split(match.string[match.end() :], maxsplit=1)[0]
+    if _QUESTION.search(left) and not _DISCOUNT.search(right):
+        return False
+    return bool(_DISCOUNT.search(left[-64:]) or _DISCOUNT.search(right[:64]))
+
+
+# В базе обозначение скидки должно относиться к самому проценту.
+# Глагол после процента роста может открывать следующее предложение скидки.
+# Одна связка определяет, относится ли обозначение скидки к следующему числу.
+_DISCOUNT_GAP = r"(?:\s+(?:составит|составляет|в\s+размере|на|до|of|is|up\s+to))?\s*(?:[:—–-]\s*)?"
+_DISCOUNT_PREFIX = re.compile(
+    r"\b(?:скидк\w*|дадим|даём|даем|предоставим|предложим|снизим|сделаем|уступим"
+    rf"|discount\w*|give|offer|save)\b{_DISCOUNT_GAP}$",
+    re.I,
+)
+_DISCOUNT_SUFFIX = re.compile(rf"^\s*(?:скидк\w*|discount|off)\b(?!{_DISCOUNT_GAP}\d)", re.I)
+
+
+def _record_discount(match: re.Match[str]) -> bool:
+    """Подтверждаем только процент с собственным обозначением скидки в записи."""
+    left = match.string[: match.start()]
+    right = match.string[match.end() :]
+    if _QUESTION.search(left):
+        return False
+    return bool(_DISCOUNT_PREFIX.search(left) or _DISCOUNT_SUFFIX.match(right))
+
+
+def _discounts(text: str, *, record: bool = False) -> set[Decimal]:
+    """В черновике ищем возможное обещание, в базе требуем явную привязку."""
+    accepts = _record_discount if record else _discount_context
+    return {
+        Decimal(match[1].replace(",", "."))
+        for piece in reading.sentences(reading.without_links(text))
+        for match in _PERCENT.finditer(piece)
+        if accepts(match)
+    }
+
+
+def _foreign_discounts(draft: str, records: Iterable[str]) -> set[Decimal]:
+    offered = _discounts(draft)
+    if not offered:
+        return set()
+    return offered - {value for record in records for value in _discounts(record, record=True)}
+
+
 def foreign_numbers(draft: str, *, incoming: str, known: Iterable[str]) -> list[str]:
-    """Числа черновика не из базы и не из письма собеседника; суммы — не из базы."""
-    base = "\n".join(known)
-    allowed = reading.numbers_in(base) | reading.numbers_in(incoming)
-    priced = reading.amounts_in(base)
+    """Числа берём из базы или письма. Суммы и предлагаемые скидки — только из базы."""
+    records = tuple(known)
+    allowed = reading.numbers_in("\n".join(records)) | reading.numbers_in(incoming)
     amounts = reading.amounts_in(draft)
-    found = []
-    for value in sorted(reading.numbers_in(draft)):
-        if value in amounts and value not in priced:
+    foreign = _foreign_amounts(draft, records, amounts)
+    discounts = _foreign_discounts(draft, records)
+    found = [
+        f"скидка {value:f} % не из базы — уберите её или возьмите из фактов"
+        for value in sorted(discounts)
+    ]
+    for value in sorted((reading.numbers_in(draft) - discounts) | foreign):
+        if value in foreign:
             found.append(
                 f"сумма {value:f} не из базы — суммы называем только из базы знаний, даже если "
                 "собеседник назвал свою: уберите её или возьмите из фактов"
@@ -133,12 +212,19 @@ def cta_problems(draft: str, context: Context) -> list[str]:
     return []
 
 
+def _script_problem(draft: str, language: str) -> list[str]:
+    if language == "en" and reading.has_cyrillic(draft):
+        return ["язык черновика — в английском письме есть кириллица: пишите по-английски"]
+    return []
+
+
 def language_problem(draft: str, *, incoming: str) -> list[str]:
-    """Язык черновика — как у письма собеседника. Язык письма не определён — не здесь:
-    такое письмо судья отдаёт человеку целиком (`judge.py`)."""
+    """Письмо с неопределённым языком судья отдаёт человеку целиком (`judge.py`)."""
     letter, drafted = reading.language_of(incoming), reading.language_of(draft)
-    if letter is None or drafted == letter:
+    if letter is None:
         return []
+    if drafted == letter:
+        return _script_problem(draft, letter)
     return [
         f"язык черновика — {drafted or 'не определён'}, а письма собеседника — {letter}: "
         "пишите на языке письма"

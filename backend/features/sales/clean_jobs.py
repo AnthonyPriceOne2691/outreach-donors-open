@@ -11,8 +11,8 @@
 **Сколько ждёт** (`waiting`) — тем же условием, каким лиды берёт проход (`verifier.due`):
 `new` у гипотезы, кроме ждущих дня перепроверки `unknown`, и перепроверка — при живом
 проверяльщике `ready` с выдуманным вердиктом, а `ready` с `unknown` — в свой день, — и лиды
-гипотезы, которых вернёт поиск свободных компаний в начале прохода (`company_hold.returnable`, тот
-же помощник, что у прохода). Это число называет окно подтверждения расхода — честная верхняя
+гипотезы, которых могут вернуть свободные компании за все круги прохода
+(`company_hold.returnable`). Это число называет окно подтверждения расхода — верхняя
 граница: проход платит только за лидов своей гипотезы, каждый — не больше одной проверки, а дубли,
 стоп-листы и домены без почты отсеиваются до неё.
 
@@ -67,8 +67,8 @@ class Waiting:
 
 async def waiting(session: AsyncSession, hypothesis_id: int) -> Waiting:
     """Лиды гипотезы, которых возьмёт очистка, — тем же условием, что у прохода (`verifier.due`),
-    и её лиды, которых вернёт поиск свободных компаний в начале прохода (`company_hold`). Гипотезы
-    нет — отказ словами (404)."""
+    и возможные возвраты на свободных доменах за весь проход. Возвращаемые лиды пока
+    отклонены и в `due` не входят. Гипотезы нет — отказ словами (404)."""
     hypothesis = await session.get(SalesHypothesisModel, hypothesis_id)
     if hypothesis is None:
         raise UnknownHypothesisError(f"гипотезы №{hypothesis_id} нет — обновите список гипотез")
@@ -77,8 +77,8 @@ async def waiting(session: AsyncSession, hypothesis_id: int) -> Waiting:
         .select_from(SalesLeadModel)
         .where(SalesLeadModel.hypothesis_id == hypothesis_id, due(live(), datetime.now(UTC)))
     )
-    back = await company_hold.returnable(session, hypothesis_id)
-    return Waiting(hypothesis.name, int(count or 0) + back)
+    possible_returns = await company_hold.returnable(session, hypothesis_id)
+    return Waiting(hypothesis.name, int(count or 0) + possible_returns)
 
 
 async def clean_hypothesis(

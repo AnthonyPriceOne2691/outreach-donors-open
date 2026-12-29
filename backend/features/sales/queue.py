@@ -14,22 +14,14 @@
 (`sales_leads.email`), а не `contacts` (решение 01.10); связь диалога с лидом — явная
 (`sales_threads`).
 
-**Коридор отличия — тот же, что у доноров (15–25%), но письмо вне коридора в очередь не
-встаёт.** У доноров его видит человек и решает сам; очередь продаж уходит пачкой, без глаз
-на каждом письме. Поэтому сборка подбирает, какие переписанные зоны принять, чтобы письмо
-легло в коридор; ни один набор не лёг — модель переписывает заново с подсказкой, куда и на
-сколько промахнулась прошлая попытка, до `SALES_REWRITE_ATTEMPTS` вызовов (`corridor.py`);
-не вышло — лид ждёт следующей сборки, а строка письма называет отличие каждой попытки. Три
-лида подряд вне коридора — сборка встаёт словами: не даёт шаблон (`corridor.STREAK`). Отличие
-каждого письма и принятые зоны — в отчёте сборки (`queue_report.py`): на экране под строкой
-задачи и в консоли. Меряется отличие по тексту шаблона без блока настроек: правило записи 4.6a
-считает достижимость коридора по зонам.
+**Коридор отличия 15–25%.** `corridor.py` подбирает зоны и повторяет запрос с подсказкой
+до `SALES_REWRITE_ATTEMPTS` раз. Отличие считается без блока настроек (правило 4.6a).
+Вне коридора лид ждёт следующей сборки. Три таких лида подряд останавливают сборку
+(`corridor.STREAK`). Отличия попыток и принятые зоны видны в отчёте (`queue_report.py`).
 
-**Добивки (шаги 2–3) с зонами `rewrite` — тоже при сборке** (`followup_texts.py`): когда
-первое письмо легло в коридор и сходится с подписью, тот же писатель лида (`corridor.Writer`,
-расход — одной строкой) готовит их тексты, каждый в своём коридоре, и они ложатся у переписки
-лида; отправка добивки берёт их оттуда. Не легла — добивка уходит текстом шаблона, первое
-письмо встаёт в очередь; потолок модели встал на добивках — лид ждёт следующей сборки.
+**Добивки** (`followup_texts.py`) готовит тот же писатель лида, каждую в своём коридоре.
+Вне коридора берётся текст шаблона. До записи проверяются подстановки всех добивок.
+При достижении потолка модели или незаполненной подстановке лид ждёт следующей сборки.
 
 **Повтор сборки не задваивает**: у лида один диалог, у письма — ключ с контактом. Письмо в
 очереди, написанное не нынешней цепочкой, с прежними подписью и адресом или до правки лида,
@@ -38,15 +30,10 @@
 первое письмо, снятое до отправки (`off_queue.again`): лида снимали, а он снова «готов», или
 сайт был в работе у другого направления, а теперь свободен.
 
-**Сайт в работе у другого направления — лид ждёт** (одна роль на сайт, `elsewhere.py`): письмо
-ему отправка сняла бы, и модель его не пишет; причина — в отчёте.
-
-**Лид, которому писать нельзя, вызова модели не стоит**: передан телемаркетологу, в стоп-листе,
-адрес не годен первому письму (`accept_all.first_letter`), нет значения подстановки, нет цепочки
-на его языке — причина в отчёте. Решение — одно со счётом «сколько первых писем сборка ещё
-напишет» (`queue_plan.plan_of`): сборка даёт ему факты по лиду (`_PerLead`), счёт — партией.
-Лиды `referral` (коллега, которого назвали в ответе) получают тот же первый шаг: своего
-письма для них пока нет — открытый вопрос владельцу.
+**До вызова модели** сборка и прогноз применяют `queue_plan.plan_of`. Причины ожидания
+видны в отчёте. Историю доставки за 180 дней сборка читает один раз на партию (`_leads`),
+остальные факты по лиду получает через `_PerLead`. Сайт в работе у другого направления
+ждёт освобождения (`elsewhere.py`). Лиды `referral` получают тот же первый шаг.
 """
 
 from __future__ import annotations
@@ -152,6 +139,7 @@ class _Lead:
     host: str
     link: SalesThreadModel | None
     queued: MessageModel | None
+    shut: accept_all.Closed
 
 
 async def build(
@@ -218,7 +206,9 @@ async def _leads(
         .order_by(SalesLeadModel.id)
         .limit(CHUNK)
     )
-    return [_Lead(*row._tuple()) for row in rows.all()]
+    batch = rows.tuples().all()
+    shut = await accept_all.closed_for(session, [lead for lead, _, _, _ in batch])
+    return [_Lead(*row, shut) for row in batch]
 
 
 async def _room(session: AsyncSession, report: QueueReport, limit: int) -> bool:
@@ -263,9 +253,8 @@ class _PerLead:
 
 
 async def _plan(session: AsyncSession, row: _Lead, hypothesis_id: int) -> Plan | str:
-    """Что писать лиду — или почему он ждёт (строкой отчёта). Без вызова модели."""
-    shut = await accept_all.closed_for(session, [row.lead])
-    return await plan_of(row.lead, row.host, hypothesis_id, _PerLead(session), shut)
+    """План письма или причина ожидания с учётом уже прочитанной истории партии."""
+    return await plan_of(row.lead, row.host, hypothesis_id, _PerLead(session), row.shut)
 
 
 def _current(row: _Lead, plan: Plan, found: Sender) -> bool:
@@ -273,12 +262,11 @@ def _current(row: _Lead, plan: Plan, found: Sender) -> bool:
     письма и после последней правки лида (`lead_edit.edited`). Снятое до отправки — не в очереди."""
     if row.queued is None or row.link is None or row.queued.status is not MessageStatus.QUEUED:
         return False
-    same = (row.link.chain_hypothesis_id, row.link.chain_version) == (
-        plan.chain.hypothesis_id,
-        plan.chain.version,
-    )
-    fresh = same and not edited(row.lead, row.queued)
-    return fresh and letter.problem(row.queued.body or "", found) is None
+    version = (plan.chain.hypothesis_id, plan.chain.version)
+    same = (row.link.chain_hypothesis_id, row.link.chain_version) == version
+    queued = row.queued
+    fresh = same and not edited(row.lead, queued)
+    return fresh and letter.problem(queued.body or "", found, subject=queued.subject) is None
 
 
 async def _prepare(
@@ -337,6 +325,8 @@ def _signed(tried: corridor.Tried, found: Sender) -> compose.Letter | str:
         return OFF_CORRIDOR
     body = letter.signed(tried.letter.body, found)
     problem = letter.problem(body, found)
+    if problem is None:
+        problem = letter.subject_problem(tried.letter.subject)
     if problem is not None:
         return problem
     return compose.Letter(
@@ -357,6 +347,8 @@ async def _store(
     встал на добивках, лида сняли (`off_queue.still_ready`) или письмо ушло, пока его собирали."""
     if later.capped:
         return CAPPED
+    if (problem := later.unfilled(plan.chain, plan.values)) is not None:
+        return problem
     if (withdrawn := await off_queue.still_ready(session, row.lead.id)) is not None:
         return withdrawn
     texts = later.stored(plan.chain.version)
