@@ -357,6 +357,8 @@ class Parser:
     async def parse(self, reply_id: int) -> Parsed:
         """Разобрать один ответ и применить последствия цены."""
         reply = await self._repo.reply(reply_id)
+        if not await self._repo.claim_parse(reply):
+            return _without_model(reply, "ответ уже разбирает другой обработчик")
         skipped = await self._not_for_model(reply)
         if skipped is not None:
             return skipped
@@ -370,6 +372,19 @@ class Parser:
         # вызова пишет сам вызов (`shared/llm.post_chat`) этапом области.
         with llm_spend.scope(stage=await self._repo.stage_of(reply)):
             found = await self._extractor.extract(incoming)
+        # Пока модель отвечала, человек мог сам подтвердить цену.
+        await self._session.refresh(reply, with_for_update=True)
+        skipped = await self._not_for_model(reply)
+        if skipped is not None:
+            return Parsed(
+                reply_id=reply_id,
+                confidence=skipped.confidence,
+                stored_price=False,
+                needs_review=skipped.needs_review,
+                review_reason=skipped.review_reason,
+                tokens_spent=found.tokens_spent,
+                skipped=skipped.skipped,
+            )
         _write_back(reply, found)
 
         consequences = outcome.decide(reply.kind, found)

@@ -14,7 +14,7 @@ from datetime import UTC, datetime
 from decimal import Decimal
 from typing import Any
 
-from sqlalchemy import select
+from sqlalchemy import func, select, text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from backend.features.contacts.dead import bury, bury_address
@@ -48,6 +48,11 @@ logger = logging.getLogger(__name__)
 #: и копии, `mime.from_form`); рассылка на сотню адресов в копии — не ответ
 #: донора, и её копия ответу ни к чему.
 MAX_TO_ADDRESSES = 10
+
+# Отдельное пространство двухкомпонентных замков PostgreSQL для разбора ответов.
+_PARSE_LOCK = 0x52504C59
+# Простой с запасом на чтение вложений и ожидание модели.
+PARSE_IDLE_MS = 15 * 60 * 1000
 
 
 def _kept_addresses(incoming: Incoming) -> list[str]:
@@ -416,6 +421,31 @@ class ReplyRepository(DonorCardWrites):
         if found is None:
             raise UnknownReplyError(f"Ответа №{reply_id} нет")
         return found
+
+    async def claim_parse(self, reply: ReplyModel) -> bool:
+        """Занять разбор до фиксации снимка или отката попытки.
+
+        Замок не мешает человеку подтвердить цену. PostgreSQL освобождает его
+        и при остановке воркера с открытым соединением. Более короткий срок
+        простоя, установленный для сессии, сохраняется.
+        """
+        await self._session.flush()
+        await self._session.execute(
+            text(
+                "SELECT set_config('idle_in_transaction_session_timeout', "
+                "LEAST(NULLIF(setting::integer, 0), :ms)::text, true) "
+                "FROM pg_settings WHERE name = 'idle_in_transaction_session_timeout'"
+            ),
+            {"ms": PARSE_IDLE_MS},
+        )
+        taken = await self._session.scalar(
+            select(func.pg_try_advisory_xact_lock(_PARSE_LOCK, reply.id))
+        )
+        if not taken:
+            return False
+        # Объект в сессии мог быть прочитан до коммита предыдущей попытки.
+        await self._session.refresh(reply)
+        return True
 
     async def confirm(
         self,
