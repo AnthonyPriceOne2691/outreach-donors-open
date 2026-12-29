@@ -13,13 +13,19 @@ from datetime import UTC, datetime
 from decimal import Decimal
 from typing import Any
 
-from sqlalchemy import select
+from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from backend.features.core.domain import PriceSource
+from backend.config import outreach as cfg
+from backend.features.core.domain import PriceSource, ReplyKind, Stage
 from backend.features.core.models.domain import DomainModel
 from backend.features.core.models.donor import DonorModel
-from backend.features.core.models.outreach import ReplyModel
+from backend.features.core.models.outreach import (
+    CampaignModel,
+    MessageModel,
+    ReplyModel,
+    ThreadModel,
+)
 from backend.features.donors.price import (
     NO_DETAILS,
     PriceDetails,
@@ -27,6 +33,9 @@ from backend.features.donors.price import (
     put_price,
     said_later,
 )
+from backend.features.replies.extract import WITHOUT_PRICE
+
+LOCK_WAIT_MS = 2000
 
 
 def reply_details(reply: ReplyModel) -> PriceDetails:
@@ -68,10 +77,11 @@ class DonorCardWrites:
         и пустые затирают прежние: оплата чужого ответа рядом с новой ценой врала бы.
         Источник — «из ответа», и заметка с автором ручной цены уходят с ней.
         """
-        donor = await self._donor(domain_id)
-        domain = await self._session.get(DomainModel, domain_id)
         at = at or datetime.now(UTC)
+        domain, donor = await self._locked_card(domain_id)
         if donor is None or said_later(donor, domain, at):
+            return False
+        if domain is not None and await self._withdrawn_since(domain, at):
             return False
         put_price(
             donor,
@@ -94,14 +104,75 @@ class DonorCardWrites:
         Вердикт судьи и решение человека не трогаются: по расхождению с ними
         считается, как часто отбор ошибается в главном для гест-постинга.
         """
-        domain = await self._session.get(DomainModel, domain_id)
+        domain, donor = await self._locked_card(domain_id)
         if domain is None:
             return False
-        donor = await self._donor(domain_id)
         return put_answer(domain, donor, answer=answer, reply_id=reply_id, at=at)
 
-    async def _donor(self, domain_id: int) -> DonorModel | None:
-        found: DonorModel | None = await self._session.scalar(
-            select(DonorModel).where(DonorModel.domain_id == domain_id)
+    async def _locked_card(
+        self, domain_id: int
+    ) -> tuple[DomainModel | None, DonorModel | None]:
+        """Оба пути захватывают сначала домен, затем донора до конца транзакции.
+
+        У ожидавшего исполнителя обе записи могли остаться в кэше сессии.
+        Перед перечитыванием сохраняем свои изменения от предыдущего шага разбора.
+        При таймауте ошибку получает вызывающий для отката всей транзакции.
+        """
+        session = self._session
+        previous = await session.scalar(select(func.current_setting("lock_timeout")))
+        limit = f"{LOCK_WAIT_MS}ms"
+        if previous.endswith("ms") and 0 < int(previous[:-2]) < LOCK_WAIT_MS:
+            limit = previous
+        if previous == "1s":
+            limit = previous
+        await session.execute(select(func.set_config("lock_timeout", limit, True)))
+        await session.flush()
+        domain = await session.scalar(
+            select(DomainModel)
+            .where(DomainModel.id == domain_id)
+            .with_for_update(key_share=True)
+            .execution_options(populate_existing=True)
         )
-        return found
+        donor = await session.scalar(
+            select(DonorModel)
+            .where(DonorModel.domain_id == domain_id)
+            .with_for_update()
+            .execution_options(populate_existing=True)
+        )
+        await session.execute(select(func.set_config("lock_timeout", previous, True)))
+        return domain, donor
+
+    async def _withdrawn_since(self, domain: DomainModel, at: datetime) -> bool:
+        """Позднее «продаём» без числа могло скрыть отказ на домене.
+
+        Смотрим принятые ответы всех переписок донора по правилу `settled_answer`.
+        Диалог определяет домен и этап, письмо используется только без диалога.
+        """
+        if domain.seller_answer_at is None or domain.seller_answer_at <= at:
+            return False
+        threads = (
+            select(ThreadModel.id)
+            .join(CampaignModel, CampaignModel.id == ThreadModel.campaign_id)
+            .where(ThreadModel.domain_id == domain.id, CampaignModel.stage == Stage.DONORS)
+        )
+        messages = (
+            select(MessageModel.id)
+            .join(CampaignModel, CampaignModel.id == MessageModel.campaign_id)
+            .where(MessageModel.domain_id == domain.id, CampaignModel.stage == Stage.DONORS)
+        )
+        belongs = ReplyModel.thread_id.in_(threads) | (
+            ReplyModel.thread_id.is_(None) & ReplyModel.message_id.in_(messages)
+        )
+        accepted = ReplyModel.reviewed_at.is_not(None) | (
+            ReplyModel.confidence >= cfg.PRICE_CONFIDENCE_THRESHOLD
+        )
+        withdrawn = select(ReplyModel.id).where(
+            belongs,
+            accepted,
+            ReplyModel.kind == ReplyKind.HUMAN,
+            ReplyModel.created_at > at,
+            ReplyModel.placement.in_(WITHOUT_PRICE),
+            ReplyModel.price_white.is_(None),
+            ReplyModel.price_grey.is_(None),
+        )
+        return bool(await self._session.scalar(select(withdrawn.exists())))
