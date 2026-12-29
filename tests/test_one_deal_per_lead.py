@@ -184,6 +184,38 @@ async def _check_both_cards(stand: rollback._Case, second: int, author: str) -> 
             assert view.lead_kommo.kommo_lead_id == rollback.CREATED.id
 
 
+async def test_blank_address_does_not_link_another_deal(stand: rollback._Case) -> None:
+    """Пробельный адрес взятого ответа не связывает две переписки рекламодателя."""
+    assert await _take(stand, stand.reply_id, FIRST) == FIRST
+    assert len(stand.queued) == 1
+    row_id = stand.queued[0]
+    assert (await jobs.run(row_id))["kommo_lead_id"] == rollback.CREATED.id
+    second = await _another_reply(stand, new_thread=True)
+    async with stand.factory() as session:
+        repository = ReplyRepository(session)
+        reply = await repository.reply(second)
+        reply.from_email = "   "
+        await repository.take_lead(reply, by=SECOND, now=NOW)
+        await session.commit()
+    async with stand.factory() as fresh:
+        saved = await ReplyRepository(fresh).reply(second)
+        assert saved.thread_id is not None
+        assert saved.from_email == "   "
+        assert saved.reviewed_at is not None
+        assert saved.reviewed_by == SECOND
+        assert saved.decision is None
+        view = await threads.one_thread(saved.thread_id, UserModel(email=SECOND), fresh)
+        assert view.lead_kommo is None
+        row = (await fresh.scalars(select(LeadKommoModel))).one()
+        assert row.thread_id != saved.thread_id
+        assert row.id == row_id
+        assert row.reply_id == stand.reply_id
+        assert row.kommo_lead_id == rollback.CREATED.id
+    assert stand.queued == [row_id]
+    stand.gateway.create_complex_lead.assert_awaited_once()
+    stand.alert.assert_not_awaited()
+
+
 async def test_two_threads_start_together(stand: rollback._Case) -> None:
     """Два независимых решения одного рекламодателя сходятся на одной передаче."""
     second = await _another_reply(stand, new_thread=True)
