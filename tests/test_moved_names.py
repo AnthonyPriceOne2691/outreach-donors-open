@@ -30,12 +30,18 @@ async def test_policy_and_connection_are_read_at_call(
     policy = AsyncMock(return_value=stages.CURRENT)
     monkeypatch.setattr(stages, "sales_connected", connected)
     monkeypatch.setattr(stages, "mail_policy", policy)
-    found = await followups._followup_policies(session)
+    policies, sales, broken = await followups._followup_policies(session)
     connected.assert_awaited_once_with(session)
     policy.assert_any_await(session, Stage.SALES, "Правила добивок")
-    assert found[Stage.SALES] is stages.CURRENT
+    assert policies[Stage.SALES] is stages.CURRENT
+    assert sales == (Stage.SALES,)
+    assert broken is False
+
     connected.return_value = False
-    assert Stage.SALES not in await followups._followup_policies(session)
+    policies, sales, broken = await followups._followup_policies(session)
+    assert Stage.SALES not in policies
+    assert sales == ()
+    assert broken is False
 
 
 @pytest.mark.usefixtures("filled_legal")
@@ -74,8 +80,10 @@ async def test_sales_registry_is_read_at_call(
     monkeypatch.setattr(stages, "_SALES", registry)
     assert not await stages.sales_connected(session)
     stages.register_sales(lambda: mail)
-    found = await followups._followup_policies(session)
-    assert found[Stage.SALES] is stages.CURRENT
+    policies, sales, broken = await followups._followup_policies(session)
+    assert policies[Stage.SALES] is stages.CURRENT
+    assert sales == (Stage.SALES,)
+    assert broken is False
     mail.connected.assert_awaited_once_with(session)
     mail.policy.assert_awaited_once_with(session)
 
