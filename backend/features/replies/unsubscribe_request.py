@@ -19,7 +19,8 @@ _NEGATED = re.compile(
     re.I,
 )
 _MENTION = re.compile(
-    r"\b(?:where|why|what|how|whether|if|button|link|word|phrase|example|"
+    r"\b(?:where|why|what|how|whether|did\s+you|if(?!\s+possible\b)|"
+    r"button|link|word|phrase|example|"
     r"кнопк\w*|ссылк\w*|слов[оа]|пример)\b",
     re.I,
 )
@@ -33,7 +34,7 @@ _WORD_COURTESY = re.compile(
     r"|[\s,]+(?:please|thanks|bitte|пожалуйста|спасибо|merci|por\s+favor|per\s+favore|proszę)$",
     re.I,
 )
-_QUOTED = re.compile(r'''[«“„"']\s*$''')
+_QUOTED = re.compile(r"[«“„\x22']\s*$")
 
 
 def _russian_request(after: str) -> bool:
