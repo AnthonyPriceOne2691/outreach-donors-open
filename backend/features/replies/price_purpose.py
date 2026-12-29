@@ -22,10 +22,12 @@ from backend.features.replies.repository import ReplyRepository
 
 logger = logging.getLogger(__name__)
 
+# Без схемы число после двоеточия считаем портом только при продолжении URL.
 _HOST = re.compile(
-    r"(?<![\w@.-])(?:https?://)?"
+    r"(?<![\w@.-])(?P<scheme>https?://)?"
     r"(?P<host>(?:[\w-]{1,63}\.)+(?:[^\W\d_]{2,63}|xn--[a-z0-9-]{2,59}))(?![\w-])"
-    r"(?::\d+)?(?:[/?#][^\s<>\"'|]*)?",
+    r"(?(scheme)(?::\d+)?|(?::\d+(?=[/?#]))?)"
+    r"(?:[/?#][^\s<>\"'|]*)?",
     re.I,
 )
 _ARTICLE = re.compile(r"\b(?:guest[ -]?post|article|post|стать\w*|пост\w*)\b", re.I)
