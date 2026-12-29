@@ -31,10 +31,11 @@ from backend.features.replies import money
 
 #: Ссылка со схемой или с `www.`; последним знаком не бывает точка или скобка —
 #: так пишут ссылку в конце предложения.
-_URL = r"(?:https?://|www\.)[^\s<>\"'«»]*[^\s<>\"'«».,;:!?)\]]"
+_URL_TAIL = r"[^\s<>\"'«»]*[^\s<>\"'«».,;:!?)\]]"
+_URL = r"(?:https?://|www\.)" + _URL_TAIL
 _EMAIL = r"[\w.+-]+@[\w-]+(?:\.[\w-]+)+"
-#: Telegram без схемы: `t.me/имя`.
-_TME = r"(?<![\w/.])(?:t\.me|telegram\.me)/\w+"
+#: Telegram без схемы — весь путь, параметры и фрагмент до конечной пунктуации.
+_TME = r"(?<![\w/.])(?:t\.me|telegram\.me)/" + _URL_TAIL
 #: Имя в Telegram: `@имя` от пяти знаков, не часть адреса почты.
 _HANDLE = r"(?<![\w.@])@[A-Za-z0-9_]{5,32}\b"
 _LINK = re.compile(f"{_URL}|{_EMAIL}|{_TME}|{_HANDLE}", re.IGNORECASE)
