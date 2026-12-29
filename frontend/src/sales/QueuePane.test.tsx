@@ -483,6 +483,28 @@ describe('очередь писем продаж', () => {
     expect(screen.queryByRole('button', { name: 'Показать все' })).not.toBeInTheDocument();
   });
 
+  it.each(['queued', 'running', 'retry_wait'])(
+    'сборка в состоянии %s — повторное нажатие не ставит вторую задачу',
+    async (state) => {
+      const id = 'sales-queue-5';
+      const recorded = await openQueue({
+        [`POST ${QUEUE}`]: { body: { job_id: id } },
+        [`GET /api/jobs/${id}`]: {
+          body: { ...job(id, {}), state, title: 'сборка ещё не завершена', report: null },
+        },
+      });
+      const user = userEvent.setup();
+      const button = screen.getByRole('button', { name: 'Собрать очередь' });
+      expect(button).toBeEnabled();
+      await user.click(button);
+
+      expect(await screen.findByText(/сборка ещё не завершена/, {}, SCREEN_WAIT)).toBeVisible();
+      expect(button).toBeDisabled();
+      await user.click(button);
+      expect(calls(recorded, 'POST', QUEUE)).toHaveLength(1);
+    },
+  );
+
   it('отказ сервера на сборку — словами у кнопки', async () => {
     const refusal =
       'Очередь продаж не собрана: продажи к почте ещё не подключены — не задана подпись';
@@ -764,7 +786,9 @@ describe('«Писем за раз» — как набрано', () => {
     expect(
       await screen.findByText('Новых писем 0, собрано заново 0.', {}, SCREEN_WAIT),
     ).toBeInTheDocument();
-    await user.click(screen.getByRole('button', { name: 'Собрать очередь' }));
+    const again = screen.getByRole('button', { name: 'Собрать очередь' });
+    expect(again).toBeEnabled();
+    await user.click(again);
 
     // Под тем же номером — новая задача: строка спросила о ней заново, а не держит прежний итог.
     expect(

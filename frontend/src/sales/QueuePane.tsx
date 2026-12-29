@@ -78,7 +78,8 @@ import { NumberField } from '../components/NumberField';
 import { numberRefusal, numberText, validNumber } from '../components/numberText';
 import type { NumberRule } from '../components/numberText';
 import { formatNumber } from '../format';
-import { JobLine, jobRestarted } from '../jobs/JobLine';
+import { JobLine } from '../jobs/JobLine';
+import { useJob } from '../jobs/startedJob';
 import { SendQueue } from '../letters/SendQueue';
 import { notify } from '../notices';
 import { remember, remembered } from '../storage';
@@ -235,14 +236,17 @@ function BuildQueue({ view }: { view: SalesQueueView }) {
   // Число берётся при нажатии: набранное не годится — числа нет, и кнопка закрыта.
   const limit = validNumber(typed, rule);
   const [jobId, setJobId] = useState<string | null>(() => remembered(buildJobKey(hypothesis)));
+  // Опрос ведёт JobLine. До первого ответа о задаче повторная сборка тоже закрыта.
+  const job = useJob(jobId);
+  const building = jobId !== null && (job.state === undefined || job.running);
   const build = useMutation({
     mutationFn: (count: number) => buildSalesQueue({ hypothesis_id: hypothesis, limit: count }),
     onSuccess: (queued) => {
+      // Номер постоянный. Сбрасываем прежний итог до показа новой задачи, чтобы старое
+      // состояние «готово» не открыло кнопку во время первого запроса новой сборки.
+      void client.resetQueries({ queryKey: ['job', queued.job_id], exact: true });
       setJobId(queued.job_id);
       remember(buildJobKey(hypothesis), queued.job_id);
-      // Номер сборки гипотезы постоянный: строка с ним уже знает исход прежней сборки и сама
-      // больше не спрашивает — без этого показала бы прежний итог.
-      void jobRestarted(client, queued.job_id);
       notify({ message: 'Сборка очереди ушла в очередь задач', color: 'green' });
     },
   });
@@ -270,10 +274,10 @@ function BuildQueue({ view }: { view: SalesQueueView }) {
         />
         <Button
           className="press"
-          disabled={!mayWrite || !view.connected || empty || limit === null}
+          disabled={!mayWrite || !view.connected || empty || limit === null || building}
           loading={build.isPending}
           onClick={() => {
-            if (limit !== null) build.mutate(limit);
+            if (limit !== null && !building && !build.isPending) build.mutate(limit);
           }}
         >
           Собрать очередь

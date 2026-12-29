@@ -198,6 +198,7 @@ function HandoffLine({ handoff }: { handoff: Handoff }) {
 
 interface AskProps {
   reply: IncomingCard;
+  unsubscribed: boolean;
   /** Идёт передача / идёт закрытие: пока одно в пути, второе не нажать. */
   busy: boolean;
   closing: boolean;
@@ -215,8 +216,18 @@ function WaitingTitle({ reply }: { reply: IncomingCard }) {
   );
 }
 
-function HandoffAsk({ reply, busy, closing, onConfirm, onClose }: AskProps) {
+function HandoffAsk({ reply, unsubscribed, busy, closing, onConfirm, onClose }: AskProps) {
   const mayWrite = useMayWrite();
+  if (unsubscribed) {
+    return (
+      <>
+        <WaitingTitle reply={reply} />
+        <Text size="sm">Лид отписался. Передать его в CRM нельзя.</Text>
+        <CloseButton busy={closing} disabled={!mayWrite || busy} onConfirm={onClose} />
+        {mayWrite ? null : <WriteRight what="Закрывает переписку без ответа" />}
+      </>
+    );
+  }
   return (
     <>
       <WaitingTitle reply={reply} />
@@ -335,7 +346,7 @@ export function pressedOn(hand: HandMutation, threadId: number, current?: Handof
 type Shown =
   | { kind: 'line'; handoff: Handoff }
   | { kind: 'handed'; handoff: Handoff; reply: IncomingCard }
-  | { kind: 'ask'; reply: IncomingCard }
+  | { kind: 'ask'; reply: IncomingCard; unsubscribed: boolean }
   | { kind: 'offer' };
 
 function shownOf(thread: ThreadView, handoff: Handoff | null): Shown | null {
@@ -345,7 +356,10 @@ function shownOf(thread: ThreadView, handoff: Handoff | null): Shown | null {
       ? { kind: 'line', handoff }
       : { kind: 'handed', handoff, reply: waiting };
   }
-  if (waiting !== null) return { kind: 'ask', reply: waiting };
+  if (waiting !== null) {
+    // Отписка действует на весь диалог, даже если другой ответ ещё ждёт человека.
+    return { kind: 'ask', reply: waiting, unsubscribed: thread.card.state === 'unsubscribed' };
+  }
   return offerable(thread) ? { kind: 'offer' } : null;
 }
 
@@ -379,6 +393,7 @@ function bodyOf(shown: Shown, act: Act): ReactNode {
       return (
         <HandoffAsk
           reply={shown.reply}
+          unsubscribed={shown.unsubscribed}
           busy={act.busy}
           closing={act.closing}
           onConfirm={act.hand}

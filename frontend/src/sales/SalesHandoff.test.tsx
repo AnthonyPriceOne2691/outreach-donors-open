@@ -523,6 +523,24 @@ describe('«Передать в CRM» у ответа продаж', () => {
     expect(posts(recorded.calls)).toHaveLength(1);
   });
 
+  it('лид отписался, ответ ждёт человека — закрытие доступно без передачи и POST', async () => {
+    const unsubscribed = {
+      ...WAITING,
+      card: { ...WAITING.card, state: 'unsubscribed' },
+    };
+    const recorded = serve({
+      'GET /api/auth/me': { body: ADMIN },
+      'GET /api/threads/5': { body: unsubscribed },
+    });
+    await opened();
+
+    const card = screen.getByRole('region', { name: 'Ответ ждёт человека' });
+    expect(within(card).getByText('Лид отписался. Передать его в CRM нельзя.')).toBeVisible();
+    expect(within(card).getByRole('button', { name: 'Закрыть без ответа' })).toBeEnabled();
+    expect(screen.queryByRole('button', { name: BUTTON })).not.toBeInTheDocument();
+    expect(posts(recorded.calls)).toHaveLength(0);
+  });
+
   it.each([
     ['отписался — звонить нельзя', 'unsubscribed', 'unsubscribe'],
     ['ответа человека нет — только автоответ', 'waiting', 'auto_reply'],
