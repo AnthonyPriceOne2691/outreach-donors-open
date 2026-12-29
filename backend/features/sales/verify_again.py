@@ -43,6 +43,7 @@ from backend.features.sales.clean_report import NOT_VERIFIED, Outcome
 from backend.features.sales.models import LeadStatus, RejectionReason, SalesLeadModel
 from backend.features.sales.segment_models import SalesSegmentCandidateModel as Candidate
 from backend.features.sales.segment_models import SalesSegmentRunModel as Run
+from backend.features.sales.verifier import NO_RESPONSE
 
 #: Задача перепроверки — путём строкой: очередь импортирует её в воркере продаж.
 JOB = "backend.features.sales.verify_again_jobs.recheck"
@@ -52,6 +53,12 @@ PREFIX = "sales-verify-again-"
 EARLY = timedelta(minutes=1)
 #: Слова строки лида, чью перепроверку ждут, — в отчёте прогона и в словах лида.
 CHECKING = "Hunter ещё проверяет адрес"
+#: Отдельное пояснение при завершении окна с прежним вердиктом. Обычный 503 его не получает.
+SERVICE_UNAVAILABLE = f"{NO_RESPONSE} (HTTP 503)"
+LATE_503 = (
+    f"{NOT_VERIFIED}: {SERVICE_UNAVAILABLE} — "
+    "срок автоматической перепроверки истёк, прежний результат сохранён"
+)
 #: Проход прогона «идёт», пока его строка отмечалась не раньше этого (пульс — каждые 15 с, в
 #: очереди задача может постоять): дольше тишина — задачу потеряли или воркер убит, и задача
 #: перепроверки берёт лидов прогона сама (ревью 20.10: иначе — навсегда).
@@ -118,7 +125,10 @@ def later(lead: SalesLeadModel, moment: datetime, *, failure: str | None = None)
     if moment >= until:
         if failure is None:
             return Outcome(lead.id, LeadStatus.REJECTED, RejectionReason.UNCONFIRMED, gave_up())
-        return Outcome(lead.id, lead.status, note=f"{NOT_VERIFIED}: {failure}", kept=kept)
+        note = f"{NOT_VERIFIED}: {failure}"
+        if kept and failure == SERVICE_UNAVAILABLE:
+            note = LATE_503
+        return Outcome(lead.id, lead.status, note=note, kept=kept)
     at = min(moment + interval(), until)
     note = checking(at, until) if failure is None else failed(failure, at, until)
     return Outcome(lead.id, lead.status, note=note, kept=kept, again_at=at, since=since)

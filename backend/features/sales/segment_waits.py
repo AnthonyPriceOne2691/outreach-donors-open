@@ -15,9 +15,9 @@
   ищет им адрес, а заводит лида, и отложить снова ничего не стоит;
 - **ждут очистки** — новые лиды прогона: Hunter «ещё проверяет» (срок — `verify_again.py`;
   впереди — без кнопки, прошёл — с кнопкой), первый `unknown` ждёт дня перепроверки (платная
-  проверка раньше срока — трата впустую, кнопки нет). Отказ HTTP 5xx без срока показываем
-  отдельно по общей формулировке проверяльщика. Подробности остаются на вкладке лидов.
-  Текст причины влияет только на отображение, доступность повтора определяет `leads_waiting`.
+  проверка раньше срока — трата впустую, кнопки нет). После завершения окна с HTTP 503 и
+  сохранённым вердиктом показываем отдельную причину (`verify_again.LATE_503`). Обычный отказ
+  остаётся в общей группе. Доступность повтора определяет `leads_waiting`.
 
 **Число у кнопки — то, что она возьмёт** (ревью 20.10): предложение (`Offer`) считается тем же
 условием, что у прохода повтора (`SegmentContactQueue` с `Retry.NOW`, `waiting_leads`), и строки
@@ -36,7 +36,6 @@ from datetime import datetime
 from sqlalchemy import ColumnElement, case, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from backend.features.sales.clean_report import NOT_VERIFIED
 from backend.features.sales.models import LeadStatus, SalesLeadModel
 from backend.features.sales.segment_again import put_off_due
 from backend.features.sales.segment_leads import put_off_waiting
@@ -50,8 +49,8 @@ from backend.features.sales.segment_queue import (
 )
 from backend.features.sales.segment_sites import address_words
 from backend.features.sales.unconfirmed import recheck_on
-from backend.features.sales.verifier import NO_RESPONSE, waits
-from backend.features.sales.verify_again import CHECKING, ahead
+from backend.features.sales.verifier import waits
+from backend.features.sales.verify_again import CHECKING, LATE_503, ahead
 
 Candidate = SalesSegmentCandidateModel
 
@@ -166,12 +165,7 @@ async def _cleaning(session: AsyncSession, run_id: int, *, real: bool, now: date
             waits(real, now),
             case(
                 (SalesLeadModel.cleaning_note.is_(None), NOT_CLEANED),
-                (
-                    SalesLeadModel.cleaning_note.startswith(
-                        f"{NOT_VERIFIED}: {NO_RESPONSE} (HTTP 5"
-                    ),
-                    UNANSWERED,
-                ),
+                (SalesLeadModel.cleaning_note == LATE_503, UNANSWERED),
                 else_=OTHER,
             ),
         )

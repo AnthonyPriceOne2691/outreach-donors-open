@@ -105,7 +105,10 @@ async def test_late_503_keeps_the_verdict_and_offers_only_manual_retry(
         assert (last.rejected_total, last.verified, last.paid_units) == (0, 0, 0)
         await _kept(world, lead)
         assert (lead.verify_since, lead.verify_again_at) == (None, None)
-        assert lead.cleaning_note == f"проверка не выполнена: {FAILURE}"
+        assert lead.cleaning_note == (
+            f"проверка не выполнена: {FAILURE} — "
+            "срок автоматической перепроверки истёк, прежний результат сохранён"
+        )
         assert await verify_again.next_at(session, after) is None
         assert await verify_again.plan(session, now=after) is None
         assert await verify_again_jobs.again_pass(session, hunter, now=after + TERM) is None
@@ -122,4 +125,33 @@ async def test_late_503_keeps_the_verdict_and_offers_only_manual_retry(
     [offer] = [item for item in offers if item.what == segment_waits.CLEANING]
     assert (offer.count, offer.searches, offer.checks) == (1, 0, 1)
     manual = await segment_waits.waiting_leads(session, run.id, real=True, now=after, lock=True)
+    assert [item.id for item in manual] == [lead.id]
+
+
+async def test_503_without_a_202_keeps_the_ordinary_wait_group(world: World, later: Later) -> None:
+    """Тот же прежний вердикт и отказ сервиса без открытого окна перепроверки."""
+    session = world.session
+    run, lead = await _previous(world)
+    handler, seen = _script(httpx.Response(503, json={}))
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as http:
+        hunter = HunterVerifier(http, api_key="k-test")
+        report = await cleaning.clean(session, hunter, now=NOW)
+
+    assert len(seen) == ATTEMPTS
+    assert (report.checked, report.unverified, report.still_checking) == (1, 1, 0)
+    assert (report.paid_units, report.again_at) == (0, None)
+    await _kept(world, lead)
+    assert (lead.verify_since, lead.verify_again_at) == (None, None)
+    assert lead.cleaning_note == f"проверка не выполнена: {FAILURE}"
+    assert await verify_again.next_at(session, NOW) is None
+    assert (later.planned, later.enqueued) == ([], [])
+
+    rows = await segment_waits.run_waits(session, run, real=True, now=NOW)
+    [row] = [item for item in rows if item.kind == segment_waits.CLEANING]
+    assert row == segment_waits.Wait(segment_waits.CLEANING, segment_waits.OTHER, 1)
+    offers = await segment_waits.run_offers(session, run, real=True, now=NOW)
+    [offer] = [item for item in offers if item.what == segment_waits.CLEANING]
+    assert (offer.count, offer.searches, offer.checks) == (1, 0, 1)
+    manual = await segment_waits.waiting_leads(session, run.id, real=True, now=NOW, lock=True)
     assert [item.id for item in manual] == [lead.id]
