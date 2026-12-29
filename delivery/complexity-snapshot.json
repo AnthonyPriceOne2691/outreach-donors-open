@@ -2447,7 +2447,7 @@
       "worst": "finish:37"
     },
     "backend/features/letters/followup_claim.py": {
-      "lines": 156,
+      "lines": 154,
       "complexity": 5,
       "worst": "claim:69"
     },
@@ -2477,9 +2477,9 @@
       "worst": "_policy_hours:95"
     },
     "backend/features/letters/followups.py": {
-      "lines": 488,
-      "complexity": 12,
-      "worst": "_deliver:419"
+      "lines": 497,
+      "complexity": 9,
+      "worst": "send_due:370"
     },
     "backend/features/letters/forecast.py": {
       "lines": 416,

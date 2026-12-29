@@ -212,6 +212,27 @@ class Chain:
         await self._session.flush()
         return restored is not None
 
+    async def postpone(
+        self,
+        claimed: Claimed,
+        prepared: MessageModel | None,
+        exc: BaseException,
+        report: PassReport,
+    ) -> None:
+        """Учесть отказ транспорта один раз и вернуть срок только своей попытке."""
+        by_mail = followup_refusal.by_mail(exc)
+        waiting = await followup_claim.can_retry(self._session, prepared)
+        if waiting and await self.restore(claimed, delay=window.postpone(exc, POSTPONE)):
+            if by_mail and prepared is not None:
+                followup_refusal.refused(prepared, exc, self.moment(), report)
+            report.postponed += 1
+            logger.warning("добивки: %s — отложена (%s)", claimed.host, exc)
+        else:
+            if by_mail:
+                report.refused += 1
+            logger.info("добивки: %s — шаг или срок уже изменён", claimed.host)
+        await self._session.commit()
+
     async def stop(self, claimed: Claimed, words: str) -> None:
         """Цепочка кончилась с причиной `words`: срок погашен захватом; причина — у письма, после
         которого он пришёл, и у добивки шага, если её завела прошлая попытка («остановлено»)."""
@@ -467,19 +488,7 @@ async def _deliver(
         logger.info("добивки: %s — шаг %s уже не в очереди (%s)", claimed.host, claimed.step, exc)
         return
     except (NoSenderError, SendError, SalesNotConnectedError) as exc:
-        if not await followup_claim.can_retry(session, prepared):
-            await session.commit()
-            logger.info("добивки: %s — шаг уже занят или завершён", claimed.host)
-            return
-        if not await chain.restore(claimed, delay=window.postpone(exc, POSTPONE)):
-            await session.commit()
-            logger.info("добивки: %s — срок уже изменён или цепочка закрыта", claimed.host)
-            return
-        if followup_refusal.by_mail(exc):
-            followup_refusal.refused(message, exc, chain.moment(), report)
-        await session.commit()
-        report.postponed += 1
-        logger.warning("добивки: %s — отложена (%s)", claimed.host, exc)
+        await chain.postpone(claimed, prepared, exc, report)
     else:
         await session.commit()
         chain.rested(claimed, message.id)

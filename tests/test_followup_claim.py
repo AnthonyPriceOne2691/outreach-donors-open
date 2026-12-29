@@ -17,6 +17,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from tests.committed_db import committed_sessions
 from tests.test_followups import _chain_start
 from tests.test_followups_pace import DUE
+from tests.thread_letters import Refusing
 
 
 def test_followup_exports() -> None:
@@ -104,6 +105,12 @@ async def test_confirmed_followup_is_not_postponed_by_a_late_refusal() -> None:
     """Событие платформы назначило следующий срок до отказа первой передаче."""
     async with committed_sessions() as factory, factory() as worker, factory() as other:
         first, _ = await _chain_start(worker, followup_days=[1, 2])
+        second, _ = await _chain_start(worker, host="second.example.test", followup_days=[1, 2])
+        second_due = second.next_action_at
+        assert second_due is not None
+        assert second_due <= DUE
+        assert first.next_action_at == second_due
+        await worker.commit()
         handed: list[int] = []
 
         class Confirmed:
@@ -115,14 +122,28 @@ async def test_confirmed_followup_is_not_postponed_by_a_late_refusal() -> None:
                 letter = await other.get(MessageModel, outgoing.message_id)
                 assert letter is not None
                 assert letter.status is MessageStatus.SENDING
-                assert await unknown_outcome.settle_by_event(other, letter, kind="processed", at=DUE)
+                settled = await unknown_outcome.settle_by_event(
+                    other, letter, kind="processed", at=DUE
+                )
+                assert settled
                 await other.commit()
                 raise TransportError("Запоздалый отказ")
 
         report = await followups.send_due(worker, transport=Confirmed(), limit=1, now=DUE)
         await worker.refresh(first)
+        await worker.refresh(second)
         assert first.next_action_at is None
         assert report.postponed == 0
+        assert report.handed == 1
+        assert report.refused == 1
+        assert second.next_action_at == second_due
+        assert len(handed) == 1
+        untouched = await worker.scalar(
+            select(MessageModel.id).where(
+                MessageModel.thread_id == second.thread_id, MessageModel.step == 1
+            )
+        )
+        assert untouched is None
         rows = await worker.scalars(
             select(MessageModel)
             .where(MessageModel.thread_id == first.thread_id, MessageModel.step == 1)
@@ -134,6 +155,22 @@ async def test_confirmed_followup_is_not_postponed_by_a_late_refusal() -> None:
         assert followup.failure_reason is None
         assert followup.sent_at is not None
         assert followup.next_action_at == followup.sent_at + timedelta(days=2)
+
+
+@pytest.mark.usefixtures("filled_legal")
+async def test_current_refusal_counts_once_and_restores_the_due_date(session: AsyncSession) -> None:
+    """Обычный отказ учитывается в лимите и возвращает срок своей цепочке."""
+    first, _ = await _chain_start(session, followup_days=[1, 2])
+    report = await followups.send_due(session, transport=Refusing(), limit=1, now=DUE)
+
+    assert (report.handed, report.refused, report.postponed) == (1, 1, 1)
+    await session.refresh(first)
+    assert first.next_action_at == DUE + followup_pace.POSTPONE
+    waiting = await session.scalar(select(MessageModel).where(MessageModel.step == 1))
+    assert waiting is not None
+    assert waiting.status is MessageStatus.QUEUED
+    assert waiting.failure_reason is not None
+    assert "почта отказала" in waiting.failure_reason
 
 
 async def test_empty_hourly_history(session: AsyncSession) -> None:

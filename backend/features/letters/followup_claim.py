@@ -12,7 +12,7 @@ from importlib import import_module
 from sqlalchemy import ColumnElement, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from backend.features.core.domain import ReplyKind, Stage
+from backend.features.core.domain import MessageStatus, ReplyKind, Stage
 from backend.features.core.models.domain import DomainModel
 from backend.features.core.models.outreach import CampaignModel, MessageModel, ReplyModel
 from backend.features.letters import followup_refusal, thread_first
@@ -145,8 +145,6 @@ async def can_retry(session: AsyncSession, prepared: MessageModel | None) -> boo
     ждущий шаг до фиксации срока, чтобы отказ не затронул уже ушедшую добивку."""
     if prepared is None:
         return True
-    from backend.features.core.domain import MessageStatus
-
     waiting = await session.scalar(
         select(MessageModel.id)
         .where(MessageModel.id == prepared.id, MessageModel.status == MessageStatus.QUEUED)
