@@ -7,12 +7,13 @@ from datetime import UTC, date, datetime, timedelta, timezone
 import pytest
 from backend.config import outreach as cfg
 from backend.features.core.domain import MessageStatus, SenderStatus, Stage
+from backend.features.core.models.donor import ContactModel
 from backend.features.core.models.outreach import MessageModel, SenderModel, SendingDomainModel
 from backend.features.letters import queue_review
 from backend.features.letters.restart_plan import RestartPlan, restart_plan
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
-from tests.conftest import FILLED
+from tests.conftest import FILLED, make_donor
 from tests.test_due_review import _snapshot
 from tests.test_followups import _chain_start
 from tests.test_sending_limits import _queue
@@ -63,14 +64,54 @@ def _sent(letter: MessageModel, box: SenderModel, at: datetime) -> None:
     letter.next_action_at = None
 
 
+async def _twelve_box_letters(session: AsyncSession) -> list[MessageModel]:
+    """Четыре письма для истории и 80 отдельных адресатов для очереди."""
+    history = await _letters(session, 4, 12)
+    assert len(history) == 4
+    campaign_id = history[0].campaign_id
+    assert campaign_id is not None
+    for number in range(80):
+        host = f"restart-donor-{number}.example.test"
+        email = f"editor@{host}"
+        await make_donor(session, host, email=email)
+    await session.flush()
+    contacts = await session.scalars(
+        select(ContactModel)
+        .where(ContactModel.email.in_([f"editor@restart-donor-{i}.example.test" for i in range(80)]))
+        .order_by(ContactModel.id)
+    )
+    recipients = list(contacts)
+    assert len(recipients) == 80
+    assert len({contact.email for contact in recipients}) == 80
+    for contact in recipients:
+        session.add(
+            MessageModel(
+                campaign_id=campaign_id,
+                domain_id=contact.domain_id,
+                contact_id=contact.id,
+                status=MessageStatus.QUEUED,
+                step=history[0].step,
+                subject=history[0].subject,
+                body=history[0].body,
+                uniqueness_pct=85.0,
+                idempotency_key=f"restart:{campaign_id}:{contact.id}",
+            )
+        )
+    await session.flush()
+    return list(await session.scalars(select(MessageModel).order_by(MessageModel.id)))
+
+
 async def test_twelve_boxes_by_hand(session: AsyncSession, filled_legal: None) -> None:
     """Два новых по 5, два на третьей ступени по 15, два полных по 20.
 
     Два выключенных, два на паузе, два чужого этапа дают ноль.
     Из двух полных только первый молчал с начала 16 декабря.
     """
-    letters = await _letters(session, 84, 12)
+    letters = await _twelve_box_letters(session)
     assert len(letters) == 84
+    assert len({letter.id for letter in letters}) == 84
+    assert len({letter.domain_id for letter in letters}) == 84
+    assert len({letter.contact_id for letter in letters}) == 84
     boxes = list(await session.scalars(select(SenderModel).order_by(SenderModel.id)))
     assert len(boxes) == 12
     for i, box in enumerate(boxes):
