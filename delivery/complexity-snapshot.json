@@ -2342,14 +2342,14 @@
       "worst": "—"
     },
     "backend/features/lead_kommo/handoff.py": {
-      "lines": 366,
+      "lines": 493,
       "complexity": 10,
-      "worst": "note:281"
+      "worst": "note:408"
     },
     "backend/features/lead_kommo/jobs.py": {
-      "lines": 191,
-      "complexity": 6,
-      "worst": "retry_pass:130"
+      "lines": 255,
+      "complexity": 7,
+      "worst": "confirm_checked:194"
     },
     "backend/features/letters/__init__.py": {
       "lines": 1,
@@ -2887,7 +2887,7 @@
       "worst": "pause_once:80"
     },
     "backend/features/outreach/capacity.py": {
-      "lines": 466,
+      "lines": 469,
       "complexity": 7,
       "worst": "span_of:274"
     },
