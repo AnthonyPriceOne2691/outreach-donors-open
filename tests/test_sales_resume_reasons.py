@@ -214,14 +214,22 @@ async def test_missing_followup_step(session: AsyncSession, world: w.World) -> N
     link = await session.get(SalesThreadModel, msg.thread_id)
     assert link is not None
     template = chain_text.step_template(
-        step=1, language="en", subject=w.SUBJECT, body=w.FIRST_BODY
+        step=1,
+        language="en",
+        subject=w.SUBJECT,
+        body=w.FIRST_BODY,
     )
     await chain.save(
-        session, template, hypothesis_id=world.hypothesis_id, author="тест", author_id=None
+        session,
+        template,
+        hypothesis_id=world.hypothesis_id,
+        author="тест",
+        author_id=None,
     )
     link.chain_hypothesis_id = world.hypothesis_id
     current = await chain.of_set(session, world.hypothesis_id, "en")
-    assert 1 in current.steps and 2 not in current.steps
+    assert 1 in current.steps
+    assert 2 not in current.steps
     await _check(session, {msg.id: Reason.UNKNOWN})
 
 
