@@ -57,7 +57,7 @@ from backend.config import llm as llm_cfg
 from backend.features.letters import masking
 from backend.features.replies.inbound import MAX_TEXT_CHARS
 from backend.features.replies.quoting import own_text
-from backend.features.sales import reply_tier
+from backend.features.sales import reply_phones, reply_tier
 from backend.features.sales.segment_tier import JudgeTier
 from backend.shared.llm import (
     ModelClient,
@@ -94,13 +94,6 @@ _SEP = r"[\s\-‐‑‒–—./()\[\]]"
 _PHONE = re.compile(rf"\+?(?:\d|{_SEP})+")
 #: Края номера, которые модель могла прихватить из фразы: точка в конце предложения, тире.
 _EDGES = " -‐‑‒–—./"
-#: Добавочный проверяем отдельно от длины основного номера и сохраняем как в письме.
-_EXTENSION = re.compile(
-    r"[ \t]*(?:ext(?:ension)?\.?|доб(?:авочный)?\.?|x|х|#)[ \t]*:?[ \t]*\d{1,6}(?!\d)",
-    re.I,
-)
-_FAX = re.compile(r"\b(?:fax|facsimile|telefax|факс)\b[\s.:#–—-]*$", re.I)
-_PHONE_BREAK = re.compile(r"[,;|\n]+|\s*/\s*|\s+(?=\+)")
 #: Письмо — только цитата нашего: номера из неё — не номера для связи.
 QUOTED_ONLY = "своего текста в письме нет, только цитата — номера из неё отброшены"
 
@@ -358,7 +351,8 @@ def phones_of(raw: Sequence[str], text: str) -> tuple[tuple[str, ...], tuple[str
     kept: dict[str, str] = {}
     notes: dict[str, None] = {}
     for item in raw:
-        for phone in _phone_parts(item):
+        for part in reply_phones.parts(item):
+            phone = _visible(part).strip(_EDGES)
             value, why = _checked_phone(phone, where)
             if why is None:
                 kept.setdefault(phone_digits(value), value)
@@ -367,27 +361,18 @@ def phones_of(raw: Sequence[str], text: str) -> tuple[tuple[str, ...], tuple[str
     return tuple(kept.values())[:MAX_PHONES], tuple(notes)
 
 
-def _phone_parts(item: str) -> tuple[str, ...]:
-    """Косая черта внутри одного номера сохраняется. Разделяем только полные номера."""
-    parts = tuple(_visible(part).strip(_EDGES) for part in _PHONE_BREAK.split(item))
-    if len(parts) > 1 and all(len(phone_digits(part)) >= 7 for part in parts):
-        return parts
-    return (_visible(item).strip(_EDGES),)
-
-
 def _checked_phone(phone: str, text: str) -> tuple[str, str | None]:
     """Проверяем основной номер и привязываем добавочный к тому же вхождению."""
-    extension = _EXTENSION.search(phone)
-    base = phone[: extension.start()] if extension and extension.end() == len(phone) else phone
+    base = reply_phones.without_extension(phone)
     why = _not_a_phone(base, text)
     if why:
         return "", why
-    for match in _whole_matches(base, text):
-        if _FAX.search(text[max(0, match.start() - 48) : match.start()]):
-            continue
-        suffix = _EXTENSION.match(text, match.end())
-        value = base + (suffix.group() if suffix else "")
-        if phone in (base, value):
+    matches = reply_phones.whole_matches(base, text)
+    if not matches:
+        return "", "номер модели — кусок длинного числа из письма — отброшен"
+    for match in matches:
+        value = reply_phones.contact_number(match)
+        if value and phone in (base, value):
             return value, None
     return "", "номер указан как факс или добавочный не подтверждён письмом — отброшен"
 
@@ -398,32 +383,7 @@ def _not_a_phone(phone: str, text: str) -> str | None:
         return "номер модели — не телефон (цифры, «+» и разделители, 7–15 цифр) — отброшен"
     if phone not in text:
         return "номер модели в письме не найден — отброшен"
-    if not _whole_matches(phone, text):
-        return "номер модели — кусок длинного числа из письма — отброшен"
     return None
-
-
-def _whole_matches(phone: str, text: str) -> list[re.Match[str]]:
-    """Целые вхождения номера. Перенос строки разделяет номера, пробел внутри — нет."""
-    separator = r"[ \-‐‑‒–—.()\[\]]"
-    left = r"(?<![\d+])" if phone.startswith("+") else rf"(?<![\d+])(?<![\d+]{separator})"
-    pattern = rf"{left}{re.escape(phone)}(?!\d)(?!{separator}\d)"
-    return [match for match in re.finditer(pattern, text) if _slash_boundary(match)]
-
-
-def _slash_boundary(match: re.Match[str]) -> bool:
-    """Не принимаем хвост номера с кодом города через косую черту."""
-    before = match.string[: match.start()].rstrip()
-    after = match.string[match.end() :].lstrip()
-    if before.endswith("/"):
-        previous = re.search(r"[\d ().-]+$", before[:-1].rstrip())
-        if previous and len(phone_digits(previous.group())) < 7:
-            return False
-    if after.startswith("/"):
-        following = re.match(r"\+?[\d ().-]+", after[1:].lstrip())
-        if following and len(phone_digits(following.group())) < 7:
-            return False
-    return True
 
 
 def _visible(value: str) -> str:

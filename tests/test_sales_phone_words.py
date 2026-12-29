@@ -26,6 +26,21 @@ def test_fax_is_not_a_contact_number(label: str) -> None:
     assert notes
 
 
+@pytest.mark.parametrize("label", ["(fax)", "(Факс)", "FAX", "telefax"])
+def test_fax_after_number_preserves_neighbour(label: str) -> None:
+    text = f"{FIRST} {label} | Phone: {SECOND}"
+    numbers, notes = phones_of((FIRST, SECOND), text)
+    assert numbers == (SECOND,)
+    assert notes
+
+
+def test_fax_prefix_after_phone_does_not_hide_phone() -> None:
+    text = f"Phone: {FIRST} Fax: {SECOND}"
+    numbers, notes = phones_of((FIRST, SECOND), text)
+    assert numbers == (FIRST,)
+    assert notes
+
+
 def test_fax_label_belongs_to_one_occurrence() -> None:
     text = f"Fax: {FIRST}\nPhone: {FIRST} ext. 32"
     assert phones_of((FIRST,), text) == ((f"{FIRST} ext. 32",), ())
@@ -61,13 +76,26 @@ def test_two_international_numbers_and_one_extension() -> None:
     second = "+44 20 7946 0102"
     text = f"{first} ext. 24 / {second}"
     assert phones_of((text,), text) == ((f"{first} ext. 24", second), ())
+    assert phones_of((first, second), text) == ((f"{first} ext. 24", second), ())
+    assert phones_of((first,), text) == ((f"{first} ext. 24",), ())
+    assert phones_of((second,), text) == ((second,), ())
     assert phones_of((first, second), f"{first} {second}") == ((first, second), ())
+
+
+@pytest.mark.parametrize("suffix", [" доб. 34", " ext. 24", " x17"])
+def test_local_number_after_extension(suffix: str) -> None:
+    text = f"{FIRST}{suffix}/{SECOND}"
+    assert phones_of((text,), text) == ((FIRST + suffix, SECOND), ())
+    assert phones_of((FIRST, SECOND), text) == ((FIRST + suffix, SECOND), ())
+    assert phones_of((SECOND,), text) == ((SECOND,), ())
 
 
 def test_city_code_cannot_be_dropped() -> None:
     text = "030/12345678"
     assert phones_of((text,), text) == ((text,), ())
     assert phones_of(("12345678",), text)[0] == ()
+    assert phones_of(("12345678",), "030 / 12345678")[0] == ()
+    assert phones_of(("12345678",), "12345678/42")[0] == ()
 
 
 @pytest.mark.parametrize("same_author", [False, True])
