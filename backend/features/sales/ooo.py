@@ -108,6 +108,8 @@ def _month_day_candidates(text: str) -> Iterator[tuple[int, int, int | None]]:
 
 def _candidates(text: str) -> Iterator[tuple[int, int, int | None]]:
     """(день, месяц, год или None) — всё, что похоже на дату, без проверки окна."""
+    # Минуты перед названием месяца тоже могут ошибочно стать днём.
+    text = _MARKED_TIME.sub(" ; ", text)
     for start_day, day, month, year in _DAY_MONTH.findall(text):
         if _reversed_range(start_day, day):
             continue
@@ -115,7 +117,7 @@ def _candidates(text: str) -> Iterator[tuple[int, int, int | None]]:
     yield from _month_day_candidates(text)
     for year, month, day in _ISO.findall(text):
         yield int(day), int(month), int(year)
-    for day, month, year in _DOTTED.findall(_MARKED_TIME.sub(" ", text)):
+    for day, month, year in _DOTTED.findall(text):
         yield int(day), int(month), _full_year(year)
     for first, second, year in _SLASHED.findall(text):
         a, b = int(first), int(second)

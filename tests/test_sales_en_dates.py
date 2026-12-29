@@ -80,6 +80,7 @@ async def test_back_february_29_uses_delay_in_non_leap_year(session: AsyncSessio
         ("Back January 5, 09.02 UTC", date(2027, 1, 5)),
         ("Back January 5, 09.02 GMT", date(2027, 1, 5)),
         ("Back January 5 AT 09.02", date(2027, 1, 5)),
+        ("Back at 09.12 January 5", date(2027, 1, 5)),
         ("Back on 09.02", date(2027, 2, 9)),
         ("Back on 09.02.2027 at 10.03 UTC", date(2027, 2, 9)),
     ],
