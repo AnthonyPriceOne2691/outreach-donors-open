@@ -23,7 +23,9 @@ from backend.features.replies.repository import ReplyRepository
 logger = logging.getLogger(__name__)
 
 _HOST = re.compile(
-    r"(?<![\w@.-])(?:[\w-]{1,63}\.)+(?:[^\W\d_]{2,63}|xn--[a-z0-9-]{2,59})(?![\w-])",
+    r"(?<![\w@.-])(?:https?://)?"
+    r"(?P<host>(?:[\w-]{1,63}\.)+(?:[^\W\d_]{2,63}|xn--[a-z0-9-]{2,59}))(?![\w-])"
+    r"(?::\d+)?(?:[/?#][^\s<>\"'|]*)?",
     re.I,
 )
 _ARTICLE = re.compile(r"\b(?:guest[ -]?post|article|post|стать\w*|пост\w*)\b", re.I)
@@ -115,7 +117,7 @@ def _priced_hosts(text: str) -> dict[str, list[str]]:
         price_first = _price_first(line, sites)
         for index, site in enumerate(sites):
             fragment = _site_fragment(line, sites, index, price_first)
-            host = _host_key(site.group())
+            host = _host_key(site["host"])
             numbers = money.numbers_in(fragment)
             if len(sites) == 1:
                 active = host
@@ -145,7 +147,10 @@ async def _donor_fragments(
 
 def _price_context(text: str, fragments: list[str] | None, price: Decimal) -> str | None:
     if fragments is None:
-        return text
+        clean = _HOST.sub(" ", text)
+        if money.appears_in(price, text) and not money.appears_in(price, clean):
+            return None
+        return clean
     matching = [part for part in fragments if money.appears_in(price, part)]
     return "\n".join(matching) or None
 
