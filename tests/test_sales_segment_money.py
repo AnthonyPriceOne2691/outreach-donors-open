@@ -230,6 +230,23 @@ async def test_paid_pages_survive_final_commit_failure(
     purchases: int,
     calls: int,
 ) -> None:
+    connection = await session.connection()
+    # Откат прохода должен сохранить внешнюю транзакцию штатной фикстуры.
+    async with AsyncSession(
+        bind=connection, join_transaction_mode="create_savepoint", expire_on_commit=False
+    ) as worker:
+        await _check_final_commit_failure(worker, monkeypatch, mode, committed, purchases, calls)
+    assert connection.in_transaction()
+
+
+async def _check_final_commit_failure(
+    session: AsyncSession,
+    monkeypatch: pytest.MonkeyPatch,
+    mode: SerpMode,
+    committed: bool,
+    purchases: int,
+    calls: int,
+) -> None:
     run = await make_run(session, await hypothesis(session))
     run.mode = JudgeMode.OFF.value
     run.depth_pages = 1
