@@ -3012,9 +3012,9 @@
       "worst": "confirmed_price:63"
     },
     "backend/features/replies/donor_card.py": {
-      "lines": 108,
-      "complexity": 4,
-      "worst": "store_price:50"
+      "lines": 178,
+      "complexity": 6,
+      "worst": "store_price:59"
     },
     "backend/features/replies/empty_reply.py": {
       "lines": 181,
@@ -3112,9 +3112,14 @@
       "worst": "compiled:456"
     },
     "backend/features/replies/pipeline.py": {
-      "lines": 498,
+      "lines": 500,
       "complexity": 9,
-      "worst": "parse:357"
+      "worst": "parse:358"
+    },
+    "backend/features/replies/price_purpose.py": {
+      "lines": 301,
+      "complexity": 9,
+      "worst": "check_purpose:277"
     },
     "backend/features/replies/quoting.py": {
       "lines": 404,
