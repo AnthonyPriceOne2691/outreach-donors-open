@@ -5,6 +5,7 @@ from __future__ import annotations
 import pytest
 from backend.config import sales as sales_cfg
 from backend.features.core.models.outreach import MessageModel
+from backend.features.letters.sending import NotReadyError
 from backend.features.sales import (
     auto_lines,
     autobuild,
@@ -71,6 +72,60 @@ async def test_stale_price_creates_shortage_and_refreshes_same_letter(
     await mail.check(session, updated)
     after = await autobuild.plan(session, jobs, now=w.NOW)
     assert (after.have, after.short, after.stale_price) == (1, 0, 0)
+
+
+@pytest.mark.parametrize(
+    ("subject_price", "body_price", "template_price", "stale"),
+    [
+        pytest.param("$25", "$35", "$35", True, id="swapped"),
+        pytest.param("$35", "$25", "$35", False, id="unchanged"),
+        pytest.param("$25", "$25", "$35", True, id="subject-only"),
+        pytest.param("", "$25", "", False, id="no-subject-price"),
+        pytest.param("", "$35", "", True, id="body-only"),
+    ],
+)
+async def test_first_letter_prices_by_field(
+    session: AsyncSession,
+    monkeypatch: pytest.MonkeyPatch,
+    subject_price: str,
+    body_price: str,
+    template_price: str,
+    stale: bool,
+) -> None:
+    """№2705. Цена каждого поля должна соответствовать тому же полю шаблона."""
+    world = await w.world(session, monkeypatch)
+    number, original = await replay._priced_first(session, world)
+    message = await session.get(MessageModel, number)
+    assert message is not None
+    assert message.subject is not None
+    assert "$25" in original
+    current = await chain.of_set(session, None, "en")
+    first = current.steps[1]
+    assert first.subject is not None
+    assert "$25" in first.body
+    template = chain_text.step_template(
+        step=1,
+        language="en",
+        subject=f"{first.subject} {template_price}".strip(),
+        body=first.body,
+    )
+    await chain.save(session, template, hypothesis_id=None, author="тест", author_id=None)
+    message.subject = f"{message.subject} {subject_price}".strip()
+    message.body = original.replace("$25", body_price)
+    await session.flush()
+
+    counted = await autobuild.queued(session)
+    if stale:
+        assert counted.ready == frozenset()
+        assert counted.redo == counted.stale_price == {number}
+        assert counted.stale == {world.hypothesis_id}
+        with pytest.raises(NotReadyError, match="старая цена"):
+            await mail.check(session, message)
+    else:
+        assert counted.ready == {number}
+        assert not counted.redo
+        assert not counted.stale_price
+        await mail.check(session, message)
 
 
 async def test_uncertain_price_follows_send_check(

@@ -7,9 +7,10 @@ from collections.abc import Mapping
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from backend.features.core.models.outreach import MessageModel
+from backend.features.letters import compose
 from backend.features.letters.chain import FIRST_STEP
 from backend.features.letters.sending import NotReadyError
-from backend.features.sales import chain, followup_texts, letter, sender
+from backend.features.sales import chain, letter, sender
 from backend.features.sales.agent import reading
 from backend.features.sales.models import SalesLeadModel, SalesThreadModel
 
@@ -34,15 +35,21 @@ def first_matches(
     current: chain.Chain,
     values: Mapping[str, str],
 ) -> bool | None:
-    """Сравниваем тему и тело без подписи с первым шагом набора переписки."""
+    """Сверяем цены темы и текста отдельно, чтобы заметить перестановку сумм.
+
+    Подтверждённое расхождение в одном поле сохраняет силу при неопределённости другого.
+    """
     step = letter.template_step(message.step)
     template = current.steps.get(step)
     if template is None:
         return None
-    reference = followup_texts.text_of(None, current, step, values)
+    reference = compose.assemble(letter.rendered(template, values), {})
     body = (message.body or "").removesuffix(f"\n\n{letter.block(signer)}")
-    text = f"{message.subject or ''}\n{body}"
-    return matches(text, f"{template.subject or ''}\n{reference}")
+    subject_match = matches(message.subject or "", reference.subject)
+    body_match = matches(body, reference.body)
+    if subject_match is False or body_match is False:
+        return False
+    return None if subject_match is None or body_match is None else True
 
 
 async def check_first(
