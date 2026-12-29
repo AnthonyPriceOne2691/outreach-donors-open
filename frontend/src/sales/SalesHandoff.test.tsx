@@ -135,7 +135,12 @@ function handed(handoff: SalesHandoff) {
   };
 }
 
-function expectStatus(container: HTMLElement, handoff: SalesHandoff, kommo: string, telegram: string) {
+function expectStatus(
+  container: HTMLElement,
+  handoff: SalesHandoff,
+  kommo: string,
+  telegram: string,
+) {
   const status = within(container);
   expect(status.getByText(`Передача записана ${formatDateTime(handoff.at)}`)).toBeInTheDocument();
   expect(status.getByText(kommo)).toBeInTheDocument();

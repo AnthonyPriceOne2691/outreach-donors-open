@@ -3502,9 +3502,9 @@
       "worst": "_clean_batch:328"
     },
     "backend/features/sales/close_manual.py": {
-      "lines": 158,
-      "complexity": 8,
-      "worst": "close:70"
+      "lines": 186,
+      "complexity": 12,
+      "worst": "close:71"
     },
     "backend/features/sales/columns.py": {
       "lines": 80,
@@ -3982,9 +3982,9 @@
       "worst": "falls_back:39"
     },
     "backend/features/sales/resume_day.py": {
-      "lines": 325,
-      "complexity": 9,
-      "worst": "_schedule:262"
+      "lines": 363,
+      "complexity": 11,
+      "worst": "_first_order:179"
     },
     "backend/features/sales/resume_queue.py": {
       "lines": 215,
