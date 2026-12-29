@@ -36,7 +36,7 @@
 import { Alert, Group, SegmentedControl, Stack, Text } from '@mantine/core';
 import { useMediaQuery } from '@mantine/hooks';
 import { keepPreviousData, useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 
 import { refusalOf } from '../api/client';
 import { InfoHint } from '../components/InfoHint';
@@ -170,10 +170,16 @@ const EMPTY: Record<SiteTab, string> = {
  * месте прежней, отчёт прогона перечитывается (плитки и «На проверку N»); отказ сервера возвращает
  * строку, какой она была, — с её кнопками.
  */
-function useDecisions(shape: string) {
+function useDecisions(run: number) {
   const client = useQueryClient();
   const [held, setHeld] = useState<Record<number, Held>>({});
-  useEffect(() => setHeld({}), [shape]);
+  const mounted = useRef(false);
+  useLayoutEffect(() => {
+    mounted.current = true;
+    return () => {
+      mounted.current = false;
+    };
+  }, []);
   const act = useMutation({
     mutationFn: ({ site, action }: { site: SegmentSite; action: SiteAction }) =>
       action === 'undo' ? undoDecision(site.id) : decideSite(site.id, action === 'accept'),
@@ -188,6 +194,14 @@ function useDecisions(shape: string) {
     },
     onError: (_failure, { site }) =>
       setHeld((was) => ({ ...was, [site.id]: { site, doing: null } })),
+    onSettled: () => {
+      // Пока вид открыт, строку удерживаем на месте. После ухода перечитываем даже при
+      // конфликте: решение мог принять другой человек. При возврате нужен список сервера.
+      void client.invalidateQueries({
+        queryKey: [...SITES_QUERY_KEY, run],
+        refetchType: mounted.current ? 'none' : 'active',
+      });
+    },
   });
   return { held, act };
 }
@@ -238,16 +252,21 @@ function usePageBack(
   }, [beyond, go, last]);
 }
 
-function Sites({ detail, view, go }: { detail: SegmentRunDetail; view: SitesView; go: SitesGo }) {
-  const run = detail.run.id;
+interface SitesProps {
+  run: SegmentRunRow;
+  view: SitesView;
+  go: SitesGo;
+}
+
+export function Sites({ run: current, view, go }: SitesProps) {
+  const run = current.id;
   const query: SitesQuery = { tab: view.tab, decider: view.decider, page: view.page };
   const sites = useQuery({
     queryKey: [...SITES_QUERY_KEY, run, query.tab, query.decider, query.page],
     queryFn: () => readSites(run, query),
     placeholderData: keepPreviousData,
-    refetchInterval: sitesPoll(detail.run),
+    refetchInterval: sitesPoll(current),
   });
-  const { held, act } = useDecisions(`${run}/${query.tab}/${query.decider ?? ''}/${query.page}`);
   const page = sites.data;
   usePageBack(page, sites.isPlaceholderData, view, go);
   if (page === undefined) {
@@ -261,13 +280,34 @@ function Sites({ detail, view, go }: { detail: SegmentRunDetail; view: SitesView
       </Text>
     );
   }
-  const rows = rowsOf(page, sites.isPlaceholderData ? {} : held);
+  // Запрос сохраняет предыдущие данные при переходе. Решения и ошибки принадлежат
+  // только этому открытию вида, даже если человек успел уйти и вернуться до ответа.
+  return (
+    <SitesBody
+      key={`${run}/${query.tab}/${query.decider ?? ''}/${query.page}`}
+      run={current}
+      view={view}
+      go={go}
+      page={page}
+      stale={sites.isPlaceholderData}
+    />
+  );
+}
+
+interface SitesBodyProps extends SitesProps {
+  page: SegmentSitesPage;
+  stale: boolean;
+}
+
+function SitesBody({ run, view, go, page, stale }: SitesBodyProps) {
+  const { held, act } = useDecisions(run.id);
+  const rows = rowsOf(page, stale ? {} : held);
   const empty = page.total === 0 && rows.length === 0;
   return (
     <Stack gap="sm">
       <Tabs
         counts={countsOf(page, held)}
-        mode={detail.run.mode}
+        mode={run.mode}
         tab={view.tab}
         onTab={(tab) => go({ tab, decider: null, page: 1 })}
       />
@@ -288,7 +328,7 @@ function Sites({ detail, view, go }: { detail: SegmentRunDetail; view: SitesView
           decider={view.decider}
           onDecider={(decider: SiteDecider | null) => go({ decider, page: 1 })}
           held={held}
-          stale={sites.isPlaceholderData}
+          stale={stale}
           onAct={(site, action) => act.mutate({ site, action })}
         />
       )}
@@ -350,7 +390,7 @@ export function SegmentSitesWindow({ detail, sites, rejudge }: WindowProps) {
           view={rejudge.view}
           onChanged={() => go({ tab: 'changed', decider: null, page: 1 })}
         />
-        <Sites detail={detail} view={view.open ? view : shut} go={go} />
+        <Sites run={detail.run} view={view.open ? view : shut} go={go} />
       </Stack>
     </ReportWindow>
   );
