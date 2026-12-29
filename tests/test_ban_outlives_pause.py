@@ -91,8 +91,10 @@ async def test_unsubscribe_outlives_pause_at_build(
     await _build(session)
     built = await session.scalars(select(MessageModel.domain_id))
     assert built.all() == [other.id]
-    assert first is not None and first.first_time
-    assert again is not None and not again.first_time
+    assert first is not None
+    assert first.first_time
+    assert again is not None
+    assert not again.first_time
     await _assert_held(session, domain.id)
     rows = await session.scalars(
         select(SuppressionModel).where(SuppressionModel.domain_id == domain.id)
