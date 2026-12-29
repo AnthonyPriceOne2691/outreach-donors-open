@@ -61,13 +61,18 @@ def _named(channels: Iterable[str]) -> str:
 
 def foreign_numbers(draft: str, *, incoming: str, known: Iterable[str]) -> list[str]:
     """Числа черновика не из базы и не из письма собеседника; суммы — не из базы."""
-    base = "\n".join(known)
-    allowed = reading.numbers_in(base) | reading.numbers_in(incoming)
-    priced = reading.amounts_in(base)
+    records = tuple(known)
+    allowed = reading.numbers_in("\n".join(records)) | reading.numbers_in(incoming)
+    priced = {pair for record in records for pair in reading.prices_in(record)}
+    prices = reading.prices_in(draft)
     amounts = reading.amounts_in(draft)
+    # Совпадение одной цены не разрешает ту же сумму в другой валюте.
+    foreign = {value for value, _ in prices - priced}
+    # Сумму без надёжно распознанной валюты нельзя подтвердить одним числом.
+    foreign |= amounts - {value for value, _ in prices}
     found = []
-    for value in sorted(reading.numbers_in(draft)):
-        if value in amounts and value not in priced:
+    for value in sorted(reading.numbers_in(draft) | foreign):
+        if value in foreign:
             found.append(
                 f"сумма {value:f} не из базы — суммы называем только из базы знаний, даже если "
                 "собеседник назвал свою: уберите её или возьмите из фактов"

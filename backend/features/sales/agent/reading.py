@@ -128,3 +128,44 @@ def numbers_in(text: str) -> set[Decimal]:
 def amounts_in(text: str) -> set[Decimal]:
     """Денежные суммы текста — числа с валютой рядом, без ссылок и адресов."""
     return money.amounts_in(without_links(text))
+
+
+# Границы чисел нужны для привязки валюты к конкретной цене. Значения чисел
+# и валют определяет общий разбор ответов. Перенос строки разделяет факты.
+_PRICE_PART = re.compile(
+    r"\d+(?:[.,]\d+|(?:[ \u00a0\u202f]+|['\u2019])\d{3}(?!\d))*"
+    r"|[^\W\d_]+(?:['\u2018\u2019`][^\W\d_]+)?(?:[$£/]|\.)?"
+    r"|[^\w\s]"
+)
+
+
+def _price_pair(left: str, right: str) -> set[tuple[Decimal, str]]:
+    """Соседние число и валюта в порядке, в котором они написаны."""
+    if left[0].isdigit() == right[0].isdigit():
+        return set()
+    marker = right if left[0].isdigit() else left
+    values = money.amounts_in(f"{left} {right}")
+    if not values:
+        return set()
+    currency = money.normalize_currency(marker)
+    if not currency:
+        return set()
+    return {(value, currency) for value in values}
+
+
+def _line_prices(line: str) -> set[tuple[Decimal, str]]:
+    """Каждый знак валюты относится к одной цене, включая «€100 $200»."""
+    parts = _PRICE_PART.findall(line)
+    prices: set[tuple[Decimal, str]] = set()
+    index = 0
+    while index + 1 < len(parts):
+        pair = _price_pair(parts[index], parts[index + 1])
+        prices.update(pair)
+        index += 2 if pair else 1
+    return prices
+
+
+def prices_in(text: str) -> set[tuple[Decimal, str]]:
+    """Пары суммы и валюты без ссылок, адресов и склеивания соседних строк."""
+    plain = _LINK.sub("\n", text)
+    return {pair for line in plain.splitlines() for pair in _line_prices(line)}
