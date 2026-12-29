@@ -76,10 +76,14 @@ def test_ordinary_message_passes_the_entry_check(letter: str) -> None:
 @pytest.mark.usefixtures("sales_on")
 @pytest.mark.parametrize("letter", COMMANDS)
 async def test_negative_command_escalates_before_any_model(
-    session: AsyncSession, llm: Plug, letter: str
+    session: AsyncSession,
+    llm: Plug,
+    letter: str,
 ) -> None:
     reply_id = await lead_replied(session)
-    await session.execute(update(ReplyModel).where(ReplyModel.id == reply_id).values(raw_body=letter))
+    await session.execute(
+        update(ReplyModel).where(ReplyModel.id == reply_id).values(raw_body=letter)
+    )
     model = llm(situation=[INFORM], judge=[ALLOW])
     writer = Writer(GOOD)
 
@@ -95,12 +99,16 @@ async def test_negative_command_escalates_before_any_model(
 
 
 async def test_earlier_negative_command_stops_classification(
-    session: AsyncSession, llm: Plug
+    session: AsyncSession,
+    llm: Plug,
 ) -> None:
     await world(session)
     model = llm(situation=[INFORM])
     conversation = talk(
-        (True, OFFER), (False, COMMANDS[0]), (True, OFFER), (False, "Сколько стоит аудит?")
+        (True, OFFER),
+        (False, COMMANDS[0]),
+        (True, OFFER),
+        (False, "Сколько стоит аудит?"),
     )
 
     found = await brief.brief(session, conversation)
