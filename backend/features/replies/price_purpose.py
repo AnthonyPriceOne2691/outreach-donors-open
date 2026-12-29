@@ -81,8 +81,10 @@ def _site_fragment(
     return line[site.end() : end]
 
 
-def _continues_price(line: str) -> bool:
-    """Продолжение прайса содержит сумму или явно обозначенный вариант цены."""
+def _continues_price(line: str, *, allow_bare: bool) -> bool:
+    """Отдельное число допустимо сразу после строки с сайтом без цены."""
+    if allow_bare and money._NUMBER.fullmatch(line.strip()):
+        return bool(money.numbers_in(line))
     if money.amounts_in(line):
         return True
     label = re.search(
@@ -97,23 +99,28 @@ def _priced_hosts(text: str) -> dict[str, list[str]]:
     """Продолжение прайса допустимо только после строки с единственным сайтом."""
     result: dict[str, list[str]] = {}
     active: str | None = None
+    allow_bare = False
     for raw_line in text.splitlines():
         sites = list(_HOST.finditer(raw_line))
         line = _without_durations(raw_line)
         if not sites:
-            if active is not None and _continues_price(line):
+            if active is not None and _continues_price(line, allow_bare=allow_bare):
                 result.setdefault(active, []).append(line)
             else:
                 active = None
+            allow_bare = False
             continue
         active = None
+        allow_bare = False
         price_first = _price_first(line, sites)
         for index, site in enumerate(sites):
             fragment = _site_fragment(line, sites, index, price_first)
             host = _host_key(site.group())
+            numbers = money.numbers_in(fragment)
             if len(sites) == 1:
                 active = host
-            if money.numbers_in(fragment):
+                allow_bare = not numbers
+            if numbers:
                 result.setdefault(host, []).append(fragment)
     return result
 
