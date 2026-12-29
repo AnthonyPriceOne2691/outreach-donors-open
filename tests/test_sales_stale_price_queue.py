@@ -27,6 +27,7 @@ async def test_stale_price_creates_shortage_and_refreshes_same_letter(
     await replay._price(session, 35)
     found = await autobuild.plan(session, jobs, now=w.NOW)
     assert (found.need, found.have, found.short) == (1, 0, 1)
+    assert found.stale_price == 1
     assert found.hypothesis_id == world.hypothesis_id
     counted = await autobuild.queued(session)
     assert counted.ready == frozenset()
@@ -67,7 +68,10 @@ async def test_uncertain_price_follows_send_check(
     world = await w.world(session, monkeypatch)
     number, _ = await replay._priced_first(session, world)
     template = chain_text.step_template(
-        step=1, language="en", subject=w.SUBJECT, body=w.FIRST_BODY
+        step=1,
+        language="en",
+        subject=w.SUBJECT,
+        body=w.FIRST_BODY,
     )
     await chain.save(session, template, hypothesis_id=None, author="тест", author_id=None)
     await session.flush()

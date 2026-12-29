@@ -110,11 +110,11 @@ from backend.features.sales import (
     chain,
     connection,
     letter,
-    letter_price,
     queue_plan,
     sender,
 )
 from backend.features.sales.autobuild_alarm import Outcome, Watch
+from backend.features.sales.autobuild_ready import Queued, old_price
 from backend.features.sales.autobuild_rest import EMPTY, rested_empty, streak_stopped
 from backend.features.sales.job_holder import holder
 from backend.features.sales.lead_edit import edited
@@ -194,40 +194,10 @@ async def needed(session: AsyncSession, now: datetime) -> tuple[date, int]:
     return day, found.days[0].letters
 
 
-@dataclass(frozen=True, slots=True)
-class Queued:
-    """Первые письма продаж в очереди глазами отправки: какие уйдут как есть и какие сборка
-    соберёт заново. Тем же счётом строка автоотправки узнаёт, что не уйдёт ни одно письмо окна
-    (`auto_lines.autosend_line`)."""
-
-    #: Письма, которые уйдут как есть.
-    ready: frozenset[int] = frozenset()
-    #: Письма с прежней подписью, адресом, ценой или данными лида — к пересборке.
-    redo: frozenset[int] = frozenset()
-    #: Гипотезы этих писем.
-    stale: frozenset[int] = frozenset()
-    #: Письма лидов, чей адрес не проверен по-настоящему, не подтверждён или accept_all закрытой
-    #: гипотезы: не уйдут, и пересборка не поможет — лида решит очистка или порог
-    #: (`accept_all.first_letter`).
-    held: frozenset[int] = frozenset()
-    #: Без пояса получателя письмо ждёт определения пояса, пересборка его не даст.
-    zoneless: frozenset[int] = frozenset()
-    #: Часть redo, которую отправка остановит из-за старой цены.
-    stale_price: frozenset[int] = frozenset()
-
-    @property
-    def going(self) -> int:
-        return len(self.ready)
-
-
 async def queued(session: AsyncSession) -> Queued:
-    """Первые письма продаж в очереди: уйдут как есть — в счёт; собраны с прежними подписью и
-    адресом или до правки лида (`letter.problem`, `lead_edit.edited` — отказ отправки) — гипотеза
-    к сборке; адрес лида не проверен по-настоящему, не подтверждён или accept_all закрытой гипотезы
-    (`accept_all.first_letter`) — отдельно, без сборки. Пояс получателя неизвестен — письмо ждёт
-    отдельно до определения пояса (`window.zone_of`), вне рабочего окна известного пояса письмо
-    остаётся в счёте. Лид снят или в «кому не пишем» (`not_writing.py`) — письмо не учитывается.
-    Адрес — раньше правки, как у отправки (`mail._first_problem`)."""
+    """Готовность первых писем по правилам отправки. Адрес проверяется до правок лида.
+    Неизвестный пояс и удержанный адрес требуют ожидания. Устаревшие подпись, данные лида
+    или подтверждённая старая цена требуют штатной пересборки того же письма."""
     found = await sender.read(session)
     rows = await session.execute(
         select(MessageModel, SalesLeadModel, DomainModel.host, SalesThreadModel)
@@ -255,7 +225,7 @@ async def queued(session: AsyncSession) -> Queued:
             zoneless.add(message.id)
         elif _needs_rebuild(message, lead, signer):
             redo[message.id] = lead.hypothesis_id
-        elif await _old_price(session, chains, message, lead, host, link, signer):
+        elif await old_price(session, chains, message, lead, host, link, signer):
             prices.add(message.id)
             redo[message.id] = lead.hypothesis_id
         else:
@@ -268,25 +238,6 @@ async def queued(session: AsyncSession) -> Queued:
         zoneless=frozenset(zoneless),
         stale_price=frozenset(prices),
     )
-
-
-async def _old_price(
-    session: AsyncSession,
-    chains: dict[tuple[int | None, str], chain.Chain],
-    message: MessageModel,
-    lead: SalesLeadModel,
-    host: str,
-    link: SalesThreadModel,
-    signer: sender.Sender,
-) -> bool:
-    """Правило отправки для первого письма. Цепочка читается один раз на набор и язык."""
-    if message.answers_reply_id is not None:
-        return False
-    key = (link.chain_hypothesis_id, link.language)
-    if key not in chains:
-        chains[key] = await chain.of_set(session, *key)
-    values = letter.values_of(lead, host)
-    return letter_price.first_matches(message, signer, chains[key], values) is False
 
 
 def _needs_rebuild(message: MessageModel, lead: SalesLeadModel, signer: sender.Sender) -> bool:
