@@ -2442,9 +2442,9 @@
       "worst": "finish:37"
     },
     "backend/features/letters/followup_claim.py": {
-      "lines": 125,
-      "complexity": 4,
-      "worst": "claim:65"
+      "lines": 137,
+      "complexity": 5,
+      "worst": "claim:67"
     },
     "backend/features/letters/followup_pace.py": {
       "lines": 98,
@@ -2472,9 +2472,9 @@
       "worst": "_policy_hours:95"
     },
     "backend/features/letters/followups.py": {
-      "lines": 480,
+      "lines": 496,
       "complexity": 10,
-      "worst": "_deliver:416"
+      "worst": "_deliver:432"
     },
     "backend/features/letters/forecast.py": {
       "lines": 416,
@@ -3167,7 +3167,7 @@
       "worst": "price_confirmable:29"
     },
     "backend/features/replies/ticket_phrases.py": {
-      "lines": 476,
+      "lines": 477,
       "complexity": 1,
       "worst": "_either_order:356"
     },
@@ -3177,7 +3177,7 @@
       "worst": "explain:219"
     },
     "backend/features/replies/unsubscribe_request.py": {
-      "lines": 90,
+      "lines": 92,
       "complexity": 7,
       "worst": "_direct_request:53"
     },

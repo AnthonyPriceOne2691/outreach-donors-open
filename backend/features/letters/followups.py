@@ -342,7 +342,7 @@ DEFERRED = 1000
 
 async def _followup_policies(
     session: AsyncSession,
-) -> tuple[dict[Stage, stages.MailPolicy], bool]:
+) -> tuple[dict[Stage, stages.MailPolicy], tuple[Stage, ...], bool]:
     """Явный отказ сохраняет сроки. Сбой подключённого модуля требует отсрочки."""
     broken = False
     what = "Правила добивок"
@@ -355,7 +355,8 @@ async def _followup_policies(
         except SalesNotConnectedError as exc:
             broken = exc.__cause__ is not None
             logger.warning("добивки: политика продаж недоступна — %s", exc)
-    return policies, broken
+    sales = (Stage.SALES,) if Stage.SALES in policies or broken else ()
+    return policies, sales, broken
 
 
 async def send_due(
@@ -374,8 +375,7 @@ async def send_due(
     потолки ящика) в него не идут — до `deferred` за проход: 17.11.2026 добивки вне окна шли малыми
     порциями в минуту, и сторож назвал ящики молчащими. С ящика — не больше добивки за проход
     и пауза `gaps` после его последнего письма (по умолчанию — из настроек, `followup_pace.py`)."""
-    policies, broken = await _followup_policies(session)
-    sales = (Stage.SALES,) if Stage.SALES in policies or broken else ()
+    policies, sales, broken = await _followup_policies(session)
     moment = now or datetime.now(UTC)
     rest = await followup_pace.Rest.load(session, moment, gaps, policies=policies)
     chain = Chain(session, now=now, extra=sales, rest=rest)
