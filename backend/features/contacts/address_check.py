@@ -42,8 +42,8 @@
 до запросов пачки; параллельная очистка продаж может перебрать не больше своей пачки. Расход —
 строкой журнала `contacts_verify` на этап адресата, единица — проверка (полкредита учётки).
 
-**Вердикт — чекпоинт.** Отметка и строка расхода ложатся одной фиксацией сразу после ответов
-пачки: оборванная сборка не спрашивает адрес второй раз и не пишет расход дважды.
+**Учёт проверки.** Каждый оплаченный ответ фиксируется отдельной транзакцией до записи
+отметок. Параллельная сборка ждёт освобождения строк адресов и перечитывает их отметки.
 """
 
 from __future__ import annotations
@@ -244,13 +244,18 @@ class Checker:
         self.stopped: str | None = None
 
     async def check(self, contact_ids: Sequence[int]) -> dict[int, Checked]:
-        """Исход по каждому адресу пачки. Запросы к Hunter идут разом, отметки и расход
-        пишутся после них по одному и фиксируются: вердикт пачки не теряется."""
+        """Проверить адреса параллельно, фиксируя расход по мере получения ответов."""
         moment = self._now or datetime.now(UTC)
         # Один номер занимает одно место в лимите. Приоритет задаёт первое появление.
         unique_ids = list(dict.fromkeys(contact_ids))
+        # Одинаковый порядок захвата для пересекающихся пачек. После ожидания нужна
+        # свежая отметка из базы, даже если объект уже загружен в сессию сборщика.
         rows = await self._session.scalars(
-            select(ContactModel).where(ContactModel.id.in_(unique_ids))
+            select(ContactModel)
+            .where(ContactModel.id.in_(unique_ids))
+            .order_by(ContactModel.id)
+            .with_for_update()
+            .execution_options(populate_existing=True)
         )
         contacts = {contact.id: contact for contact in rows}
         done: dict[int, Checked] = {}
@@ -263,27 +268,19 @@ class Checker:
             elif known is not None:
                 done[contact_id] = Checked(known, DELETED if contact is None else "")
         allowed = await self._allowed(asking, done, moment)
+        ledger_lock = asyncio.Lock()
         answers = await asyncio.gather(
-            *(self._verifier.verify(contact.email) for contact in allowed),
+            *(self._verify(contact.email, ledger_lock) for contact in allowed),
             return_exceptions=True,
         )
         failure: BaseException | None = None
         for contact, answer in zip(allowed, answers, strict=True):
             if isinstance(answer, Verdict):
-                usage.record(
-                    self._session, operation=OPERATION, units=answer.units, stage=self._stage
-                )
                 done[contact.id] = await self._marked(contact, answer.status, answer.score, moment)
             elif isinstance(answer, ProviderDomainRefusedError):
                 # Не про ящик: сервис не работает с доменом — проверить нельзя, единицы нет.
                 done[contact.id] = await self._marked(contact, UNKNOWN, None, moment)
             elif isinstance(answer, ProviderError):
-                if isinstance(answer, ProviderLostError):
-                    # Вердикт потерян, а проверку могли списать: единица — оценкой, иначе
-                    # месячный потолок проверок её не увидит (30.11.2026).
-                    usage.record(
-                        self._session, operation=OPERATION, units=1, stage=self._stage
-                    ).state = USAGE_ESTIMATED
                 done[contact.id] = self._refused(contact, answer)
             else:
                 failure = failure or answer
@@ -292,6 +289,31 @@ class Checker:
         if failure is not None:
             raise failure
         return done
+
+    async def _verify(self, email: str, ledger_lock: asyncio.Lock) -> Verdict:
+        """Записать расход до возврата ответа, не ожидая остальных адресов пачки."""
+        try:
+            answer = await self._verifier.verify(email)
+        except ProviderLostError:
+            await self._record(1, ledger_lock, estimated=True)
+            raise
+        await self._record(answer.units, ledger_lock)
+        return answer
+
+    async def _record(
+        self, units: int, ledger_lock: asyncio.Lock, *, estimated: bool = False
+    ) -> None:
+        """Сессия учёта не фиксирует изменения контактов вызывающего кода."""
+        # При внешней транзакции стенда сессии разделяют соединение. Запись
+        # выполняем по одной, не разделяя AsyncSession между задачами.
+        async with ledger_lock:
+            async with AsyncSession(
+                bind=self._session.bind, join_transaction_mode="create_savepoint"
+            ) as ledger:
+                entry = usage.record(ledger, operation=OPERATION, units=units, stage=self._stage)
+                if estimated:
+                    entry.state = USAGE_ESTIMATED
+                await ledger.commit()
 
     async def _allowed(
         self, asking: list[ContactModel], done: dict[int, Checked], moment: datetime
