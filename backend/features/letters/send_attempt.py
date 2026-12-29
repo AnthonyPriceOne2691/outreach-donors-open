@@ -54,12 +54,29 @@ async def requeue(
     session: AsyncSession,
     message: MessageModel,
     before: tuple[int | None, str | None],
+    internet_message_id: str,
 ) -> None:
-    """Вернуть письмо в очередь после подтверждённого отказа транспорта.
+    """Вернуть в очередь только попытку, которой отказала почта.
 
-    Прежняя попытка могла уйти с другого ящика. Её идентификатор нужен
-    для обработки запоздалого события платформы (`unknown_outcome.py`).
+    Пока ждали отказа, событие могло подтвердить отправку или письмо могла
+    захватить другая попытка. Её отличает новый Message-ID даже при том же
+    ящике. Прежние реквизиты нужны для запоздалого события платформы.
     """
-    message.status = MessageStatus.QUEUED
-    message.sender_id, message.internet_message_id = before
+    returned = await session.execute(
+        update(MessageModel)
+        .where(
+            MessageModel.id == message.id,
+            MessageModel.status == MessageStatus.SENDING,
+            MessageModel.internet_message_id == internet_message_id,
+        )
+        .values(
+            status=MessageStatus.QUEUED,
+            sender_id=before[0],
+            internet_message_id=before[1],
+        )
+        .returning(MessageModel.id)
+        .execution_options(synchronize_session="fetch")
+    )
+    if returned.first() is None:
+        await session.refresh(message)
     await session.commit()

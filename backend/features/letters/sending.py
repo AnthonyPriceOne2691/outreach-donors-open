@@ -401,7 +401,7 @@ class Sending:
         *,
         in_reply_to: str | None = None,
     ) -> str:
-        """Отдать письмо почте. Отказ возвращает письмо в очередь."""
+        """Отдать письмо почте. Отказ возвращает в очередь только свою попытку."""
         outgoing = Outgoing(
             message_id=target.message.id,
             to=target.email,
@@ -420,7 +420,7 @@ class Sending:
         try:
             return await transport.send(outgoing)
         except TransportError as exc:
-            await send_attempt.requeue(self._session, target.message, target.before)
+            await send_attempt.requeue(self._session, target.message, target.before, own.message_id)
             raise SendError(str(exc)) from exc
         except Exception:
             # Связь оборвалась: ушло или нет — неизвестно. Письмо остаётся
