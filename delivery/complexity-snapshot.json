@@ -3577,9 +3577,9 @@
       "worst": "_by_name:351"
     },
     "backend/features/sales/handoff.py": {
-      "lines": 493,
+      "lines": 486,
       "complexity": 9,
-      "worst": "lead_of:191"
+      "worst": "lead_of:173"
     },
     "backend/features/sales/handoff_card.py": {
       "lines": 199,
@@ -4297,9 +4297,9 @@
       "worst": "_problems:320"
     },
     "backend/features/sales/weekly_counts.py": {
-      "lines": 327,
+      "lines": 335,
       "complexity": 9,
-      "worst": "dialogs:157"
+      "worst": "dialogs:165"
     },
     "backend/features/sales/weekly_jobs.py": {
       "lines": 237,

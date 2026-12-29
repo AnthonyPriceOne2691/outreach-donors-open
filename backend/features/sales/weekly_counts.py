@@ -96,11 +96,19 @@ def kind_of(rule: ReplyKind, snapshot: Mapping[str, Any] | None) -> str | None:
 
 
 async def replies(session: AsyncSession, period: Period) -> dict[int, Counter[str]]:
-    """Ответы лидов, пришедшие в период, — по гипотезам и видам (`kind_of`)."""
+    """Ответы за период по гипотезам и видам (`kind_of`).
+
+    У старого диалога без явной связи лида определяет зарегистрированная передача.
+    Обе связи уникальны по диалогу, поэтому каждый ответ даёт одну строку даже при
+    наличии обеих связей. По адресу или домену отчёт лида не подбирает.
+    """
+    lead_id = func.coalesce(SalesThreadModel.lead_id, SalesHandoffModel.lead_id)
     rows = await session.execute(
         select(SalesLeadModel.hypothesis_id, ReplyModel.kind, ReplyModel.model_parse)
-        .join(SalesThreadModel, SalesThreadModel.thread_id == ReplyModel.thread_id)
-        .join(SalesLeadModel, SalesLeadModel.id == SalesThreadModel.lead_id)
+        .select_from(ReplyModel)
+        .outerjoin(SalesThreadModel, SalesThreadModel.thread_id == ReplyModel.thread_id)
+        .outerjoin(SalesHandoffModel, SalesHandoffModel.thread_id == ReplyModel.thread_id)
+        .join(SalesLeadModel, SalesLeadModel.id == lead_id)
         .where(period.holds(ReplyModel.created_at))
     )
     found: dict[int, Counter[str]] = {}

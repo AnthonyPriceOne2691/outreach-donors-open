@@ -12,6 +12,8 @@ from datetime import date, datetime
 from typing import Any
 from zoneinfo import ZoneInfo
 
+import pytest
+from backend.config import sales as cfg
 from backend.features.core import usage
 from backend.features.core.domain import MessageStatus, ReplyKind, SenderStatus, Stage
 from backend.features.core.models.domain import DomainModel
@@ -21,17 +23,20 @@ from backend.features.core.models.outreach import (
     SenderHealthModel,
     SenderModel,
     SendingDomainModel,
+    ThreadModel,
 )
-from backend.features.sales import weekly, weekly_counts, weekly_text
+from backend.features.sales import handoff, weekly, weekly_counts, weekly_text
 from backend.features.sales.models import (
     LeadSource,
     LeadStatus,
     SalesHandoffModel,
     SalesLeadModel,
+    SalesThreadModel,
 )
 from backend.features.sales.weekly import Week
 from sqlalchemy.ext.asyncio import AsyncSession
 from tests.test_sales_funnel_rows import Lead, Rows
+from tests.test_sales_handoff_rows import sales_dialog
 
 #: Москва — своим поясом, а не поясом кода: мутант «неделя по UTC» сдвинул бы и данные теста.
 MSK = ZoneInfo("Europe/Moscow")
@@ -198,6 +203,109 @@ class WeekRows:
     ) -> None:
         self.session.add(SenderHealthModel(sender_id=box.id, kind=kind, at=at, detail=detail))
         await self.session.flush()
+
+
+async def test_weekly_legacy_reply_uses_saved_handoff(
+    session: AsyncSession, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Старый диалог получает гипотезу после передачи, неделя определяется ответом."""
+    monkeypatch.setattr(cfg, "ENABLED", True)
+    dialog = await sales_dialog(session)
+    dialog.reply.created_at = msk(7, 23, 59)
+    dialog.reply.model_parse = SETTLED
+    await session.flush()
+    assert await session.get(SalesThreadModel, dialog.thread.id) is None
+    assert await weekly_counts.replies(session, WEEK.period) == {}
+
+    queued: list[int] = []
+    transfer = await handoff.start(session, dialog.thread.id, enqueue=queued.append)
+    assert queued == [transfer.id]
+    assert transfer.lead_id == dialog.lead.id
+    transfer.created_at = msk(8, 0)
+    await session.flush()
+
+    report = await weekly.build(session, WEEK, now=BUILT)
+    numbers = {row.hypothesis_id: row.numbers for row in report.rows}
+    assert numbers[dialog.lead.hypothesis_id].replies["question"] == 1
+    assert report.total.answers == 1
+    assert report.total.handed == 0
+    assert await weekly_counts.replies(session, WEEK.next.period) == {}
+
+
+async def test_weekly_linked_reply_is_counted_once_with_or_without_handoff(
+    session: AsyncSession,
+) -> None:
+    rows = WeekRows(session)
+    hypothesis = await rows.hypothesis("Обычный диалог")
+    lead = await rows.lead(hypothesis, "lead@linked.example.test", at=msk(1))
+    await rows.reply(lead, ReplyKind.HUMAN, at=msk(2), snapshot=SETTLED)
+    expected = {hypothesis: {"question": 1}}
+    assert await weekly_counts.replies(session, WEEK.period) == expected
+    await rows.hand_off(lead, at=msk(3))
+    assert await weekly_counts.replies(session, WEEK.period) == expected
+
+
+async def test_weekly_legacy_and_linked_threads_of_one_lead(session: AsyncSession) -> None:
+    """Каждый из двух ответов одного лида учитывается ровно один раз."""
+    dialog = await sales_dialog(session)
+    dialog.reply.created_at = msk(2)
+    dialog.reply.model_parse = SETTLED
+    session.add(
+        SalesHandoffModel(thread_id=dialog.thread.id, lead_id=dialog.lead.id, created_at=msk(3))
+    )
+    thread = ThreadModel(domain_id=dialog.lead.domain_id, campaign_id=dialog.thread.campaign_id)
+    session.add(thread)
+    await session.flush()
+    session.add(
+        SalesThreadModel(
+            thread_id=thread.id,
+            lead_id=dialog.lead.id,
+            language="ru",
+            chain_version="weekly-test",
+        )
+    )
+    session.add(
+        ReplyModel(
+            thread_id=thread.id,
+            kind=ReplyKind.HUMAN,
+            raw_body="Другой ответ.",
+            from_email=dialog.lead.email,
+            subject="Вопрос",
+            created_at=msk(4),
+        )
+    )
+    await session.flush()
+    counts = await weekly_counts.replies(session, WEEK.period)
+    assert counts == {dialog.lead.hypothesis_id: {"question": 1, weekly_counts.UNPARSED: 1}}
+    report = await weekly.build(session, WEEK, now=BUILT)
+    assert report.total.answers == 2
+
+
+async def test_weekly_ambiguous_contact_has_no_inferred_hypothesis(
+    session: AsyncSession, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(cfg, "ENABLED", True)
+    dialog = await sales_dialog(session)
+    dialog.reply.created_at = msk(2)
+    other = await WeekRows(session).hypothesis("Другой возможный лид")
+    session.add(
+        SalesLeadModel(
+            hypothesis_id=other,
+            domain_id=dialog.lead.domain_id,
+            contact_id=dialog.contact.id,
+            email=dialog.lead.email,
+            source=LeadSource.IMPORT,
+            status=LeadStatus.READY,
+        )
+    )
+    await session.flush()
+    queued: list[int] = []
+    with pytest.raises(handoff.HandoffError, match="лидов продаж несколько"):
+        await handoff.start(session, dialog.thread.id, enqueue=queued.append)
+    assert queued == []
+    assert await weekly_counts.replies(session, WEEK.period) == {}
+    report = await weekly.build(session, WEEK, now=BUILT)
+    assert report.total.answers == 0
 
 
 async def test_weekly_expense_requires_reply_usage(session: AsyncSession) -> None:
