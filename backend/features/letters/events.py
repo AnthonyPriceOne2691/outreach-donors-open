@@ -53,6 +53,9 @@
 адрес жалобщика для всех направлений и компанию — для продаж (`optout.complained`), а доноров
 и рекламодателей того же сайта не трогает.
 
+**Отписка через почтовую платформу** закрывает адрес получателя бессрочно на всех
+сайтах. Событие повторной подписки само по себе запись стоп-листа не снимает.
+
 **Молчание DNS получателя адрес не хоронит** (02.11.2026, `delivery_trouble.py`): платформа
 бывает называет его и обычным отказом, а адрес тут ни при чём — хостинг получателя лёг.
 
@@ -90,6 +93,7 @@ logger = logging.getLogger(__name__)
 #: слать (адрес в её собственном стоп-листе), «blocked» — принимающий
 #: сервер отказал; для нас все три означают «письмо не дошло».
 BOUNCE_EVENTS = frozenset({"bounce", "dropped", "blocked"})
+UNSUBSCRIBE_EVENTS = frozenset({"unsubscribe", "group_unsubscribe"})
 
 #: События, которые платформа шлёт только о принятом письме: всё, что она
 #: делает с письмом, начинается с приёма. Незнакомое событие не доказывает
@@ -101,8 +105,7 @@ PROVES_ACCEPTED = BOUNCE_EVENTS | {
     "open",
     "click",
     "spamreport",
-    "unsubscribe",
-    "group_unsubscribe",
+    *UNSUBSCRIBE_EVENTS,
     "group_resubscribe",
 }
 
@@ -336,6 +339,10 @@ async def _apply_one(
 
     if event.kind in BOUNCE_EVENTS:
         await _bounced(session, message, event, report)
+        return
+
+    if event.kind in UNSUBSCRIBE_EVENTS:
+        await optout.unsubscribe_event(session, message, event.email)
         return
 
     if event.kind == "spamreport":

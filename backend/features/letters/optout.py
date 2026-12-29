@@ -105,6 +105,22 @@ async def unsubscribe_domain(
     return OptOut(host=domain.host, first_time=first_time, stopped=stopped)
 
 
+async def unsubscribe_event(session: AsyncSession, letter: MessageModel, email: str) -> None:
+    """Отписка через почтовую платформу закрывает адрес на всех сайтах и этапах."""
+    address = email.strip().lower()
+    if not address:
+        return
+    await _forbid(
+        session,
+        email=address,
+        reason=SuppressionReason.UNSUBSCRIBED,
+        source="отписка через почтовую платформу",
+    )
+    await stop_pending(session, email=address)
+    letter.next_action_at = None
+    await _unsubscribed(session, letter.thread_id)
+
+
 async def complained_domain(session: AsyncSession, domain_id: int) -> int:
     """Жалоба донора или рекламодателя закрывает сайт бессрочно для всех этапов.
 
