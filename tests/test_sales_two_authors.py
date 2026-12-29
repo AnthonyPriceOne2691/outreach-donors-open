@@ -15,7 +15,15 @@ from backend.features.sales.reply_kind import KindFound, SalesKind
 from sqlalchemy.ext.asyncio import AsyncSession
 from tests.test_sales_handoff_rows import SENT_AT, answer, sales_dialog
 from tests.test_sales_later_reply_settles import TALK, _sales, _state
-from tests.test_sales_reply_order import DUE, HOST, LEAD, QUESTION, _accept, _first_letter, _question
+from tests.test_sales_reply_order import (
+    DUE,
+    HOST,
+    LEAD,
+    QUESTION,
+    _accept,
+    _first_letter,
+    _question,
+)
 from tests.test_sales_reply_routing import NOW, secret
 from tests.test_sales_switch import sales_switched_on
 
@@ -47,6 +55,7 @@ async def test_refusal_only_settles_the_senders_question(
     found = KindFound(SalesKind.QUESTION, 0.95, quote=QUESTION)
     question = await _accept(session, letter, incoming, found, NOW + timedelta(minutes=1))
     before = dict(question.model_parse or {})
+    assert question.from_email == LEAD
     assert review_of(question, Stage.SALES).waiting is True
     refusal = replace(incoming, message_id=f"<refusal@{HOST}>", from_email=sender, text=text)
     got = await Inbox(session, now=NOW + timedelta(minutes=2)).accept(refusal)

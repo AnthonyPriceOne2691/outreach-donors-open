@@ -27,11 +27,26 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from backend.features.core.domain import Stage
 from backend.features.core.models.outreach import ReplyModel
 from backend.features.outreach.threads import review_of
+from backend.features.sales.reply_kind import SalesKind
+from backend.features.sales.reply_routes import KIND_WORDS, Decision, Route
 
 logger = logging.getLogger(__name__)
 
 #: Чем ранний ответ снят с ожидания — словами; дальше — номер позднего ответа и его вид.
 LATER = "решён следующим ответом"
+
+
+async def settle_decision(
+    session: AsyncSession, reply: ReplyModel, kind: SalesKind, decision: Decision
+) -> None:
+    """Отказ снимает ожидание только у своего автора. Передача решается отдельно."""
+    if not decision.waits:
+        await settle_earlier(
+            session,
+            reply,
+            KIND_WORDS[kind],
+            same_sender_only=decision.route is Route.CLOSED,
+        )
 
 
 def _earlier(reply: ReplyModel, *, same_sender_only: bool) -> Select[tuple[ReplyModel]]:
