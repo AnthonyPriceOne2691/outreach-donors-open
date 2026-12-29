@@ -31,13 +31,13 @@ import csv
 import dataclasses
 import logging
 import re
-from collections import Counter
+from collections import defaultdict
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
 import httpx
-from sqlalchemy import insert
+from sqlalchemy import func, insert, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from backend.features.access.repository import AccessRepository
@@ -138,8 +138,17 @@ class Preview:
     problems: list[Problem]
     #: Умолчания загрузки и сколько лидов их получили: колонка была пуста.
     defaults: Defaults = NO_DEFAULTS
-    defaulted_language: int = 0
-    defaulted_place: int = 0
+    _defaulted: dict[str, set[int]] = dataclasses.field(default_factory=dict, repr=False)
+
+    @property
+    def defaulted_language(self) -> int:
+        lines = self._defaulted.get("language", set())
+        return sum(lead.line in lines for lead in self.leads)
+
+    @property
+    def defaulted_place(self) -> int:
+        lines = self._defaulted.get("place", set())
+        return sum(lead.line in lines for lead in self.leads)
 
     @property
     def warnings(self) -> list[str]:
@@ -228,8 +237,7 @@ def preview(
         leads=rows.leads,
         problems=rows.problems,
         defaults=given,
-        defaulted_language=rows.defaulted["language"],
-        defaulted_place=rows.defaulted["place"],
+        _defaulted=rows.defaulted,
     )
 
 
@@ -262,13 +270,17 @@ class _Rows:
 
     leads: list[Lead] = dataclasses.field(default_factory=list)
     problems: list[Problem] = dataclasses.field(default_factory=list)
-    defaulted: Counter[str] = dataclasses.field(default_factory=Counter)
+    defaulted: dict[str, set[int]] = dataclasses.field(default_factory=lambda: defaultdict(set))
 
 
 def _rows(records: list[tuple[int, list[str]]], mapping: Mapping, given: Defaults) -> _Rows:
     found = _Rows()
     for line, cells in records:
         row = {field: cells[i].strip() for field, i in mapping.items() if i < len(cells)}
+        bad = next((cell for cell in row.values() if "\x00" in cell), None)
+        if bad is not None:
+            found.problems.append(Problem(line, "нулевой символ в ячейке", bad))
+            continue
         lead, notes = _lead(line, row)
         found.problems += notes
         if lead is not None:
@@ -276,17 +288,19 @@ def _rows(records: list[tuple[int, list[str]]], mapping: Mapping, given: Default
     return found
 
 
-def _filled(lead: Lead, row: dict[LeadField, str], given: Defaults, used: Counter[str]) -> Lead:
+def _filled(
+    lead: Lead, row: dict[LeadField, str], given: Defaults, used: dict[str, set[int]]
+) -> Lead:
     """Умолчания — только где колонка пуста: язык — где пуста колонка языка, страна или
     пояс — где пусты обе колонки места. Колонка файла точнее умолчания, а непонятая ячейка —
     не пустая: её лид ждёт с замечанием."""
     changes: dict[str, Any] = {}
     if given.language and not row.get(LeadField.LANGUAGE):
         changes["language"] = given.language
-        used["language"] += 1
+        used["language"].add(lead.line)
     if given.place and not (row.get(LeadField.COUNTRY) or row.get(LeadField.TIMEZONE)):
         changes |= {"country": given.place.country, "timezone": given.place.timezone}
-        used["place"] += 1
+        used["place"].add(lead.line)
     return dataclasses.replace(lead, **changes) if changes else lead
 
 
@@ -411,6 +425,41 @@ def _value(line: int, field: LeadField, text: str, notes: list[Problem]) -> str 
     return text[:TEXT_LENGTH] or None
 
 
+async def _existing(session: AsyncSession, leads: list[Lead]) -> dict[str, int]:
+    """Адрес → гипотеза первого лида, как при поиске оригинала в очистке."""
+    # У адреса нет уникального индекса. Следующий импорт читает после фиксации предыдущего.
+    await session.execute(select(func.pg_advisory_xact_lock(func.hashtext("sales.intake"))))
+    emails = sorted({lead.email for lead in leads})
+    owners: dict[str, int] = {}
+    email = func.lower(SalesLeadModel.email)
+    for start in range(0, len(emails), CHUNK):
+        query = (
+            select(email, SalesLeadModel.hypothesis_id)
+            .where(email.in_(emails[start : start + CHUNK]))
+            .order_by(SalesLeadModel.id)
+        )
+        for address, owner in (await session.execute(query)).tuples():
+            owners.setdefault(address, owner)
+    return owners
+
+
+def _exclude_duplicates(found: Preview, owners: dict[str, int], hypothesis_id: int) -> None:
+    """Обновить итог загрузки для экрана и журнала, сохранив номера строк файла."""
+    fresh: list[Lead] = []
+    refused: dict[int, Problem] = {}
+    for lead in found.leads:
+        owner = owners.get(lead.email)
+        if owner is None:
+            owners[lead.email] = hypothesis_id
+            fresh.append(lead)
+            continue
+        reason = "уже есть" if owner == hypothesis_id else f"уже есть в другой гипотезе №{owner}"
+        refused[lead.line] = Problem(lead.line, reason, lead.email)
+    found.leads[:] = fresh
+    notes = [note for note in found.problems if note.line not in refused]
+    found.problems[:] = sorted([*notes, *refused.values()], key=lambda note: note.line)
+
+
 async def load(
     session: AsyncSession, found: Preview, hypothesis_id: int, *, author_id: int | None
 ) -> int:
@@ -425,6 +474,9 @@ async def load(
         raise UnknownHypothesisError(
             f"гипотезы №{hypothesis_id} нет — обновите список гипотез или заведите новую"
         )
+    if found.leads:
+        owners = await _existing(session, found.leads)
+        _exclude_duplicates(found, owners, hypothesis_id)
     if not found.leads:
         return 0
     # По возрастанию на все пачки — порядок вставки доменов у всех один (`ensure_domains`).
