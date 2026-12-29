@@ -2432,9 +2432,9 @@
       "worst": "to_text:92"
     },
     "backend/features/letters/events.py": {
-      "lines": 404,
+      "lines": 398,
       "complexity": 9,
-      "worst": "_addressed:264"
+      "worst": "_addressed:265"
     },
     "backend/features/letters/finishing.py": {
       "lines": 88,
@@ -2557,9 +2557,9 @@
       "worst": "_niche_example:360"
     },
     "backend/features/letters/optout.py": {
-      "lines": 247,
+      "lines": 261,
       "complexity": 6,
-      "worst": "_person:163"
+      "worst": "_person:177"
     },
     "backend/features/letters/other_role.py": {
       "lines": 93,
