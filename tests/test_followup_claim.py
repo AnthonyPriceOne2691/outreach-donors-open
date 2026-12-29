@@ -3,13 +3,18 @@
 from __future__ import annotations
 
 import logging
+from datetime import timedelta
 from importlib import import_module
 
 import pytest
-from backend.features.letters import followup_pace, followups
+from backend.features.core.domain import MessageStatus
+from backend.features.core.models.outreach import MessageModel
+from backend.features.letters import followup_pace, followups, unknown_outcome
+from backend.features.letters.transport import Outgoing, TransportError
 from backend.features.outreach import followup_caps
-from sqlalchemy import event
+from sqlalchemy import event, select
 from sqlalchemy.ext.asyncio import AsyncSession
+from tests.committed_db import committed_sessions
 from tests.test_followups import _chain_start
 from tests.test_followups_pace import DUE
 
@@ -59,6 +64,76 @@ async def test_claim_selects_and_clears_the_due_date_in_one_statement(
         event.remove(connection, "before_cursor_execute", record)
     await session.refresh(letter)
     assert letter.next_action_at is None
+
+
+@pytest.mark.usefixtures("filled_legal")
+async def test_only_the_current_claim_can_restore_the_due_date_once() -> None:
+    """Прежний проход не сдвигает срок и не возвращает его после нового захвата."""
+    async with committed_sessions() as factory, factory() as worker, factory() as other:
+        first, _ = await _chain_start(worker, followup_days=[1, 2])
+        chain = followups.Chain(worker, now=DUE)
+        original = await chain.claim()
+        assert original is not None
+        assert original.previous_id == first.id
+        await worker.commit()
+        delay = timedelta(hours=1)
+        await chain.restore(original, delay=delay)
+        await worker.commit()
+        await chain.restore(original, delay=delay * 2)
+        await worker.commit()
+        await worker.refresh(first)
+        assert first.next_action_at == DUE + delay
+
+        later = followups.Chain(other, now=DUE + delay)
+        current = await later.claim()
+        assert current is not None
+        assert current.previous_id == first.id
+        await other.commit()
+        await chain.restore(original, delay=delay * 3)
+        await worker.commit()
+        await worker.refresh(first)
+        assert first.next_action_at is None
+        await later.restore(current, delay=delay)
+        await other.commit()
+        await worker.refresh(first)
+        assert first.next_action_at == DUE + delay * 2
+
+
+@pytest.mark.usefixtures("filled_legal")
+async def test_confirmed_followup_is_not_postponed_by_a_late_refusal() -> None:
+    """Событие платформы назначило следующий срок до отказа первой передаче."""
+    async with committed_sessions() as factory, factory() as worker, factory() as other:
+        first, _ = await _chain_start(worker, followup_days=[1, 2])
+        handed: list[int] = []
+
+        class Confirmed:
+            name = "confirmed"
+            real = False
+
+            async def send(self, outgoing: Outgoing) -> str:
+                handed.append(outgoing.message_id)
+                letter = await other.get(MessageModel, outgoing.message_id)
+                assert letter is not None
+                assert letter.status is MessageStatus.SENDING
+                assert await unknown_outcome.settle_by_event(other, letter, kind="processed", at=DUE)
+                await other.commit()
+                raise TransportError("Запоздалый отказ")
+
+        report = await followups.send_due(worker, transport=Confirmed(), limit=1, now=DUE)
+        await worker.refresh(first)
+        assert first.next_action_at is None
+        assert report.postponed == 0
+        rows = await worker.scalars(
+            select(MessageModel)
+            .where(MessageModel.thread_id == first.thread_id, MessageModel.step == 1)
+            .execution_options(populate_existing=True)
+        )
+        [followup] = rows.all()
+        assert handed == [followup.id]
+        assert followup.status is MessageStatus.SENT
+        assert followup.failure_reason is None
+        assert followup.sent_at is not None
+        assert followup.next_action_at == followup.sent_at + timedelta(days=2)
 
 
 async def test_empty_hourly_history(session: AsyncSession) -> None:

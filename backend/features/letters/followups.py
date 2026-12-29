@@ -104,7 +104,11 @@ _chained = followup_claim.chained
 
 def _claim_due(pick: ColumnElement[int]) -> Update:
     """Погасить срок выбранного письма одним запросом с подзапросом захвата."""
-    return update(MessageModel).where(MessageModel.id == pick).values(next_action_at=None)
+    return (
+        update(MessageModel)
+        .where(MessageModel.id == pick)
+        .values(next_action_at=None, updated_at=func.clock_timestamp())
+    )
 
 
 def _live_thread(claimed: Claimed) -> ColumnElement[bool]:
@@ -189,23 +193,24 @@ class Chain:
                 held, first = held + found, until if first is None else min(first, until)
         return held, first
 
-    async def restore(self, claimed: Claimed, *, delay: timedelta) -> None:
-        """Вернуть срок: отправить сейчас не вышло, но цепочка жива.
-
-        Так выглядит вставший ящик и временный отказ почты. Потерять
-        добивку из-за чужой минутной беды нельзя, а слать её немедленно
-        второй раз — тем более.
-        """
-        await self._session.execute(
+    async def restore(self, claimed: Claimed, *, delay: timedelta) -> bool:
+        """Вернуть срок один раз, пока строка принадлежит этому захвату и цепочка жива."""
+        restored = await self._session.scalar(
             update(MessageModel)
             .where(
                 MessageModel.id == claimed.previous_id,
                 MessageModel.thread_id == claimed.thread_id,
+                MessageModel.updated_at == claimed.claimed_at,
+                MessageModel.next_action_at.is_(None),
+                MessageModel.status.in_((MessageStatus.SENT, MessageStatus.DELIVERED)),
                 _live_thread(claimed),
             )
             .values(next_action_at=self.moment() + delay)
+            .returning(MessageModel.id)
+            .execution_options(synchronize_session="fetch")
         )
         await self._session.flush()
+        return restored is not None
 
     async def stop(self, claimed: Claimed, words: str) -> None:
         """Цепочка кончилась с причиной `words`: срок погашен захватом; причина — у письма, после
@@ -228,19 +233,10 @@ class Chain:
             )
 
     async def compose_letter(self, claimed: Claimed) -> compose.Letter:
-        """Текст добивки: шаблон шага этапа рассылки с подстановками адресата.
+        """Добивка собирается без модели, с проверками текста первого письма.
 
-        Модель не участвует — решение 21.09.2026. Запреты те же, что
-        у первого письма: метрики Ahrefs в письмо не просачиваются
-        (`guards`), незаполненная подстановка видна в тексте
-        и останавливает отправку.
-
-        **Тема — у отправленного первого письма, а не у шаблона добивки.**
-        Переписка одна, и у адресата письма должны лежать одной веткой.
-        Тема шаблона совпадала с первым письмом, только пока оно уходило
-        темой по умолчанию: тема, поправленная на экране, или тема оффера
-        с площадкой, которую пересчёт обхода успел сменить, давали добивку
-        отдельной веткой — о другом, чем письмо, на которое она ссылается.
+        Тема берётся из отправленного первого письма, чтобы правка темы или
+        пересчёт оффера не разделили переписку на две ветки.
         """
         stage, audience = await self.stage_and_audience(claimed.campaign_id)
         if stage is Stage.SALES:  # шаг цепочки из базы — ответ модуля продаж (`stages.SalesMail`)
@@ -259,17 +255,8 @@ class Chain:
         return replace(letter, subject=first) if first else letter
 
     async def materialize(self, claimed: Claimed, letter: compose.Letter) -> MessageModel:
-        """Завести строку добивки. В очередь согласования она не идёт.
-
-        Очередь писем — это место, где человек согласует первое письмо;
-        добивка согласована вместе с ним, и её место в переписке,
-        а не в очереди.
-
-        Ключ — с номером попытки цепочки: добивка второй попытки (письма
-        на следующий адрес после отказа) иначе получила бы ключ добивки
-        первой и не вставилась бы в базу. У продаж в ключе ещё и контакт —
-        два лида одной компании, — и он берётся из ключа предыдущего письма.
-        """
+        """Добивка согласована с первым письмом. Ключ наследует попытку цепочки,
+        у продаж также контакт из ключа предыдущего письма."""
         stage, _ = await self.stage_and_audience(claimed.campaign_id)
         existing = await self._session.scalar(
             select(MessageModel).where(
@@ -441,8 +428,8 @@ async def _deliver(
         session, chain, claimed, report
     ):
         return
+    prepared = None
     try:
-        # Текст продаж собирается внутри: не подключены или цепочка неполна — срок вернётся.
         prepared = await _prepare_followup(session, chain, claimed)
         if prepared is None:
             report.stopped += 1
@@ -480,10 +467,15 @@ async def _deliver(
         logger.info("добивки: %s — шаг %s уже не в очереди (%s)", claimed.host, claimed.step, exc)
         return
     except (NoSenderError, SendError, SalesNotConnectedError) as exc:
-        # Отказ почты этапу — как вставший ящик: срок возвращается, а не
-        # теряется, даже если цепочку этапа подключат раньше его писем.
-        await chain.restore(claimed, delay=window.postpone(exc, POSTPONE))  # окно — до открытия
-        if followup_refusal.by_mail(exc):  # письмо было у почты — след сторожу «ящик молчит»
+        if not await followup_claim.can_retry(session, prepared):
+            await session.commit()
+            logger.info("добивки: %s — шаг уже занят или завершён", claimed.host)
+            return
+        if not await chain.restore(claimed, delay=window.postpone(exc, POSTPONE)):
+            await session.commit()
+            logger.info("добивки: %s — срок уже изменён или цепочка закрыта", claimed.host)
+            return
+        if followup_refusal.by_mail(exc):
             followup_refusal.refused(message, exc, chain.moment(), report)
         await session.commit()
         report.postponed += 1

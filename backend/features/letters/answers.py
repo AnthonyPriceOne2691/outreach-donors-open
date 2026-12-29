@@ -40,7 +40,7 @@ from __future__ import annotations
 from collections.abc import Sequence
 from dataclasses import dataclass
 
-from sqlalchemy import func, select
+from sqlalchemy import func, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from backend.features.core.domain import MessageStatus, ReplyKind, Stage
@@ -185,19 +185,35 @@ async def _queued_answer(session: AsyncSession, found: _Context) -> MessageModel
 async def _materialize(
     session: AsyncSession, found: _Context, text: str, existing: MessageModel | None
 ) -> MessageModel:
-    key = answer_key(found.stage, found.host, found.reply.id)
-    message = existing or MessageModel(
+    contact_id = await answering_contact(session, found.reply, found.thread)
+    subject = subject_for(found.reply.subject)
+    if existing is not None:
+        # Пока выбирали файлы и контакт, другой запрос мог уже отправить ответ.
+        changed = await session.scalar(
+            update(MessageModel)
+            .where(MessageModel.id == existing.id, MessageModel.status == MessageStatus.QUEUED)
+            .values(contact_id=contact_id, subject=subject, body=text)
+            .returning(MessageModel.id)
+            .execution_options(synchronize_session="fetch")
+        )
+        if changed is None:
+            raise AnswerRefusedError(
+                f"На ответ №{found.reply.id} уже ответили — письмо №{existing.id} вышло из очереди"
+            )
+        return existing
+
+    message = MessageModel(
         campaign_id=found.thread.campaign_id,
         thread_id=found.thread.id,
         domain_id=found.thread.domain_id,
         step=ANSWER_STEP,
         status=MessageStatus.QUEUED,
-        idempotency_key=key,
+        idempotency_key=answer_key(found.stage, found.host, found.reply.id),
         answers_reply_id=found.reply.id,
+        contact_id=contact_id,
+        subject=subject,
+        body=text,
     )
-    message.contact_id = await answering_contact(session, found.reply, found.thread)
-    message.subject = subject_for(found.reply.subject)
-    message.body = text
     session.add(message)
     await session.flush()
     return message

@@ -2362,7 +2362,7 @@
       "worst": "queued_refusal:105"
     },
     "backend/features/letters/answers.py": {
-      "lines": 249,
+      "lines": 265,
       "complexity": 4,
       "worst": "subject_for:91"
     },
@@ -2447,9 +2447,9 @@
       "worst": "finish:37"
     },
     "backend/features/letters/followup_claim.py": {
-      "lines": 137,
+      "lines": 156,
       "complexity": 5,
-      "worst": "claim:67"
+      "worst": "claim:69"
     },
     "backend/features/letters/followup_pace.py": {
       "lines": 98,
@@ -2477,9 +2477,9 @@
       "worst": "_policy_hours:95"
     },
     "backend/features/letters/followups.py": {
-      "lines": 496,
-      "complexity": 10,
-      "worst": "_deliver:432"
+      "lines": 488,
+      "complexity": 12,
+      "worst": "_deliver:419"
     },
     "backend/features/letters/forecast.py": {
       "lines": 416,
@@ -2681,6 +2681,11 @@
       "complexity": 5,
       "worst": "_greedy:80"
     },
+    "backend/features/letters/send_attempt.py": {
+      "lines": 83,
+      "complexity": 2,
+      "worst": "claim:17"
+    },
     "backend/features/letters/send_refusals.py": {
       "lines": 78,
       "complexity": 0,
@@ -2692,9 +2697,9 @@
       "worst": "_post:174"
     },
     "backend/features/letters/sending.py": {
-      "lines": 500,
+      "lines": 465,
       "complexity": 5,
-      "worst": "_hand_over:423"
+      "worst": "_hand_over:395"
     },
     "backend/features/letters/settle.py": {
       "lines": 190,

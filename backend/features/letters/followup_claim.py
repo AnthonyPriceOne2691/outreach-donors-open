@@ -44,6 +44,8 @@ class Claimed:
     previous_key: str = ""
     #: Ответы человека, уже известные при захвате открытой цепочки продаж.
     prior_sales_answers: tuple[int, ...] = ()
+    #: Время записи захвата из RETURNING отличает повторный захват той же строки.
+    claimed_at: datetime | None = None
 
 
 def due(moment: datetime) -> tuple[ColumnElement[bool], ...]:
@@ -104,6 +106,7 @@ async def claim(
                 MessageModel.internet_message_id,
                 MessageModel.idempotency_key,
                 prior,
+                MessageModel.updated_at,
             )
         )
     ).first()
@@ -132,5 +135,21 @@ async def claim(
         attempt=attempt_of(row[8]),
         previous_key=row[8],
         prior_sales_answers=tuple(row[9] or ()),
+        claimed_at=row[10],
     )
     return claimed
+
+
+async def can_retry(session: AsyncSession, prepared: MessageModel | None) -> bool:
+    """До сборки письма можно отложить саму цепочку. После сборки блокируем
+    ждущий шаг до фиксации срока, чтобы отказ не затронул уже ушедшую добивку."""
+    if prepared is None:
+        return True
+    from backend.features.core.domain import MessageStatus
+
+    waiting = await session.scalar(
+        select(MessageModel.id)
+        .where(MessageModel.id == prepared.id, MessageModel.status == MessageStatus.QUEUED)
+        .with_for_update()
+    )
+    return waiting is not None
