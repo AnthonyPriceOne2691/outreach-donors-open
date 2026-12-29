@@ -147,7 +147,8 @@ async def _build_first(session: AsyncSession, first: int, third: int) -> int:
     )
     [old] = await session.scalars(statement)
     number = old.id
-    assert old.body is not None and "$25" in old.body
+    assert old.body is not None
+    assert "$25" in old.body
     counted = await autobuild.queued(session)
     assert counted.redo == counted.stale_price == {number}
     assert not counted.ready
@@ -158,7 +159,9 @@ async def _build_first(session: AsyncSession, first: int, third: int) -> int:
     assert (rebuilt.prepared, rebuilt.refreshed) == (5, 1), rebuilt.waiting
     [fresh] = await session.scalars(statement.execution_options(populate_existing=True))
     assert fresh.id == number
-    assert fresh.body is not None and "$35" in fresh.body and "$25" not in fresh.body
+    assert fresh.body is not None
+    assert "$35" in fresh.body
+    assert "$25" not in fresh.body
     await mail.check(session, fresh)
     return number
 
@@ -193,12 +196,15 @@ async def _check_queue(
         assert msg.campaign_id == campaigns[expected[lead.email]]
         assert msg.domain_id == lead.domain_id
         assert (msg.status, msg.step, msg.sent_at) == (MessageStatus.QUEUED, 0, None)
-        assert msg.body is not None and "$35" in msg.body
-        assert "$25" not in msg.body and "$25" not in (msg.subject or "")
+        assert msg.body is not None
+        assert "$35" in msg.body
+        assert "$25" not in msg.body
+        assert "$25" not in (msg.subject or "")
         await mail.check(session, msg)
     counted = await autobuild.queued(session)
     assert counted.ready == {msg.id for msg, _ in rows}
-    assert not counted.redo and not counted.stale_price
+    assert not counted.redo
+    assert not counted.stale_price
     window = await autosend_window.in_window(session, START)
     assert set(window.ids) == counted.ready
 
