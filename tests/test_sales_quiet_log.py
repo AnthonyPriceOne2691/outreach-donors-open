@@ -21,11 +21,8 @@ BROKEN = f"{QUOTE}. {PHONE} {ADDRESS} " + "я" * 220
 
 
 def _check_log(caplog: pytest.LogCaptureFixture, operation: str, count: int) -> None:
-    records = [
-        record
-        for record in caplog.records
-        if record.name in {situation.__name__, judge.__name__}
-    ]
+    names = {situation.__name__, judge.__name__}
+    records = [record for record in caplog.records if record.name in names]
     for record in records:
         for marker in (QUOTE, PHONE, ADDRESS):
             assert marker not in record.getMessage()
