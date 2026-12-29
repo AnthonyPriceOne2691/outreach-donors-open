@@ -93,16 +93,18 @@ def _offer_parts(line: str, sites: list[re.Match[str]]) -> list[str]:
     for left, right in pairwise(sites):
         gap = line[left.end() : right.start()]
         # Явная граница прайса важнее пунктуации внутри описания услуги.
-        separators = list(re.finditer(r"\|", gap))
+        # Повтор одного знака с пробелами или без них образует одну границу.
+        separators = list(re.finditer(r"\|(?:\s*\|)*", gap))
         if not separators:
-            separators = list(re.finditer(r";", gap))
+            separators = list(re.finditer(r";(?:\s*;)*", gap))
         if not separators:
-            separators = list(re.finditer(r"[,.](?=\s)", gap))
+            separators = list(re.finditer(r"([,.])(?:\s*\1)*(?=\s)", gap))
         if len(separators) != 1:
             continue
-        boundary = left.end() + separators[0].start()
+        separator = separators[0]
+        boundary = left.end() + separator.start()
         parts.append(line[start:boundary])
-        start = boundary + 1
+        start = left.end() + separator.end()
     parts.append(line[start:])
     return parts
 
