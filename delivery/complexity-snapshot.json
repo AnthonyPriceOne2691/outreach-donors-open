@@ -3557,9 +3557,9 @@
       "worst": "autosend_stop:25"
     },
     "backend/features/sales/funnel.py": {
-      "lines": 273,
+      "lines": 275,
       "complexity": 5,
-      "worst": "counts:193"
+      "worst": "counts:196"
     },
     "backend/features/sales/geo.py": {
       "lines": 396,
@@ -4232,9 +4232,9 @@
       "worst": "—"
     },
     "backend/features/sales/weekly.py": {
-      "lines": 328,
+      "lines": 340,
       "complexity": 9,
-      "worst": "_problems:279"
+      "worst": "_problems:291"
     },
     "backend/features/sales/weekly_counts.py": {
       "lines": 292,
@@ -4252,9 +4252,9 @@
       "worst": "—"
     },
     "backend/features/sales/weekly_text.py": {
-      "lines": 381,
+      "lines": 409,
       "complexity": 8,
-      "worst": "_problems:213"
+      "worst": "_problems:238"
     },
     "backend/features/sales/zone_country.py": {
       "lines": 70,
