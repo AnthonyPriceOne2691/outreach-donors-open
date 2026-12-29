@@ -24,6 +24,7 @@ from __future__ import annotations
 import re
 import unicodedata
 from collections import Counter
+from collections.abc import Iterator
 from decimal import Decimal
 
 from backend.features.replies import money
@@ -84,6 +85,11 @@ def normalized(link: str) -> str:
     value = re.sub(r"^www\.", "", value, flags=re.IGNORECASE)
     if value.startswith("@"):
         return f"t.me/{value[1:]}"
+    return _normalized_host(value)
+
+
+def _normalized_host(value: str) -> str:
+    """Меняем только домен, оставляя окончание ссылки как в исходном тексте."""
     host, *suffix = re.split(r"([/?#])", value, maxsplit=1)
     host = host.lower()
     if host == "telegram.me" and suffix and suffix[0] == "/":
@@ -91,22 +97,21 @@ def normalized(link: str) -> str:
     return host + "".join(suffix)
 
 
+def _letter_names(text: str) -> Iterator[str]:
+    """Имена букв Unicode вне ссылок и адресов."""
+    for char in without_links(text):
+        if char.isalpha():
+            yield unicodedata.name(char, "?")
+
+
 def has_cyrillic(text: str) -> bool:
     """Есть ли кириллические буквы в тексте вне ссылок и адресов."""
-    return any(
-        unicodedata.name(char, "").startswith("CYRILLIC ")
-        for char in without_links(text)
-        if char.isalpha()
-    )
+    return any(name.startswith("CYRILLIC ") for name in _letter_names(text))
 
 
 def language_of(text: str) -> str | None:
     """Язык по алфавиту букв, без ссылок и адресов. Ничья или иной алфавит — `None`."""
-    scripts = Counter(
-        unicodedata.name(char, "?").split(" ", 1)[0]
-        for char in without_links(text)
-        if char.isalpha()
-    )
+    scripts = Counter(name.split(" ", 1)[0] for name in _letter_names(text))
     ranked = scripts.most_common(2)
     if not ranked or (len(ranked) == 2 and ranked[0][1] == ranked[1][1]):
         return None
@@ -153,11 +158,19 @@ _PRICE_PART = re.compile(
 )
 
 
+def _currency_marker(left: str, right: str) -> str | None:
+    """У пары должен быть ровно один элемент, начинающийся с цифры."""
+    left_is_number = left[0].isdigit()
+    if left_is_number == right[0].isdigit():
+        return None
+    return right if left_is_number else left
+
+
 def _price_pair(left: str, right: str) -> set[tuple[Decimal, str]]:
     """Соседние число и валюта в порядке, в котором они написаны."""
-    if left[0].isdigit() == right[0].isdigit():
+    marker = _currency_marker(left, right)
+    if marker is None:
         return set()
-    marker = right if left[0].isdigit() else left
     values = money.amounts_in(f"{left} {right}")
     if not values:
         return set()

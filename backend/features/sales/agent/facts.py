@@ -125,17 +125,28 @@ def _kinds(rules: Table, move: Move, situation: Situation) -> list[KbKind]:
     return list(dict.fromkeys((*rules.always, *situation.promised, *move.kinds)))
 
 
+def _tagged(entries: Sequence[Fact], tags: Sequence[str]) -> list[Fact]:
+    wanted = set(tags)
+    return [entry for entry in entries if not wanted.isdisjoint(entry.tags)]
+
+
+def _service_candidates(
+    entries: Sequence[Fact], kind: KbKind, tags: Sequence[str]
+) -> list[Fact]:
+    """Цены отбираем по услуге до выбора языка, без возврата к чужим ценам."""
+    found = [entry for entry in entries if entry.kind is kind]
+    if kind is KbKind.PRICE_POLICY and tags:
+        return _tagged(found, tags)
+    return found
+
+
 def _of_kind(
     entries: Sequence[Fact], kind: KbKind, *, language: str, tags: Sequence[str], narrow: bool
 ) -> list[Fact]:
-    found = [entry for entry in entries if entry.kind is kind]
-    if kind is KbKind.PRICE_POLICY and tags:
-        # Сначала выбираем услугу. Цены на другом языке допустимы только для неё.
-        wanted = set(tags)
-        found = [entry for entry in found if not wanted.isdisjoint(entry.tags)]
+    found = _service_candidates(entries, kind, tags)
     found = [entry for entry in found if speaks(entry, language)] or found
     if narrow and tags:
-        found = [entry for entry in found if set(entry.tags) & set(tags)] or found
+        return _tagged(found, tags) or found
     return found
 
 
