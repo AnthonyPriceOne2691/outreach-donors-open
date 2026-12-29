@@ -107,7 +107,7 @@ async def test_command_and_repeat(
     ]
     assert _statistics_row(path) == ("Продажи", MONTH, count)
     first = path.read_bytes()
-    assert first == f"Продажи,2027-01,{count}\n".encode("utf-8")
+    assert first == f"Продажи,2027-01,{count}\n".encode()
     assert await kpi_csv.main(args, now=NOW) == 0
     assert path.read_bytes() == first
     assert not connection.in_transaction()
@@ -211,7 +211,10 @@ async def test_read_failure_preserves_file(
     assert not connection.in_transaction()
 
 
-def test_entrypoint_help(monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]) -> None:
+def test_entrypoint_help(
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
     monkeypatch.setattr(sys, "argv", ["kpi_csv", "--help"])
     monkeypatch.setattr(kpi_csv.engine, "echo", False)
     with pytest.raises(SystemExit) as exit_code:
