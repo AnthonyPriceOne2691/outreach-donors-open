@@ -50,6 +50,29 @@ def test_unknown_country_preserves_service_selection() -> None:
     assert _prices([US, DE, DESIGN], ()) == [US, DE, DESIGN]
 
 
+def test_single_country_tag_without_letter_tags() -> None:
+    foreign = replace(US, title="Аудит", tags=("us",))
+    local = replace(DE, title="Аудит сайта", tags=("de",))
+    general = replace(GENERAL, title="Общий тариф", tags=())
+    situation = Situation(Label.ASKS_PRICE, tags=())
+    move = moves.table().move(situation.label)
+
+    def selected(entries: list[kb.Fact]) -> list[kb.Fact]:
+        return facts.chosen(
+            entries,
+            move=move,
+            situation=situation,
+            language="ru",
+            country="de",
+        )
+
+    assert selected([foreign]) == []
+    assert selected([foreign, general]) == [general]
+    assert selected([foreign, general, local]) == [local]
+    assert selected([local]) == [local]
+    assert _prices([foreign, general, local], ()) == [foreign, general, local]
+
+
 def test_numeric_service_tag_is_not_a_country() -> None:
     general = replace(GENERAL, title="Аудит, B2B", tags=("b2b",))
     foreign = replace(US, tags=("b2b", "us"))

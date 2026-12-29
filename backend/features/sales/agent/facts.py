@@ -151,19 +151,20 @@ def _service_tags(entry: Fact) -> set[str]:
     return services
 
 
-def _price_countries(entry: Fact) -> set[str]:
-    """Страна задаётся отдельным тегом либо частью заголовка после названия услуги."""
-    services = _service_tags(entry)
+def _price_countries(entry: Fact, requested: set[str]) -> set[str]:
+    """Одиночный код страны считаем услугой при подтверждении названием или запросом."""
+    name = entry.title.partition(",")[0].strip().lower()
+    services = _service_tags(entry).intersection(requested | {name})
     geographic = [tag for tag in entry.tags if tag not in services]
     return _countries((*geographic, *entry.title.split(",")[1:]))
 
 
-def _local_prices(entries: Sequence[Fact], country: str) -> list[Fact]:
+def _local_prices(entries: Sequence[Fact], country: str, requested: set[str]) -> list[Fact]:
     """Общая цена годится только при отсутствии местной цены той же услуги."""
     local: list[Fact] = []
     general: list[Fact] = []
     for entry in entries:
-        countries = _price_countries(entry)
+        countries = _price_countries(entry, requested)
         if country in countries:
             local.append(entry)
         elif not countries:
@@ -189,7 +190,7 @@ def _price_candidates(
     ]
     if code is None:
         return matching
-    return _local_prices(matching, code)
+    return _local_prices(matching, code, services)
 
 
 def _of_kind(
