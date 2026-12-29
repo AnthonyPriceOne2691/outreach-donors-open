@@ -8,7 +8,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Iterable, Sequence
+from collections.abc import Collection, Iterable, Sequence
 from dataclasses import dataclass, replace
 from typing import Any, assert_never
 
@@ -249,7 +249,14 @@ class LetterRepository:
         )
 
     async def queued(
-        self, *, stage: Stage | None = None, audience: str | None = None, limit: int = 200
+        self,
+        *,
+        stage: Stage | None = None,
+        audience: str | None = None,
+        limit: int = 200,
+        after_id: int | None = None,
+        skip_templates: bool = False,
+        only: Collection[int] | None = None,
     ) -> list[QueuedLetter]:
         """Что ждёт отправки — всё или одного этапа и аудитории.
 
@@ -265,6 +272,13 @@ class LetterRepository:
         своей переписки. У них свой путь и свой ящик (`mailbox.py`).
         """
         statement = self._waiting(self._letters(), stage, audience)
+        if after_id is not None:
+            statement = statement.where(MessageModel.id > after_id)
+        if skip_templates:
+            # NULL у письма без оценки уникальности не означает шаблон.
+            statement = statement.where(left_as_template().is_not(True))
+        if only is not None:
+            statement = statement.where(MessageModel.id.in_(only))
         rows = await self._session.execute(statement.order_by(MessageModel.id).limit(limit))
         return await self._addressed([self._queued_letter(row) for row in rows.all()])
 

@@ -240,20 +240,57 @@ class Passed:
     stall: str | None = None
 
 
+async def _open_page(
+    session: AsyncSession, mode: QueueAutosendModel, now: datetime
+) -> autosend_window.Open | None:
+    """Первая страница с открытым окном или ближайшее открытие по всей очереди.
+
+    Шаблоны исключаются до ограничения страницы. Если подходящих для проверки
+    писем нет вообще, вызывающий отличает шаблонную очередь от пустой.
+    """
+    repository = LetterRepository(session)
+    after: int | None = None
+    nearest: autosend_window.Open | None = None
+    while True:
+        page = await repository.queued(
+            stage=mode.stage,
+            audience=mode.audience,
+            limit=batch.BATCH_MAX,
+            after_id=after,
+            skip_templates=True,
+        )
+        if not page:
+            return nearest
+        found = await autosend_window.in_window(session, page, now)
+        if found.first is not None:
+            return found
+        if nearest is None or nearest.nearest is None:
+            nearest = found
+        elif found.nearest is not None and found.nearest[0] < nearest.nearest[0]:
+            nearest = found
+        if len(page) < batch.BATCH_MAX:
+            return nearest
+        after = page[-1].message.id
+
+
 async def run(
     session: AsyncSession, transports: Mail, mode: QueueAutosendModel, *, now: datetime
 ) -> Passed:
     """Один проход запуска `mode`: письма очереди в окне получателя по одному с ящика, пока есть
     кому писать. Итог — и в `mode.state`; очередь кончилась — запуск остановлен. Без коммита:
     проход фиксирует вызывающий."""
-    queued = await LetterRepository(session).queued(stage=mode.stage, audience=mode.audience)
-    if not queued:
+    repository = LetterRepository(session)
+    templates = await repository.templated_count(stage=mode.stage, audience=mode.audience)
+    found = await _open_page(session, mode, now)
+    if found is None and not templates:
         finish(mode, by=None, reason=EMPTY, now=now)
         return _noted(mode, now, Passed(EMPTY))
     held = await _held(session, mode, now)
     if held is not None:
         return _noted(mode, now, Passed(held, stall=held))
-    found = await autosend_window.in_window(session, queued, now)
+    if found is None:
+        said = f"ушло 0, {batch.TEMPLATED} — {templates}"
+        return _noted(mode, now, Passed(said, stall=said))
     if found.first is None:
         return _noted(mode, now, Passed(found.words))
     rest = Rest(await rests(session, mode.stage, now), now, found.ids)
@@ -275,6 +312,8 @@ async def run(
         paced=rest,
     )
     mode.unsure_id = report.unsure
+    if templates:
+        report.refused[batch.TEMPLATED] += templates
     said = _words(report, rest)
     return _noted(mode, now, Passed(said, stall=said if _stalled(report) else None))
 
