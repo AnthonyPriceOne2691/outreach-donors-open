@@ -8,7 +8,7 @@ from backend.features.core.domain import Stage
 from backend.features.core.models.outreach import MessageModel
 from backend.features.letters.chain import ANSWER_STEP, FIRST_STEP
 from backend.features.letters.sending import NotReadyError
-from backend.features.sales import chain_text, mail, queue
+from backend.features.sales import chain_text, letter, mail, queue
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 from tests import test_sales_send_world as w
@@ -109,7 +109,15 @@ async def test_each_body_rechecked_before_send(
     session: AsyncSession, queued: MessageModel, step: int
 ) -> None:
     assert queued.body is not None
+    if step == FIRST_STEP + 1:
+        # Добивка наследует адрес первого письма, но получает ключ своего шага.
+        dialog = await mail.linked(session, queued.thread_id)
+        assert dialog is not None
+        assert queued.idempotency_key == letter.key(dialog.host, dialog.lead.email, FIRST_STEP)
+        queued.idempotency_key = letter.key(dialog.host, dialog.lead.email, step)
     queued.step = step
+    await session.flush()
+    await stages.check_sales(session, queued)
     queued.body = f"Hello [Name].\n{queued.body}"
     await session.flush()
     await session.refresh(queued)
