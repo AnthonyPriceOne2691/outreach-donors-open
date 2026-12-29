@@ -1,80 +1,20 @@
 """Чем был ответ: человеком, автоответчиком, отказом доставки, отпиской.
 
-От этого зависит, останавливать ли цепочку, и обе ошибки стоят дорого
-в разные стороны.
+Живой ответ останавливает цепочку и передаёт цену на разбор. Ошибочная классификация
+такого письма как служебного может скрыть цену. При сомнении сохраняем живой ответ.
+Автоответ оставляет цепочку активной. Порядок RULES определяет приоритет признаков.
 
-**Автоответчик, принятый за ответ, обрывает цепочку ни на чём.**
-«Я в отпуске до понедельника» не значит «мне неинтересно», а добивки
-после него не уйдут — и половина цепочек умрёт молча.
+Ищем фразы только в авторском тексте. Отказ доставки по тексту требует признаков почты.
+Сумма с валютой перевешивает слабые признаки автомата. Служебные заголовки сильнее суммы.
+Файл с прайсом исключает срабатывание правил поддержки и адреса робота.
 
-**Ответ, принятый за служебное письмо, теряет цену молча.** Цену модель
-разбирает только у ответов людей; автоответ и отписка человека не ждут,
-отказ доставки хоронит адрес, отписка кладёт его в стоп-лист. Эта
-ошибка дороже обратной: служебное письмо, принятое за живое, уходит
-модели, цены в нём нет, и ответ ждёт человека — минута разбора.
-Поэтому **живой ответ важнее**: признак, который встречается и в живом
-ответе, служебным письмо не делает.
+Подтверждение требует номера заявки и служебного контекста. Номер заказа в подписи,
+вопрос, передача коллеге и содержательная добавка сохраняют живой ответ. Обещание без
+номера требует срока вместе с глаголом ответа и признаков службы. Оценка чата должна
+быть самостоятельной. Словари и шаблоны находятся в ticket_phrases.
 
-Отсюда три правила, которых нет в очевидном «ищем слова»:
-
-* **отказ доставки по тексту — только у писем почты.** «550» в живом
-  ответе — цена, «does not exist» — про страницу. Код и формулировку
-  сервера смотрим только у письма, которое написала почта: от
-  mailer-daemon, отчётом о доставке, с пустым обратным путём. Строгость
-  здесь ничего не стоит: настоящий отказ платформа ловит на своём
-  обратном адресе и сообщает событием доставки, сюда он почти не доходит;
-* **фразы, а не слова** (`phrases`). «Vacation» пишет о себе тревел-блог,
-  а «не пишите статьи про казино» — условие публикации;
-* **сумма с валютой важнее фразы без служебных заголовков.** «I'm out of
-  the office until Monday, but the price is $100» — живой ответ: его
-  написал человек, и цену в нём надо разобрать. Автомат, подписавший
-  письмо заголовками, фразой не перевешивается: его подпись — факт,
-  а не слово.
-
-**Письмо с адреса робота** (noreply, почтовая служба — `robots`) без суммы
-и без файла — автоответчик: уведомление службы о настройках или «заявка
-принята» не ответ человека, и добивки по нему не обрываются (проверка прода
-10.10.2026: уведомление с `…-noreply@` стояло «ответом человека»). Сумма или
-файл перевешивают адрес, как фразу: прайс от робота тикет-системы — цена
-донора, и её разбирает модель.
-
-**Подтверждение заявки системой поддержки** — автоответчик, с какого бы
-адреса оно ни пришло: служба пишет и с `support@`, а не только с noreply
-(проверка прода 06–09.11.2026: подтверждения служб поддержки с `support@`
-стояли ответом человека и ждали его на экране, добивки по ним оборвались). Нужны
-оба признака сразу — фраза о приёме обращения (`ticket_phrases.TICKET_RECEIPT`) и
-номер заявки в теме или тексте (`ticket_phrases.TICKET_NUMBER_RE`): «письмо получили,
-передал коллеге» пишет и человек, а в заявку с номером отвечает и живой
-сотрудник. Сумма и файл перевешивают, как у робота.
-
-**Служба обещает ответить позже** — автоответчик и без номера заявки (проверка прода
-25.11.2026: среди ответов рекламодателей, ждавших человека, — подтверждения служб
-поддержки без номера, оценка чата и письмо из одной точки). Нужны обещание ответить в срок
-(глагол и срок одной фразой, `ticket_phrases.ANSWER_LATER_RE`) и фраза о приёме обращения
-или лицо службы («our support team», `SERVICE_TEAM`) в той же фразе, что и срок, — только
-в коротком письме (`PROMISE_MAX_CHARS`) и без первого лица единственного числа («I», «ich»,
-«я»): служба о себе говорит «мы». Каждый признак по отдельности пишет и человек: «служба поддержки
-ответит вам», «наша команда посмотрит на следующей неделе», «we have opened a request with
-our procurement department» (ревью продаж 25.11.2026). **Оценка разговора** («Rate your
-conversation») — в письме из одной строки, **письмо из знаков препинания** — «.» (эмодзи и
-пустое тело — ответ). Сумма и файл перевешивают все три: живой сотрудник поддержки,
-назвавший цену, — ответ.
-
-Правила лежат списком и разбираются по порядку, а не цепочкой `if`:
-список видно целиком, и переставить в нём строку — значит изменить
-правило осознанно. Каждое правило называет себя, и название попадает
-в отчёт: по нему видно, чем именно мы отличаем одно от другого, и какая
-доля писем не подошла ни под одно.
-
-**Смотрим на то, что написал человек, а не на письмо целиком.**
-В цитате лежит наше собственное письмо — поиск по всему тексту находил
-бы в нём наши же слова и приписывал их донору.
-
-**Почему автоответ — лежит у ответа** (`Verdict.reason` → `replies.kind_reason`, 27.11.2026).
-Заголовков письма в базе нет, и спорный автоответ (ответ продаж: по тексту — человек, по
-подписи автомата — нет) проверить было нечем. Причина — название правила, а у подписи автомата
-ещё и заголовок с его значением из нашего же списка (`Precedence: bulk`): только наши слова,
-ни строки из письма и ни адреса.
+В replies.kind_reason сохраняем название правила и известный признак заголовка автомата.
+Текст письма и адреса в причину не включаем.
 """
 
 from __future__ import annotations
@@ -275,14 +215,70 @@ def _ticket_receipt(incoming: Incoming, body: str) -> bool:
     """Подтверждение заявки: фраза о приёме обращения и номер заявки — в теме или в тексте.
 
     Файл перевешивает: прайс приходит и в заявку, и его разбирает модель."""
-    numbered = ticket_phrases.TICKET_NUMBER_RE.search(_subject(incoming)) or (
-        ticket_phrases.TICKET_NUMBER_RE.search(body)
-    )
     return (
-        bool(numbered)
-        and bool(ticket_phrases.TICKET_RECEIPT_RE.search(body))
-        and not incoming.has_price_file
+        not incoming.has_price_file
+        and _numbered_receipt(_subject(incoming), body)
+        and _receipt_context(body)
     )
+
+
+def _numbered_receipt(subject: str, body: str) -> bool:
+    if not ticket_phrases.TICKET_RECEIPT_RE.search(body):
+        return False
+    return ticket_phrases.has_ticket_number(subject) or ticket_phrases.has_ticket_number(body)
+
+
+def _personal_context(body: str) -> bool:
+    text = ticket_phrases.without_links(body)
+    return bool(
+        ticket_phrases.FIRST_PERSON_RE.search(text)
+        or ticket_phrases.COLLEAGUE_RE.search(text)
+        or "?" in text
+    )
+
+
+def _promise_only(text: str) -> bool:
+    promise = ticket_phrases.ANSWER_LATER_RE.search(text)
+    if promise is None:
+        return False
+    before = ticket_phrases.SERVICE_TEAM_RE.sub("team", text[: promise.start()].strip())
+    after = text[promise.end() :].strip()
+    return bool(
+        ticket_phrases.PROMISE_START_RE.fullmatch(before)
+        and ticket_phrases.PROMISE_END_RE.fullmatch(after)
+    )
+
+
+def _service_tail(tail: str) -> bool:
+    if not tail or ticket_phrases.RECEIPT_TAIL_RE.fullmatch(tail):
+        return True
+    return bool(ticket_phrases.TICKET_NUMBER_RE.fullmatch(tail) or _promise_only(tail))
+
+
+def _service_content(text: str) -> bool:
+    receipt = ticket_phrases.TICKET_RECEIPT_RE.search(text)
+    if receipt is None:
+        return bool(ticket_phrases.SERVICE_FOLLOWUP_RE.fullmatch(text) or _service_tail(text))
+    before = text[: receipt.start()].strip(" ,;:\t\r\n")
+    after = text[receipt.end() :].strip(" ,;:\t\r\n")
+    valid_prefix = not before or bool(ticket_phrases.GREETING_RE.fullmatch(before))
+    return valid_prefix and _service_tail(after)
+
+
+def _service_part(part: str) -> bool:
+    text = part.strip(" \t\r\n\u200b.!")
+    if not text or ticket_phrases.GREETING_RE.fullmatch(ticket_phrases.without_salutation(text)):
+        return True
+    return _service_content(text)
+
+
+def _receipt_context(body: str) -> bool:
+    """Сумму разбирает более раннее правило с собственной причиной."""
+    if amounts_in(body):
+        return True
+    if _personal_context(body) or ticket_phrases.ORDER_NUMBER_RE.search(body):
+        return False
+    return all(_service_part(part) for part in ticket_phrases.receipt_parts(body))
 
 
 #: Длиннее — уже не подтверждение службы, а деловое письмо: обещание ответить в нём — часть
@@ -301,19 +297,58 @@ def _service_promise(incoming: Incoming, body: str) -> bool:
     той же фразе. Только в коротком письме без файла и без «я»: первое лицо — человек."""
     if incoming.has_price_file or _flat_length(body) > PROMISE_MAX_CHARS:
         return False
-    if ticket_phrases.FIRST_PERSON_RE.search(body):
+    if _personal_context(body):
         return False
     if ticket_phrases.TICKET_RECEIPT_RE.search(body) and ticket_phrases.ANSWER_LATER_RE.search(
         body
     ):
-        return True
-    # Лицо службы и срок — одной фразой: «Our support team uses a similar tool. We'll get back to
-    # you within 2 weeks» — интерес человека, а не подтверждение (ревью продаж 25.11.2026).
-    return any(
+        return _receipt_context(body)
+    return _team_promise(body)
+
+
+def _team_promise(body: str) -> bool:
+    """Лицо службы и срок нужны в одной фразе. Проверяем также остальной текст."""
+    sentences = _SENTENCE.split(body)
+    promised = any(
         ticket_phrases.SERVICE_TEAM_RE.search(sentence)
         and ticket_phrases.ANSWER_LATER_RE.search(sentence)
-        for sentence in _SENTENCE.split(body)
+        for sentence in sentences
     )
+    if not promised:
+        return False
+    return bool(amounts_in(body)) or all(_team_part(part) for part in sentences)
+
+
+def _team_part(part: str) -> bool:
+    text = part.strip(" \t\r\n\u200b.!")
+    return bool(
+        ticket_phrases.SUPPORT_DELAY_RE.fullmatch(text)
+        or ticket_phrases.SUPPORT_RECEIPT_RE.fullmatch(text)
+        or ticket_phrases.TEAM_COURTESY_RE.fullmatch(text)
+        or _service_part(text)
+    )
+
+
+def _support_notice(incoming: Incoming, body: str, pattern: re.Pattern[str]) -> bool:
+    """Короткое самостоятельное уведомление службы без содержательного дополнения."""
+    if incoming.has_price_file or _flat_length(body) > PROMISE_MAX_CHARS:
+        return False
+    text = body.strip()
+    if pattern is ticket_phrases.SUPPORT_SURVEY_RE:
+        text = ticket_phrases.SURVEY_LINK_RE.sub("", text)
+    return pattern.fullmatch(text.rstrip(".!? \t\r\n")) is not None
+
+
+def _support_receipt(incoming: Incoming, body: str) -> bool:
+    return _support_notice(incoming, body, ticket_phrases.SUPPORT_RECEIPT_RE)
+
+
+def _support_delay(incoming: Incoming, body: str) -> bool:
+    return _support_notice(incoming, body, ticket_phrases.SUPPORT_DELAY_RE)
+
+
+def _support_survey(incoming: Incoming, body: str) -> bool:
+    return _support_notice(incoming, body, ticket_phrases.SUPPORT_SURVEY_RE)
 
 
 def _chat_rating(incoming: Incoming, body: str) -> bool:
@@ -321,7 +356,7 @@ def _chat_rating(incoming: Incoming, body: str) -> bool:
     return (
         not incoming.has_price_file
         and _flat_length(body) <= RATING_MAX_CHARS
-        and bool(ticket_phrases.CHAT_RATING_RE.search(body))
+        and ticket_phrases.standalone_rating(body)
     )
 
 
@@ -344,6 +379,9 @@ _SERVICE_PHRASES: tuple[_Check, ...] = (
     _absent_in_text,
     _ticket_receipt,
     _service_promise,
+    _support_receipt,
+    _support_delay,
+    _support_survey,
     _chat_rating,
 )
 
@@ -415,6 +453,9 @@ RULES: tuple[tuple[str, ReplyKind, _Check], ...] = (
     ("автоответчик по тексту", ReplyKind.AUTO_REPLY, _absent_in_text),
     ("подтверждение заявки", ReplyKind.AUTO_REPLY, _ticket_receipt),
     ("служба обещает ответить", ReplyKind.AUTO_REPLY, _service_promise),
+    ("приём обращения службой поддержки", ReplyKind.AUTO_REPLY, _support_receipt),
+    ("задержка обработки обращения", ReplyKind.AUTO_REPLY, _support_delay),
+    ("опрос удовлетворённости поддержкой", ReplyKind.AUTO_REPLY, _support_survey),
     ("оценка разговора", ReplyKind.AUTO_REPLY, _chat_rating),
     ("письмо из знаков препинания", ReplyKind.AUTO_REPLY, _only_punctuation),
     ("письмо робота без суммы и файла", ReplyKind.AUTO_REPLY, _robot_without_file),

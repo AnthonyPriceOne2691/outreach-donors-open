@@ -1,7 +1,7 @@
 """Прогноз рассылки этапа — экран «Рассылка»: очередь первых писем, мощность ящиков по дням с
 разгоном, план на дни вперёд, факт за дни назад, ящики и срок очереди.
 
-Только чтение: несколько сгруппированных запросов, дальше — чистый счёт (`forecast_plan.py`).
+После чтения данных расписание строит `forecast_schedule.py`, план дней — `forecast_plan.py`.
 Правила — не свои: мощность — правило экрана «Домены рассылки», а сегодня — фильтр выбора ящика с
 мягкими отказами (`outreach/capacity.py`); очередь — счёт пачки (`LetterRepository.queued_count`);
 добивки — условие прохода добивок (`outreach.repository.followup_pending`), а их часы у доноров и
@@ -24,8 +24,8 @@ from __future__ import annotations
 import logging
 from collections import Counter, defaultdict
 from collections.abc import Callable, Mapping, Sequence
-from dataclasses import dataclass, replace
-from datetime import UTC, date, datetime, time, timedelta
+from dataclasses import dataclass, field, replace
+from datetime import UTC, date, datetime, timedelta
 from typing import assert_never
 from zoneinfo import ZoneInfo
 
@@ -47,6 +47,7 @@ from backend.features.letters import (
     batch,
     followup_pace,
     followup_window,
+    forecast_schedule,
 )
 from backend.features.letters.chain import FIRST_STEP, MAX_STEPS
 from backend.features.letters.forecast_plan import (
@@ -66,6 +67,11 @@ from backend.features.outreach.repository import DAILY_STEPS, OutreachRepository
 from backend.features.outreach.senders import Warmup, warmup_state
 
 logger = logging.getLogger(__name__)
+
+_StageChains = forecast_schedule._StageChains
+_BoxPlan = forecast_schedule._BoxPlan
+_schedule = forecast_schedule._schedule
+_midnight = forecast_schedule.midnight
 
 #: Начало слов моста, когда письма этапа не уходят вовсе: «…: продажи к почте ещё не подключены».
 WHAT = "Первые письма этапа не уходят"
@@ -122,6 +128,8 @@ class Forecast:
     past: list[tuple[date, Sent]]
     eta: Eta
     mailboxes: list[Mailbox]
+    #: Ближайшая добивка каждого ящика Продаж, если часы окна известны.
+    followup_at: Mapping[int, datetime] = field(default_factory=dict)
 
 
 async def forecast(
@@ -152,17 +160,13 @@ async def forecast(
         later=_later(every, domains, stage, first),
         sent=found.sent,
         idle=_idle(found, unread),
-        refused="; ".join(dict.fromkeys(b.refused for b in found.boxes if b.refused)) or None,
+        refused=_refusals(found),
         blocked=await _blocked(session, stage),
     )
-    chains = Chains(
-        due=await _due(session, stage, first_day, _midnight(first_day + timedelta(days=days))),
-        cap=cfg.FOLLOWUP_PER_SENDER_PER_DAY,
-        sent=await followup_caps.today_by_box(session, moment),
-        clock=_chain_clock(stage, clock),
-    )
+    chains = await _chains(session, stage, policy, clock, moment, days)
+    scheduled, followup_at = forecast_schedule.for_stage(chains, moment, days, stage, policy)
     supply = Supply(queued, answers.extra, sum((answers.stuck or {}).values()))
-    planned, eta = plan(moment, days, clock, boxes, supply, chains)
+    planned, eta = plan(moment, days, clock, boxes, supply, scheduled)
     by_day = await _sent_by_day(session, stage, _midnight(first_day - timedelta(days=back)))
     past = [first_day - timedelta(days=ago) for ago in range(back, 0, -1)]
     return Forecast(
@@ -181,21 +185,64 @@ async def forecast(
         past=[(day, by_day.get(day, Sent())) for day in past],
         eta=eta,
         mailboxes=[_mailbox(box, moment, first) for box in found.boxes],
+        followup_at=followup_at,
     )
 
 
-def _midnight(day: date) -> datetime:
-    return datetime.combine(day, time.min, tzinfo=UTC)
+def _refusals(found: Today) -> str | None:
+    return "; ".join(dict.fromkeys(box.refused for box in found.boxes if box.refused)) or None
 
 
-def _chain_clock(stage: Stage, clock: Clock) -> Clock | None:
-    """Свои часы добивок: у доноров и рекламодателей — окно автоотправки, даже когда очередь шлют
-    руками (`followup_window.py`), в поясе очереди, а он неизвестен — в запасном, и пауза ящика. У
-    продаж своих нет (`None`): окно их добивок — окно этапа, как у первых писем."""
+type _Batch = tuple[datetime, int | None, int]
+
+
+async def _chains(
+    session: AsyncSession,
+    stage: Stage,
+    policy: stages.MailPolicy,
+    clock: Clock,
+    moment: datetime,
+    days: int,
+) -> Chains:
+    """Предел этапа применяется к фактическому счёту каждого ящика отдельно."""
+    until = _midnight(moment.date() + timedelta(days=days))
+    own = _chain_clock(stage, clock, gap_min=policy.followup_gap_min)
+    cap = followup_caps.daily_cap(policy.followup_per_sender_per_day)
+    sent = await followup_caps.today_by_box(session, moment)
+    if stage in followup_window.STAGES:
+        # У доноров и рекламодателей число полных пауз в окне считает forecast_plan.
+        totals = await _due_by_day(session, stage, moment.date(), until)
+        return Chains(due=totals, cap=cap, sent=sent, clock=own)
+    arrivals = await _due(session, stage, moment, until)
+    due: defaultdict[date, Counter[int | None]] = defaultdict(Counter)
+    by_box: defaultdict[int, list[tuple[datetime, int]]] = defaultdict(list)
+    for day, batches in arrivals.items():
+        for at, box, count in batches:
+            due[day][box] += count
+            if box is not None:
+                by_box[box].append((at, count))
+    busy: dict[int, datetime] = {}
+    if own.pace is not None and by_box:
+        rest = await followup_pace.Rest.load(session, moment, policies={stage: policy})
+        busy = rest.busy(moment)
+    return _StageChains(
+        due=dict(due),
+        cap=cap,
+        sent=sent,
+        clock=own,
+        arrivals=dict(by_box),
+        busy=busy,
+        recent=await followup_caps.hourly_history(session, moment, set(by_box)),
+    )
+
+
+def _chain_clock(stage: Stage, clock: Clock, gap_min: int | None = None) -> Clock:
+    """Добивки получают собственный темп. У Продаж сохраняются окно и пояс этапа."""
+    pace = followup_pace.pace(gap_min)
     if stage not in followup_window.STAGES:
-        return None
+        return replace(clock, pace=pace)
     zone = clock.zone or autosend_window.fallback()
-    return Clock(autosend_window.frame(), zone, followup_pace.pace())
+    return Clock(autosend_window.frame(), zone, pace)
 
 
 def _later(
@@ -278,12 +325,10 @@ class _Answers:
 async def _answers(
     session: AsyncSession, stage: Stage, policy: stages.MailPolicy, now: datetime
 ) -> _Answers:
-    """Ответы модуля этапа прогнозу. У продаж — мостом (`core/stage_forecast.py`): сколько первых
-    писем ещё напишет сборка, пояс получателей очереди (только при окне, `capacity.queue_zone`) и
-    письма, которые не уйдут, пока их не поправят. У доноров и рекламодателей очередь собирает
-    человек; пояс получателей — только когда очередь уходит сама и у её прохода есть окно
-    (`autosend_window.queue_zone`); не уйдут, пока их не поправят, письма, оставшиеся шаблоном
-    (`_templated`)."""
+    """Запас сборки, пояс очереди и препятствия отправке. Продажи отвечают через мост.
+    У доноров и рекламодателей очередь собирает человек, шаблоны остаются до правки.
+    Пояс нужен только при действующем окне получателя.
+    """
     match stage:
         case Stage.DONORS | Stage.ADVERTISERS:
             return _Answers(
@@ -309,7 +354,7 @@ async def _templated(session: AsyncSession, stage: Stage) -> dict[str, int] | No
     return {batch.TEMPLATED: found} if found else None
 
 
-async def _due(
+async def _due_by_day(
     session: AsyncSession, stage: Stage, first_day: date, until: datetime
 ) -> dict[date, Counter[int | None]]:
     """Добивки этапа по UTC-дню срока и ящику переписки — условием прохода добивок
@@ -327,6 +372,27 @@ async def _due(
     due: defaultdict[date, Counter[int | None]] = defaultdict(Counter)
     for found, box, count in rows.tuples().all():
         due[max(found, first_day)][box] += count
+    return dict(due)
+
+
+async def _due(
+    session: AsyncSession, stage: Stage, now: datetime, until: datetime
+) -> dict[date, list[_Batch]]:
+    """Сроки по ящикам в порядке наступления. Все просроченные доступны с текущей минуты."""
+    at = func.greatest(MessageModel.next_action_at, now)
+    rows = await session.execute(
+        select(at, MessageModel.sender_id, func.count())
+        .select_from(MessageModel)
+        .join(CampaignModel, CampaignModel.id == MessageModel.campaign_id)
+        .where(*followup_pending(), CampaignModel.stage == stage)
+        .where(MessageModel.next_action_at < until)
+        .group_by(at, MessageModel.sender_id)
+        .order_by(at, MessageModel.sender_id)
+    )
+    due: defaultdict[date, list[_Batch]] = defaultdict(list)
+    for found, box, count in rows.tuples():
+        moment = found.astimezone(UTC)
+        due[moment.date()].append((moment, box, count))
     return dict(due)
 
 

@@ -59,6 +59,7 @@ from backend.features.core.usage import LlmCapExceededError, OwnCap, ensure_llm_
 from backend.features.crawl import judge_second
 from backend.features.crawl.judge import Case, Judged, Outcome, case_of, judge_seen
 from backend.features.crawl.judge_client import JudgeClient
+from backend.features.crawl.judge_facts import fact_warning_scope
 from backend.features.crawl.judge_rules import ADVICE_WORDS, Advice
 from backend.features.crawl.judge_store import JUDGEMENT_TTL_DAYS, Cohort, catalog_donors, cohort_of
 from backend.features.crawl.judge_text import Seen, gather
@@ -224,8 +225,9 @@ async def plan_pass(
     судимая пара, которая ждёт второго круга (`judge_second.waiting`), — снова в плане."""
     cohort = cohort_of(model or llm_cfg.ADVERTISER_JUDGE_MODEL)
     moment = now or datetime.now(UTC)
-    fresh = set() if again else await _fresh_pairs(session, cohort, moment)
+    to_skip = set() if again else await _fresh_pairs(session, cohort, moment)
     waiting = await judge_second.waiting(session, cohort, moment)
+    to_skip.difference_update(waiting)
     ids: list[int] = []
     in_sample_count = skipped = without_page = for_second = 0
     by_verdict: Counter[str] = Counter()
@@ -233,21 +235,23 @@ async def plan_pass(
     for candidate_id, verdict, donor, target, page, in_turn in await _candidates(
         session, verdicts, sample_only=sample_only, spread=per_donor is not None
     ):
-        if (donor, target) in fresh and (donor, target) not in waiting:
+        if (donor, target) in to_skip:
             skipped += 1
             continue
         if not page:
             without_page += 1
             continue
-        if per_donor is not None and by_donor[donor] >= per_donor:
+        needs_second = (donor, target) in waiting
+        if not needs_second and per_donor is not None and by_donor[donor] >= per_donor:
             continue
         if limit is not None and len(ids) >= limit:
             continue
         ids.append(candidate_id)
-        for_second += (donor, target) in waiting
+        for_second += needs_second
         in_sample_count += in_turn
         by_verdict[Verdict(verdict).value] += 1
-        by_donor[donor] += 1
+        # Ожидающий учитывается среди доноров, но не занимает место нового случая.
+        by_donor[donor] += int(not needs_second)
     per_case, from_history = await _per_case(session, cohort)
     second = await judge_second.planned(
         session, cohort, waiting=for_second, new=len(ids) - for_second
@@ -387,6 +391,7 @@ async def _cases(session: AsyncSession, ids: Sequence[int], report: PassReport) 
     return cases
 
 
+@fact_warning_scope()
 async def run_pass(
     session: AsyncSession,
     plan: JudgePlan,

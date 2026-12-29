@@ -24,8 +24,6 @@ from backend.features.sales.models import SalesChainTemplateModel
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-ROOT = Path(__file__).resolve().parent.parent
-
 FIRST_BODY = (
     "[greeting] rewrite\nHello {{name}},\n\n"
     "[opening] rewrite\nThis is a made-up test opening about {{site}} for {{company}} only.\n\n"
@@ -166,15 +164,25 @@ def test_unreadable_file_is_refused_whole_in_words(tmp_path: Path, raw: bytes, w
     assert str(refused.value).startswith(words)
 
 
-def test_a_file_inside_the_repository_is_not_read_at_all() -> None:
-    """Файла нет и не создаётся: отказ — по месту, до чтения."""
-    inside = ROOT / "delivery" / "цепочка.json"
+def test_a_file_inside_the_repository_is_not_read_at_all(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Отказ по расположению файла в синтетической копии до попытки чтения."""
+    root = tmp_path.resolve()
+    (root / ".git").mkdir()
+    (root / "backend/features/sales").mkdir(parents=True)
+    (root / "delivery").mkdir()
+    inside = root / "delivery" / "цепочка.json"
 
+    def forbidden_read(path: Path) -> bytes:
+        pytest.fail(f"Попытка чтения файла внутри репозитория — {path}")
+
+    monkeypatch.setattr(Path, "read_bytes", forbidden_read)
     with pytest.raises(ChainFileError) as refused:
         chain_load.read(inside, NO_SENDER)
 
     assert str(refused.value) == (
-        f"файл {inside} лежит в копии репозитория {ROOT} — тексты писем уехали бы "
+        f"файл {inside} лежит в копии репозитория {root} — тексты писем уехали бы "
         "в публичную историю; положите файл вне репозитория"
     )
     assert not inside.exists()

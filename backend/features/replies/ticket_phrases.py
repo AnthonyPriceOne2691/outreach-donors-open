@@ -5,6 +5,13 @@
 обращение получено» и номер заявки. Правило (`classify`) требует их вместе: фразу о
 приёме пишет и человек, передавший письмо коллеге, а в заявку с номером отвечает и
 живой сотрудник. Языки и сборка шаблона — общие с `phrases`.
+
+Для самостоятельных уведомлений без номера предусмотрены отдельные фразы
+приёма заявки службой поддержки, задержки обработки и опроса удовлетворённости.
+Они проверяются целиком после отделения цитаты. У опроса допускается ссылка.
+Дополнительный содержательный текст исключает срабатывание этих правил.
+Матрица языков задана в `phrases.LANGUAGES`. Свободные пересказы уведомлений
+и произвольные подписи остаются за пределами новых шаблонов.
 """
 
 from __future__ import annotations
@@ -15,20 +22,20 @@ from backend.features.replies.phrases import LANGUAGES, compiled
 
 Table = dict[str, tuple[str, ...]]
 
-#: Подтверждение заявки системой поддержки: «ваше обращение получено»,
-#: «your case has been assigned», «оцените качество обслуживания». Так пишет
-#: и живой сотрудник поддержки, поэтому фраза решает только вместе с номером
-#: заявки (`TICKET_NUMBER_RE`), а сумма и файл её перевешивают (`classify`).
-#: Проверка прода 06–09.11.2026: подтверждения служб поддержки с `support@`
-#: («#… Заявка закрыта», «[#…] Re: …», «Case Creation Confirmation - Case #…»)
-#: стояли ответом человека и ждали его на экране.
-#:
-#: «Ваше письмо получили» без лица службы сюда не входит: так отвечает и
-#: человек, который передал письмо коллеге.
+#: Проверка прода 06–09.11.2026 выявила служебные подтверждения с `support@` среди живых ответов.
+#: Для подтверждения нужны фраза приёма и номер заявки (`TICKET_NUMBER_RE`).
+#: Сумма и файл важнее. О получении письма и передаче коллеге сообщает и человек.
+# Обозначения номера общие для поиска заявки и проверки фразы подтверждения.
+_NUMBER_SIGN = r"(?:#|№|n[°º]|no\.?|nr\.?|id|number|nummer|número|numero|numer|номер)"
+# Между названием заявки и подтверждением допустим её номер без свободного текста.
+_RECEIPT_ID = (
+    rf"(?:\s*(?:[(\[]\s*)?(?:{_NUMBER_SIGN}\s*[:#]?\s*)?"
+    r"(?:[#№]\s*)?(?:[a-z]{1,6}-)?\d{3,}(?:-[a-z]+)?(?:\s*[)\]])?)?\s+"
+)
 TICKET_RECEIPT: Table = {
     "en": (
         r"\byour\s+(?:support\s+)?(?:request|ticket|case|enquiry|inquiry|message|e-?mail|query)\b"
-        r"[^.!?]{0,60}?\b(?:has|have|was|were|is)\s+(?:been\s+|now\s+)?"
+        rf"{_RECEIPT_ID}\b(?:has|have|was|were|is)\s+(?:been\s+|now\s+)?"
         r"(?:received|created|logged|registered|opened|forwarded|assigned|escalated|submitted)\b",
         r"\bwe(?:\s+have|['’]ve)\s+(?:successfully\s+)?received\s+your\s+(?:support\s+)?"
         r"(?:request|ticket|case|enquiry|inquiry|message|e-?mail|query)\b",
@@ -43,15 +50,16 @@ TICKET_RECEIPT: Table = {
         r"\bthank(?:s|\s+you)\s+for\s+opening\s+a\s+new\s+(?:support\s+)?(?:ticket|case|request)\b",
     ),
     "de": (
-        r"\bihre?\s+(?:anfrage|nachricht|e-?mail|ticket|meldung|support-?anfrage)\b[^.!?]{0,60}?"
-        r"\b(?:ist|wurde|wird)\b[^.!?]{0,30}?"
+        r"\bihre?\s+(?:anfrage|nachricht|e-?mail|ticket|meldung|support-?anfrage)\b"
+        rf"{_RECEIPT_ID}(?:ist|wurde|wird)\s+(?:(?:bei\s+uns|erfolgreich)\s+)?"
         r"\b(?:eingegangen|erhalten|registriert|angelegt|erfasst|weitergeleitet|zugewiesen)\b",
         r"\bwir\s+haben\s+ihre?\s+(?:anfrage|nachricht|e-?mail)\s+(?:erhalten|bekommen)\b",
         r"\b(?:ticket|vorgangs|anfrage)-?\s*(?:nummer|nr\.)",
         r"\bbewerten\s+sie\s+(?:unseren?\s+|den\s+)?(?:service|support|kundenservice)\b",
     ),
     "fr": (
-        r"\bvotre\s+(?:demande|message|ticket|requête|e-?mail|dossier)\b[^.!?]{0,60}?"
+        r"\bvotre\s+(?:demande|message|ticket|requête|e-?mail|dossier)\b"
+        rf"{_RECEIPT_ID}(?:d['’]assistance\s+)?"
         r"\b(?:a\s+(?:bien\s+)?été|est)\s+(?:bien\s+)?"
         r"(?:reçue?|enregistrée?|créée?|transmise?|prise?\s+en\s+compte|attribuée?)",
         r"\bnous\s+avons\s+(?:bien\s+)?reçu\s+votre\s+(?:demande|message|e-?mail|requête)\b",
@@ -59,14 +67,16 @@ TICKET_RECEIPT: Table = {
         r"\b(?:évaluez|notez)\s+(?:notre|le)\s+(?:service|support)\b",
     ),
     "es": (
-        r"\bsu\s+(?:solicitud|mensaje|consulta|ticket|caso|petición|correo)\b[^.!?]{0,60}?"
+        r"\bsu\s+(?:solicitud|mensaje|consulta|ticket|caso|petición|correo)\b"
+        rf"{_RECEIPT_ID}(?:de\s+soporte\s+)?"
         r"\b(?:ha\s+sido|fue)\s+(?:recibid[oa]|registrad[oa]|cread[oa]|asignad[oa]|remitid[oa])\b",
         r"\bhemos\s+recibido\s+su\s+(?:solicitud|mensaje|consulta|correo|petición)\b",
         r"\bnúmero\s+de\s+(?:ticket|caso|solicitud|incidencia)\b",
         r"\bvalore\s+(?:nuestr[oa]\s+|el\s+|la\s+)?(?:servicio|soporte|atención)\b",
     ),
     "it": (
-        r"\bla\s+(?:sua|tua|vostra)\s+(?:richiesta|segnalazione|e-?mail|pratica)\b[^.!?]{0,60}?"
+        r"\bla\s+(?:sua|tua|vostra)\s+(?:richiesta|segnalazione|e-?mail|pratica)\b"
+        rf"{_RECEIPT_ID}(?:di\s+assistenza\s+)?"
         r"(?:\bè|\be['’])\s+stata\s+(?:ricevuta|registrata|presa\s+in\s+carico|inoltrata|assegnata)\b",
         r"\babbiamo\s+ricevuto\s+(?:la\s+|il\s+)?(?:sua|tua|vostra|suo|tuo|vostro)\s+"
         r"(?:richiesta|e-?mail|segnalazione|messaggio)\b",
@@ -75,14 +85,15 @@ TICKET_RECEIPT: Table = {
     ),
     "pt": (
         r"\b(?:sua|seu)\s+(?:solicitação|solicitacao|pedido|chamado|mensagem|ticket|e-?mail)\b"
-        r"[^.!?]{0,60}?\b(?:foi|está)\s+(?:recebid[oa]|registrad[oa]|criad[oa]|encaminhad[oa]|atribuíd[oa])\b",
+        rf"{_RECEIPT_ID}(?:de\s+suporte\s+)?(?:foi|está)\s+"
+        r"(?:recebid[oa]|registrad[oa]|criad[oa]|encaminhad[oa]|atribuíd[oa])\b",
         r"\brecebemos\s+(?:a\s+sua|o\s+seu|sua|seu)\s+(?:solicitação|pedido|mensagem|e-?mail|chamado)\b",
         r"\bnúmero\s+do\s+(?:chamado|ticket|protocolo|pedido)\b",
         r"\bavalie\s+(?:o\s+)?(?:nosso\s+)?(?:atendimento|suporte|serviço)\b",
     ),
     "nl": (
-        r"\buw\s+(?:verzoek|aanvraag|bericht|e-?mail|ticket|melding|vraag)\b[^.!?]{0,60}?"
-        r"\b(?:is|werd)\s+(?:in\s+goede\s+orde\s+)?"
+        r"\buw\s+(?:verzoek|aanvraag|bericht|e-?mail|ticket|melding|vraag)\b"
+        rf"{_RECEIPT_ID}(?:is|werd)\s+(?:in\s+goede\s+orde\s+)?"
         r"(?:ontvangen|geregistreerd|aangemaakt|doorgestuurd|toegewezen)\b",
         r"\b(?:wij|we)\s+hebben\s+uw\s+(?:verzoek|aanvraag|bericht|e-?mail|vraag)\s+"
         r"(?:in\s+goede\s+orde\s+)?ontvangen\b",
@@ -90,14 +101,15 @@ TICKET_RECEIPT: Table = {
         r"\bbeoordeel\s+(?:onze|de)\s+(?:service|klantenservice|dienstverlening)\b",
     ),
     "pl": (
-        r"\b(?:twoje|pana|pani|państwa)\s+zgłoszenie\b[^.!?]{0,60}?"
+        rf"\b(?:twoje|pana|pani|państwa)\s+zgłoszenie\b{_RECEIPT_ID}"
         r"\bzostało\s+(?:przyjęte|zarejestrowane|utworzone|przekazane|przydzielone)\b",
         r"\botrzymaliśmy\s+(?:twoje|pana|pani|państwa)\s+(?:zgłoszenie|wiadomość|zapytanie)\b",
         r"\bnumer\s+zgłoszenia\b",
         r"\boceń\s+(?:naszą\s+)?(?:obsługę|pomoc)\b",
     ),
     "ru": (
-        r"\bваш[еаи]?\s+(?:обращение|заявка|запрос|письмо|сообщение|вопрос)\b[^.!?]{0,60}?"
+        r"\bваш[еаи]?\s+(?:обращение|заявка|запрос|письмо|сообщение|вопрос)\b"
+        rf"{_RECEIPT_ID}(?:в\s+службу\s+поддержки\s+)?"
         r"\b(?:был[аои]?\s+)?(?:получен|принят|зарегистрирован|передан|направлен|создан)[аоы]?\b",
         r"\bприсвоен[оа]?\s+(?:номер|№)",
         r"\bномер\s+(?:вашего\s+|вашей\s+)?(?:обращения|заявки|запроса|тикета)\b",
@@ -106,9 +118,8 @@ TICKET_RECEIPT: Table = {
     ),
 }
 
-#: Как система поддержки называет заявку перед её номером: «Case #12345»,
-#: «Заявка № 1234», «Ticket-Nr. 54321». Само слово заявкой письмо не делает —
-#: только с номером сразу за ним (`TICKET_NUMBER_RE`).
+#: Название заявки учитывается вместе с номером сразу за ним (`TICKET_NUMBER_RE`).
+#: Примеры — «Case #12345», «Заявка № 1234», «Ticket-Nr. 54321».
 TICKET_WORD: Table = {
     "en": (r"ticket", r"case", r"request", r"incident"),
     "de": (r"ticket", r"anfrage", r"vorgang"),
@@ -123,9 +134,109 @@ TICKET_WORD: Table = {
 
 TICKET_RECEIPT_RE = compiled(TICKET_RECEIPT)
 
-#: Знак номера после слова заявки: «#», «№», «No.», «Nr.», «n°», «ID», «number», «номер».
-#: «ID» — проверка прода 25.11.2026: «Your ticket ID is 12345-E» номером не считался.
-_NUMBER_SIGN = r"(?:#|№|n[°º]|no\.?|nr\.?|id|number|nummer|número|numero|numer|номер)"
+# Самостоятельные уведомления без обязательного номера. Используются только
+# через fullmatch, чтобы не принять упоминание шаблона за служебное письмо.
+SUPPORT_RECEIPT: Table = {
+    "en": (
+        r"(?:we(?:\s+have|['’]ve)?\s+received\s+your\s+support\s+(?:request|ticket)"
+        r"|your\s+support\s+(?:request|ticket)\s+has\s+been\s+(?:received|registered))",
+    ),
+    "de": (
+        r"(?:wir\s+haben\s+ihre\s+support-?anfrage\s+erhalten"
+        r"|ihre\s+support-?anfrage\s+ist\s+bei\s+uns\s+eingegangen)",
+    ),
+    "fr": (r"nous\s+avons\s+(?:bien\s+)?reçu\s+votre\s+demande\s+d['’]assistance",),
+    "es": (r"hemos\s+recibido\s+su\s+solicitud\s+de\s+soporte",),
+    "it": (r"abbiamo\s+ricevuto\s+la\s+(?:sua|tua)\s+richiesta\s+di\s+assistenza",),
+    "pt": (r"recebemos\s+(?:a\s+)?sua\s+solicitação\s+de\s+suporte",),
+    "nl": (r"(?:wij|we)\s+hebben\s+uw\s+supportverzoek\s+ontvangen",),
+    "pl": (r"otrzymaliśmy\s+(?:twoje|państwa)\s+zgłoszenie\s+do\s+działu\s+wsparcia",),
+    "ru": (
+        r"(?:служба\s+поддержки\s+получила\s+ваше\s+обращение"
+        r"|ваше\s+обращение\s+в\s+службу\s+поддержки\s+(?:получено|принято))",
+    ),
+}
+
+SUPPORT_DELAY: Table = {
+    "en": (
+        r"(?:processing\s+your\s+support\s+(?:request|ticket)\s+is\s+taking\s+longer"
+        r"\s+than\s+(?:usual|expected)|our\s+support\s+team\s+is\s+currently\s+experiencing"
+        r"\s+(?:a\s+high\s+volume\s+of\s+requests|longer\s+than\s+usual\s+response\s+times))",
+    ),
+    "de": (r"die\s+bearbeitung\s+ihrer\s+support-?anfrage\s+dauert\s+länger\s+als\s+üblich",),
+    "fr": (
+        r"le\s+traitement\s+de\s+votre\s+demande\s+d['’]assistance\s+prend\s+plus"
+        r"\s+de\s+temps\s+que\s+prévu",
+    ),
+    "es": (
+        r"estamos\s+tardando\s+más\s+de\s+lo\s+habitual\s+en\s+procesar\s+su"
+        r"\s+solicitud\s+de\s+soporte",
+    ),
+    "it": (
+        r"la\s+gestione\s+della\s+(?:sua|tua)\s+richiesta\s+di\s+assistenza"
+        r"\s+richiede\s+più\s+tempo\s+del\s+previsto",
+    ),
+    "pt": (
+        r"o\s+processamento\s+da\s+sua\s+solicitação\s+de\s+suporte\s+está"
+        r"\s+demorando\s+mais\s+do\s+que\s+o\s+habitual",
+    ),
+    "nl": (r"de\s+verwerking\s+van\s+uw\s+supportverzoek\s+duurt\s+langer\s+dan\s+gebruikelijk",),
+    "pl": (r"obsługa\s+(?:twojego|państwa)\s+zgłoszenia\s+trwa\s+dłużej\s+niż\s+zwykle",),
+    "ru": (
+        r"(?:обработка\s+вашего\s+обращения\s+(?:в\s+службу\s+поддержки\s+)?"
+        r"(?:занимает\s+больше\s+времени,?\s+чем\s+обычно|задерживается)"
+        r"|служба\s+поддержки\s+отвечает\s+дольше\s+обычного)",
+    ),
+}
+
+# Вопрос о помощи требует явного упоминания службы. Без него так пишет и человек.
+SUPPORT_SURVEY: Table = {
+    "en": (
+        r"how\s+satisfied\s+(?:are|were)\s+you\s+with\s+(?:our|the)\s+"
+        r"(?:customer\s+)?support(?:\s+you\s+received)?",
+        r"did\s+our\s+(?:customer\s+)?support\s+team\s+help\s+you",
+        r"was\s+our\s+(?:customer\s+)?support\s+team\s+able\s+to\s+help\s+you",
+    ),
+    "de": (
+        r"wie\s+zufrieden\s+(?:sind|waren)\s+sie\s+mit\s+unserem\s+(?:support|kundenservice)",
+        r"konnte\s+ihnen\s+unser\s+(?:support-?team|kundenservice)\s+helfen",
+    ),
+    "fr": (
+        r"êtes-vous\s+satisfait(?:e)?\s+de\s+notre\s+service\s+client",
+        r"notre\s+service\s+client\s+a-t-il\s+pu\s+vous\s+aider",
+    ),
+    "es": (
+        r"¿?qué\s+tan\s+satisfech[oa]\s+está\s+con\s+nuestro\s+servicio\s+de\s+soporte",
+        r"¿?pudo\s+nuestro\s+equipo\s+de\s+soporte\s+ayudarle",
+    ),
+    "it": (
+        r"quanto\s+è\s+soddisfatt[oa]\s+del\s+nostro\s+servizio\s+di\s+assistenza",
+        r"il\s+nostro\s+servizio\s+di\s+assistenza\s+(?:le|ti)\s+è\s+stato\s+utile",
+    ),
+    "pt": (
+        r"qual\s+é\s+o\s+seu\s+grau\s+de\s+satisfação\s+com\s+nosso\s+atendimento",
+        r"(?:a\s+)?nossa\s+equipe\s+de\s+suporte\s+conseguiu\s+ajudar\s+você",
+    ),
+    "nl": (
+        r"hoe\s+tevreden\s+bent\s+u\s+over\s+onze\s+klantenservice",
+        r"heeft\s+onze\s+klantenservice\s+u\s+kunnen\s+helpen",
+    ),
+    "pl": (
+        r"jak\s+oceniasz\s+jakość\s+naszej\s+obsługi\s+klienta",
+        r"czy\s+nasz\s+zespół\s+wsparcia\s+(?:ci|państwu)\s+pomógł",
+    ),
+    "ru": (
+        r"насколько\s+вы\s+довольны\s+работой\s+(?:нашей\s+)?службы\s+поддержки",
+        r"помогли\s+ли\s+вам\s+(?:наши\s+)?специалисты\s+(?:службы\s+)?поддержки",
+        r"помогла\s+ли\s+вам\s+(?:наша\s+)?служба\s+поддержки",
+    ),
+}
+
+SUPPORT_RECEIPT_RE = compiled(SUPPORT_RECEIPT)
+SUPPORT_DELAY_RE = compiled(SUPPORT_DELAY)
+SUPPORT_SURVEY_RE = compiled(SUPPORT_SURVEY)
+SURVEY_LINK_RE = re.compile(r"\s+(?:<https?://[^<>\s]+>|https?://[^<>\s]+)\s*$", re.I)
+
 _TICKET_WORDS = "|".join(word for lang in LANGUAGES for word in TICKET_WORD[lang])
 
 #: Номер заявки — в теме или в тексте. Голое число номером не считается:
@@ -243,7 +354,10 @@ CHAT_RATING: Table = {
 
 
 def _either_order(verb: str, time: str) -> str:
-    return rf"\b(?:{verb})\b[^.!?]{{0,60}}?\b(?:{time})|\b(?:{time})\b[^.!?]{{0,60}}?\b(?:{verb})\b"
+    channel = r"(?:via|by)\s+e-?mail"
+    forward = rf"\s+(?:(?:{channel}|with\s+a\s+response|uns|con\s+usted|вам|с\s+вами)\s+)?"
+    reverse = r"\s+(?:(?:bei\s+ihnen|stunden?|tagen?|uur|dagen|час(?:а|ов)?|дн(?:я|ей))\s+)?"
+    return rf"\b(?:{verb}){forward}(?:{time})\b|\b(?:{time}){reverse}(?:{verb})\b"
 
 
 SERVICE_TEAM_RE = compiled(SERVICE_TEAM)
@@ -259,9 +373,103 @@ ANSWER_LATER_RE = re.compile(
 )
 CHAT_RATING_RE = compiled(CHAT_RATING)
 
-#: Первое лицо единственного числа — пишет человек: служба о себе говорит «мы» и «команда».
-#: «Thanks, I've forwarded your email to our support team and I'll get back to you shortly»,
-#: «ich habe es an unser Support-Team weitergeleitet, wir melden uns bald» (ревью продаж
-#: 25.11.2026). «I» — только заглавное: строчное «i» — польское «и» и итальянский артикль; «ja»
-#: не берём — это и немецкое, и нидерландское «да».
+#: Первое лицо единственного числа указывает на человека (ревью продаж 25.11.2026).
+#: «I» — только заглавное, строчное «i» бывает польским союзом и итальянским артиклем.
+#: «ja» исключено, поскольку означает «да» в немецком и нидерландском.
 FIRST_PERSON_RE = re.compile(r"\bI\b|(?i:\b(?:ich|je|ik|eu|io|yo|я)\b|\bj['’])")
+
+# Номер заказа не подтверждает регистрацию обращения.
+ORDER_NUMBER_RE = re.compile(
+    r"\b(?:order|bestellung|bestellnummer|commande|pedido|ordine|bestelling|"
+    r"ordernummer|zamówieni[ae]|заказ[а]?)\s*(?:no\.?|nr\.?|id|number|номер)?"
+    r"\s*[:№#-]*\s*\d{3,}\b",
+    re.I,
+)
+COLLEAGUE_RE = re.compile(
+    r"\b(?:colleagues?|kolleg(?:e|en|in|innen)|collègues?|compañer[oa]s?|"
+    r"colleg[ahoie]+|colegas?|collega(?:['’]s)?|koleg\w*|koledze|koleż\w*|коллег\w*)\b",
+    re.I,
+)
+# В ссылке на опрос вопросительный знак открывает параметры адреса.
+_WEB_LINK_RE = re.compile(r"<?https?://[^\s<>]+>?", re.I)
+# Вариант оценки состоит из короткой числовой метки и следующей за ней ссылки.
+_RATING_OPTION_RE = re.compile(
+    r"^[ \t]*(?:10|[0-9])[ \t]*\r?\n[ \t]*<?https?://[^\s<>]+>?[ \t]*\r?$",
+    re.I | re.M,
+)
+# Точка в сокращённом обозначении номера не завершает фразу.
+_PARTS_RE = re.compile(r"(?<=[.!])(?<!\bn[or]\.)\s+|\n{2,}", re.I)
+_SALUTATION_RE = re.compile(r"^(?:dear\s+\w+|hello|hi),\s+", re.I)
+PROMISE_START_RE = re.compile(
+    r"(?:(?:and|und|et|y|e|en|i|и)(?:\s+|\Z))?(?:we(?:['’]ll|\s+will)?|will|our\s+team\s+will|"
+    r"wir\s+werden|nous\s+vous|le|wij\s+zullen|nemen|мы|to\s+an\s+agent\s+who\s+will|"
+    r"team(?:\s+(?:wird(?:\s+sich)?|vous|se|le|ti|zal|neemt))?|"
+    r"(?:once\s+you\s+share\s+these\s+details,\s+)?team\s+will"
+    r"(?:\s+review\s+your\s+request\s+and)?)?",
+    re.I,
+)
+PROMISE_END_RE = re.compile(
+    r"(?:hours?|days?|weeks?|heures?|horas?|ore|час(?:а|ов)?|дн(?:я|ей)|"
+    r"godzin(?:y|ę)?|met\s+u\s+op|to\s+możliwe)?",
+    re.I,
+)
+GREETING_RE = re.compile(
+    r"(?:hello|hi|dear\s+\w+|thanks?\s+for\s+writing\s+in|"
+    r"(?:thanks|thank\s+you)\s+for\s+contacting\s+(?:us|(?:[\w-]+\s+){0,4}(?:support|help\s+desk))|"
+    r"vielen\s+dank|bonjour|hola|gentile\s+cliente|"
+    r"olá|beste|dzień\s+dobry|здравствуйте|спасибо\s+за\s+письмо|пожалуйста|"
+    r"welcome\s+to\s+\w+,\s+and)[,.! ]*",
+    re.I,
+)
+# Вводные фразы и подписи самостоятельного обещания команды поддержки.
+TEAM_COURTESY_RE = re.compile(
+    r"(?:thanks\s+for\s+your\s+email|vielen\s+dank\s+für\s+ihre\s+nachricht|"
+    r"merci\s+pour\s+votre\s+message|gracias\s+por\s+su\s+mensaje|"
+    r"grazie\s+per\s+il\s+messaggio|obrigad[oa]\s+pela\s+mensagem|"
+    r"bedankt\s+voor\s+uw\s+bericht|dziękujemy\s+za\s+wiadomość|"
+    r"(?:welcome\s+to|regards,)\s+(?:[\w-]+\s+){0,3}[\w-]+)",
+    re.I,
+)
+SERVICE_FOLLOWUP_RE = re.compile(
+    r"(?:you\s+will\s+be\s+notified(?:\s+via\s+email)?(?:\s+once\s+an\s+agent\s+responds)?|"
+    r"если\s+предложение\s+заинтересует,?\s+с\s+вами\s+свяжутся|"
+    r"your\s+enquiry\s+is\s+important\s+to\s+us|thank\s+you\s+for\s+your\s+email|"
+    r"in\s+the\s+meantime,?\s+you\s+may\s+find\s+a\s+quick\s+answer\s+to\s+your\s+question"
+    r"\s+in\s+our\s+help\s+cent(?:re|er)|(?:kind\s+regards|cheers),\s+(?:[\w-]+\s+){0,4}"
+    r"(?:support|customer\s+service)\s+team|for\s+your\s+security,?\s+please\s+confirm"
+    r"\s+your\s+full\s+name\s+and\s+date\s+of\s+birth|our\s+average\s+response\s+time"
+    r"\s+is\s+(?:one|\d+)\s+(?:business\s+)?(?:days?|hours?))",
+    re.I,
+)
+RECEIPT_TAIL_RE = re.compile(
+    r"(?:and\s+a\s+ticket\s+was\s+opened|y\s+será\s+atendida|e\s+retornaremos|"
+    r"в\s+нужный\s+отдел|и\s+зарегистрировано\s+под\s+номером\s+\d+|"
+    r"ответ\s+прид[её]т\s+в\s+ближайшее\s+время|"
+    r"\(#\d+\)\s+based\s+on\s+your\s+email(?:\s+today)?|"
+    r"[№#]?\s*\d{3,}(?:-[a-z]+)?|обслуживания)",
+    re.I,
+)
+
+
+def has_ticket_number(text: str) -> bool:
+    """Ищем номер заявки вне реквизитов заказа."""
+    return TICKET_NUMBER_RE.search(ORDER_NUMBER_RE.sub("", text)) is not None
+
+
+def without_links(body: str) -> str:
+    return _WEB_LINK_RE.sub("", body)
+
+
+def receipt_parts(body: str) -> list[str]:
+    """Убираем варианты оценки вместе со ссылками до разделения на фразы."""
+    return _PARTS_RE.split(without_links(_RATING_OPTION_RE.sub("", body)))
+
+
+def without_salutation(text: str) -> str:
+    return _SALUTATION_RE.sub("", text)
+
+
+def standalone_rating(body: str) -> bool:
+    """Оценка чата образует самостоятельное уведомление, возможно со ссылкой."""
+    text = SURVEY_LINK_RE.sub("", body.strip()).rstrip(".!? \t\r\n")
+    return CHAT_RATING_RE.fullmatch(text) is not None
