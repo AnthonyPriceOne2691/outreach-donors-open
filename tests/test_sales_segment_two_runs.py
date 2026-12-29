@@ -9,7 +9,11 @@ from backend.features.contacts.quality import Candidate as Address
 from backend.features.core.domain import ContactSource, ContactStatus
 from backend.features.core.models.donor import ContactModel
 from backend.features.sales.models import SalesHypothesisModel
-from backend.features.sales.segment_models import Lane, SalesSegmentCandidateModel
+from backend.features.sales.segment_models import (
+    Lane,
+    SalesSegmentCandidateModel,
+    SalesSegmentRunModel,
+)
 from backend.features.sales.segment_queue import SegmentContactQueue
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -93,6 +97,42 @@ async def test_first_failure_does_not_inherit_three_attempts(session: AsyncSessi
     assert second.contact_reason == "сайт недоступен"
     assert (first.contact_status, first.contact_tries) == (ContactStatus.NO_ANSWER, 3)
     assert first.contact_reason == "таймаут"
+
+
+async def test_save_ignores_a_domain_only_in_another_run(session: AsyncSession) -> None:
+    first, second = await _pair(session)
+    other_run = await session.get(SalesSegmentRunModel, second.run_id)
+    assert other_run is not None
+    host = "second-run-only.example"
+    attempted = datetime.now(UTC) - timedelta(days=2)
+    foreign = await site(
+        session,
+        other_run,
+        host,
+        lane=Lane.ACCEPT,
+        contact_status=ContactStatus.NO_ANSWER,
+        contact_tries=2,
+        contact_reason="таймаут второго прогона",
+        contact_attempted_at=attempted,
+    )
+    assert foreign.domain_id != first.domain_id
+    assert foreign.run_id == second.run_id
+    queue = SegmentContactQueue(session, first.run_id)
+    results = [
+        LadderResult(host, ContactStatus.NO_ANSWER, reason="чужой исход"),
+        LadderResult(HOST, ContactStatus.NO_ANSWER, reason="обрыв соединения"),
+    ]
+
+    assert await queue.save(results) == 0
+    await session.refresh(foreign)
+    await session.refresh(first)
+
+    assert foreign.contact_tries == 2
+    assert foreign.contact_status == ContactStatus.NO_ANSWER
+    assert foreign.contact_reason == "таймаут второго прогона"
+    assert foreign.contact_attempted_at == attempted
+    assert (first.contact_status, first.contact_tries) == (ContactStatus.NOT_FOUND, 0)
+    assert first.contact_reason == "сдались после 4 проходов без ответа: обрыв соединения"
 
 
 async def test_found_address_is_shared_by_the_domain(session: AsyncSession) -> None:
