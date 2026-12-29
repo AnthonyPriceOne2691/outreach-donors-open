@@ -3,6 +3,9 @@
 Основа 73e7fe938635. Категории и даты сверены с f7ba48a06a10.
 Запуск из корня проекта без установки дополнительного модуля:
 python - --from 2026-12-01 --to 2026-12-27 < backend/features/sales/kpi_export.py
+Для календарного месяца вместо --from и --to передайте --month ГГГГ-ММ.
+Границы месяца — полночь Москвы, текущий месяц помечен как неполный.
+Без --month сохраняется прежний декабрьский режим UTC.
 Исключения: --exclude agent:12,first_letter:34 или --exclude 56.
 Номер без категории исключается во всех категориях.
 
@@ -24,15 +27,18 @@ from __future__ import annotations
 import argparse
 import asyncio
 import json
+import re
 import sys
 from collections.abc import AsyncIterator, Iterable, Sequence
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
 from datetime import UTC, date, datetime, time, timedelta
 from enum import StrEnum
+from zoneinfo import ZoneInfo
 
 from sqlalchemy import select, text
 from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.sql.elements import TextClause
 
 from backend.features.core.domain import DraftStatus, Stage
 from backend.features.core.models.agent import AgentDraftModel, AgentSettingsModel
@@ -72,6 +78,7 @@ class Issue(StrEnum):
 class Period:
     start: datetime = START
     stop: datetime = STOP
+    incomplete: bool = False
 
     @property
     def agent_start(self) -> datetime:
@@ -83,6 +90,30 @@ class Period:
 
 
 DEFAULT_PERIOD = Period()
+MOSCOW = ZoneInfo("Europe/Moscow")
+
+
+def month_period(month: str, *, now: datetime | None = None) -> Period:
+    """Календарный месяц Москвы с исключённой правой границей."""
+    if not re.fullmatch(r"[0-9]{4}-(?:0[1-9]|1[0-2])", month) or month.startswith("0000"):
+        raise ValueError("Укажите существующий месяц в формате ГГГГ-ММ")
+    year, number = map(int, month.split("-"))
+    current = datetime.now(MOSCOW) if now is None else now.astimezone(MOSCOW)
+    if (year, number) > (current.year, current.month):
+        raise ValueError("Будущий месяц недоступен для выгрузки KPI")
+    start = datetime(year, number, 1, tzinfo=MOSCOW)
+    stop = datetime(year + number // 12, number % 12 + 1, 1, tzinfo=MOSCOW)
+    return Period(start, stop, incomplete=current < stop)
+
+
+def month_query(query: str, period: Period, *, prefix: str = "") -> TextClause:
+    """Связываем границы в копии согласованного SQL. Дата запуска агента остаётся прежней."""
+    start = f"{prefix}'2026-12-01 00:00+00'"
+    stop = f"{prefix}'2026-12-28 00:00+00'"
+    if query.count(start) != 1 or query.count(stop) != 1:
+        raise ValueError("Не найдены однозначные границы периода в запросе KPI")
+    sql = query.replace(start, ":period_start").replace(stop, ":period_stop")
+    return text(sql).bindparams(period_start=period.start, period_stop=period.stop)
 
 
 @dataclass(frozen=True, slots=True)
@@ -405,6 +436,8 @@ def export_json(samples: dict[Group, Sample], period: Period = DEFAULT_PERIOD) -
         "period": {"from": period.start.date().isoformat(), "to": period.last_day.isoformat()},
         "categories": categories,
     }
+    if period.incomplete:
+        payload["incomplete"] = True
     return json.dumps(payload, ensure_ascii=False, allow_nan=False)
 
 
@@ -427,24 +460,28 @@ async def _run(exclude: Exclusions, period: Period) -> int:
 
 
 def _parse_args(argv: Sequence[str] | None) -> tuple[Exclusions, Period]:
-    parser = argparse.ArgumentParser(description="KPI 4 продаж за 01–27.12.2026 UTC")
-    parser.add_argument("--from", dest="first", type=date.fromisoformat, default=START.date())
-    parser.add_argument(
-        "--to", dest="last", type=date.fromisoformat, default=DEFAULT_PERIOD.last_day
-    )
+    parser = argparse.ArgumentParser(description="KPI 4 продаж за месяц или 01–27.12.2026 UTC")
+    parser.add_argument("--month", metavar="ГГГГ-ММ", help="Календарный месяц по Москве")
+    parser.add_argument("--from", dest="first", type=date.fromisoformat)
+    parser.add_argument("--to", dest="last", type=date.fromisoformat)
     parser.add_argument("--exclude", action="append", default=[], metavar="[CATEGORY:]ID,...")
     args = parser.parse_args(argv)
-    if not START.date() <= args.first <= args.last <= DEFAULT_PERIOD.last_day:
-        parser.error("Нужен непустой период в пределах 01–27.12.2026 UTC")
-    period = Period(
-        datetime.combine(args.first, time.min, tzinfo=UTC),
-        datetime.combine(args.last + timedelta(days=1), time.min, tzinfo=UTC),
-    )
     try:
         exclude = parse_exclusions(args.exclude)
+        if args.month is not None:
+            if args.first is not None or args.last is not None:
+                parser.error("Укажите либо --month, либо границы --from и --to")
+            return exclude, month_period(args.month)
     except ValueError as exc:
         parser.error(str(exc))
-    return exclude, period
+    first = args.first or START.date()
+    last = args.last or DEFAULT_PERIOD.last_day
+    if not START.date() <= first <= last <= DEFAULT_PERIOD.last_day:
+        parser.error("Нужен непустой период в пределах 01–27.12.2026 UTC")
+    return exclude, Period(
+        datetime.combine(first, time.min, tzinfo=UTC),
+        datetime.combine(last + timedelta(days=1), time.min, tzinfo=UTC),
+    )
 
 
 def main(argv: Sequence[str] | None = None) -> int:

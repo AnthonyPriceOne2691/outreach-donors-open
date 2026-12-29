@@ -6,6 +6,12 @@ Q хранит согласованный запрос без изменений
 Эталон — JSON из kpi_export без исключений и заранее рассчитанные итоги.
 """
 
+from datetime import datetime
+
+from sqlalchemy.sql.elements import TextClause
+
+from backend.features.sales.kpi_export import month_period, month_query
+
 Q = (
     "WITH r(k,i,t) AS (SELECT 1,id,created_at FROM sales_segment_verdicts "
     "WHERE verdict IN ('accept','review','reject') UNION ALL SELECT CASE WHEN step=0 "
@@ -20,3 +26,8 @@ Q = (
     "FROM generate_series(1,5) g(code) LEFT JOIN r ON k=code AND t>='2026-12-01 00:00+00' "
     "AND t<'2026-12-28 00:00+00' GROUP BY code ORDER BY code"
 )
+
+
+def for_month(month: str, *, now: datetime | None = None) -> TextClause:
+    """Итоги всех пяти категорий за календарный месяц Москвы."""
+    return month_query(Q, month_period(month, now=now))

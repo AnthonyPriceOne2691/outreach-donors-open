@@ -9,6 +9,12 @@ Q выполняется одним SELECT без параметров. Кате
 Проверка — tests/test_sales_kpi_index.py на синтетических данных PostgreSQL.
 """
 
+from datetime import datetime
+
+from sqlalchemy.sql.elements import TextClause
+
+from backend.features.sales.kpi_export import month_period, month_query
+
 Q = """
 WITH source_rows(code, result_id, event_at, thread_id, step, kind, domain_id, hypothesis_id) AS (
     SELECT 1, v.id, v.created_at, 0, -1,
@@ -94,3 +100,8 @@ SELECT code, CAST(slot AS integer) AS place, result_id,
 FROM coordinates
 ORDER BY code, slot
 """
+
+
+def for_month(month: str, *, now: datetime | None = None) -> TextClause:
+    """Указатель за московский месяц с сохранением даты результата в UTC."""
+    return month_query(Q, month_period(month, now=now), prefix="TIMESTAMPTZ ")
