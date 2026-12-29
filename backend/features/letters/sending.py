@@ -250,15 +250,10 @@ class Sending:
         await self._claim(target, sender, own)
 
         # Ответ почты может прийти уже в следующие сутки UTC.
-        handed_at = self._moment()
+        moment = self._moment()
         provider_id = await self._hand_over(target, sender, own, transport, in_reply_to=in_reply_to)
         await self._settle(
-            target,
-            sender,
-            transport,
-            moment=handed_at,
-            provider_id=provider_id,
-            author_id=author_id,
+            target, sender, transport, moment=moment, provider_id=provider_id, author_id=author_id
         )
         return SendOutcome(
             message_id=target.message.id,
