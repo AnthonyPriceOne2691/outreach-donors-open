@@ -12,7 +12,14 @@ from backend.features.letters.attempts import LINK_WITHDRAWN
 from backend.features.letters.sending import RemovedAdvertiserError, Sending, WithdrawnLinkError
 from sqlalchemy.ext.asyncio import AsyncSession
 from tests.test_advertiser_withdraw import BRAND, BY, _advertiser, _bought, _promoted
-from tests.test_letters_advertisers import NOW, DONOR, build_offers, offers, priced_donor, stage_two_sender
+from tests.test_letters_advertisers import (
+    DONOR,
+    NOW,
+    build_offers,
+    offers,
+    priced_donor,
+    stage_two_sender,
+)
 from tests.thread_letters import Recording
 
 PAGE = f"https://{DONOR}/blog"
@@ -101,6 +108,23 @@ async def test_different_path_case_or_embedded_address_is_refused(
     assert transport.seen == []
     await session.refresh(letter)
     assert (letter.status, letter.failure_reason) == (MessageStatus.STOPPED, LINK_WITHDRAWN)
+
+
+async def test_page_without_scheme_is_refused(session: AsyncSession, filled_legal: None) -> None:
+    advertiser, letter = await _queued(session, PAGE)
+    address = f"{DONOR}/blog"
+    advertiser.best_page_url = address
+    letter.body = f"See {address}."
+    await session.commit()
+    transport = Recording()
+
+    with pytest.raises(WithdrawnLinkError):
+        await Sending(session, transport, now=NOW).send(letter.id)
+
+    assert transport.seen == []
+    await session.refresh(letter)
+    assert (letter.status, letter.failure_reason) == (MessageStatus.STOPPED, LINK_WITHDRAWN)
+    assert letter.next_action_at is None
 
 
 async def test_declined_niche_business_cannot_receive_a_link_campaign(
