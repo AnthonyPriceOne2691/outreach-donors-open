@@ -49,9 +49,13 @@ def _direct_request(match: re.Match[str]) -> bool:
     after = match.string[match.end() :]
     if _NEGATED.search(before) or _QUOTED.search(before):
         return False
-    if _MENTION.search(before):
+    # Упоминание ссылки в предыдущей части предложения не отменяет просьбу.
+    if _MENTION.search(before.rpartition(",")[2]):
         return False
-    if match.group().casefold() == "отпишите":
+    phrase = " ".join(match.group().casefold().split())
+    if phrase == "как отписаться":
+        return False
+    if phrase == "отпишите":
         return _russian_request(after)
     return True
 
