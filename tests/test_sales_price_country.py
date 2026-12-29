@@ -5,7 +5,6 @@ from __future__ import annotations
 from dataclasses import replace
 
 import pytest
-from backend.features.core.domain import MessageStatus
 from backend.features.sales import kb
 from backend.features.sales.agent import brief, facts, judge_rules, moves
 from backend.features.sales.agent.situation import Label, Situation
@@ -13,7 +12,7 @@ from backend.features.sales.models import KbKind, SalesLeadModel, SalesThreadMod
 from sqlalchemy.ext.asyncio import AsyncSession
 from tests.test_sales_agent_brief import CALL, world
 from tests.test_sales_agent_situation import Plug, bills_in_the_journal, llm, talk
-from tests.test_sales_stage_mail import sales_world
+from tests.test_sales_handoff_rows import sales_dialog
 
 __all__ = ["bills_in_the_journal", "llm"]
 
@@ -116,17 +115,28 @@ async def test_brief_reads_country_from_linked_lead(
     session: AsyncSession, llm: Plug, country: str, expected: kb.Fact, foreign: kb.Fact
 ) -> None:
     ids = await _price_world(session)
-    data = await sales_world(session, status=MessageStatus.SENT)
-    thread_id = data.reply.thread_id
-    thread = await session.get(SalesThreadModel, thread_id)
-    assert thread is not None
-    lead = await session.get(SalesLeadModel, thread.lead_id)
-    assert lead is not None
-    lead.country = country
+    question = "Сколько стоит аудит?"
+    dialog = await sales_dialog(session, text=question)
+    thread_id = dialog.reply.thread_id
+    assert thread_id == dialog.thread.id
+    dialog.lead.country = country
+    if await session.get(SalesThreadModel, thread_id) is None:
+        session.add(
+            SalesThreadModel(
+                thread_id=thread_id,
+                lead_id=dialog.lead.id,
+                language="ru",
+                chain_version="chain-000000000000",
+            )
+        )
     await session.flush()
-    conversation = replace(
-        talk((False, "Сколько стоит аудит?")), thread_id=thread_id, reply_id=data.reply.id
-    )
+    thread = await session.get(SalesThreadModel, thread_id, populate_existing=True)
+    assert thread is not None
+    assert thread.lead_id == dialog.lead.id
+    lead = await session.get(SalesLeadModel, thread.lead_id, populate_existing=True)
+    assert lead is not None
+    assert lead.country == country
+    conversation = replace(talk((False, question)), thread_id=thread_id, reply_id=dialog.reply.id)
     llm(situation=[{"situation": "asks_price", "confidence": 0.95, "tags": ["аудит"]}])
 
     found = await brief.brief(session, conversation)
