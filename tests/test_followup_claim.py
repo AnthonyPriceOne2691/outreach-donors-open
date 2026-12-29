@@ -9,7 +9,8 @@ from importlib import import_module
 import pytest
 from backend.features.core.domain import MessageStatus
 from backend.features.core.models.outreach import MessageModel
-from backend.features.letters import followup_pace, followups, unknown_outcome
+from backend.features.core.stages import SalesNotConnectedError
+from backend.features.letters import compose, followup_pace, followups, unknown_outcome
 from backend.features.letters.transport import Outgoing, TransportError
 from backend.features.outreach import followup_caps
 from sqlalchemy import event, select
@@ -17,6 +18,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from tests.committed_db import committed_sessions
 from tests.test_followups import _chain_start
 from tests.test_followups_pace import DUE
+from tests.test_send_race import CountingTransport
 from tests.thread_letters import Refusing
 
 
@@ -187,6 +189,54 @@ async def test_current_refusal_counts_once_and_restores_the_due_date(
     assert waiting.status is MessageStatus.QUEUED
     assert waiting.failure_reason is not None
     assert "почта отказала" in waiting.failure_reason
+
+
+@pytest.mark.usefixtures("filled_legal")
+async def test_sales_unavailable_before_materialization_restores_due_once(
+    session: AsyncSession, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    """Продажи недоступны при сборке текста после захвата срока, до создания добивки."""
+    first, _ = await _chain_start(session, followup_days=[1, 2])
+    previous_id = first.id
+    thread_id = first.thread_id
+    assert thread_id is not None
+    claims: list[followups.Claimed] = []
+    transport = CountingTransport()
+
+    async def unavailable(self: followups.Chain, claimed: followups.Claimed) -> compose.Letter:
+        assert claimed.previous_id == previous_id
+        assert claimed.thread_id == thread_id
+        await session.refresh(first)
+        assert first.next_action_at is None
+        claims.append(claimed)
+        raise SalesNotConnectedError("Продажи временно недоступны")
+
+    monkeypatch.setattr(followups.Chain, "compose_letter", unavailable)
+    caplog.clear()
+    with caplog.at_level(logging.INFO, logger=followups.__name__):
+        report = await followups.send_due(session, transport=transport, limit=1, now=DUE)
+
+    [claimed] = claims
+    [entry] = [record for record in caplog.records if record.name == followups.__name__]
+    assert entry.funcName == "_deliver"
+    assert entry.levelno == logging.WARNING
+    assert "отложена" in entry.getMessage()
+    assert "Продажи временно недоступны" in entry.getMessage()
+    assert (report.postponed, report.stopped, report.refused) == (1, 0, 0)
+    assert (report.handed, report.sent, report.unknown) == (0, 0, 0)
+    assert transport.handed == []
+    await session.refresh(first)
+    expected = DUE + followup_pace.POSTPONE
+    assert first.next_action_at == expected
+    chain = followups.Chain(session, now=DUE)
+    assert not await chain.restore(claimed, delay=followup_pace.POSTPONE * 2)
+    await session.commit()
+    await session.refresh(first)
+    assert first.next_action_at == expected
+    steps = await session.scalars(
+        select(MessageModel.step).where(MessageModel.thread_id == thread_id)
+    )
+    assert list(steps) == [0]
 
 
 async def test_empty_hourly_history(session: AsyncSession) -> None:
