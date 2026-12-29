@@ -212,7 +212,9 @@ async def _listen(
     if message.sender_id is None:
         return
     sender = await session.get(SenderModel, message.sender_id)
-    if sender is not None and (event.kind in BOUNCE_EVENTS or event.kind in {"deferred", "spamreport"}):
+    if sender is not None and (
+        event.kind in BOUNCE_EVENTS or event.kind in {"deferred", "spamreport"}
+    ):
         domain = domain_set.normalize(sender.domain)
         if domain:
             report.domain_events.setdefault(domain, []).append(event)
