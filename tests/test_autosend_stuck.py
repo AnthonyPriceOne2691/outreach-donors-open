@@ -66,7 +66,11 @@ async def test_last_unanswered_letter_alarms_once_until_resolved(
     assert await _statuses(session) == [MessageStatus.SENDING]
     resolved_at = start + timedelta(minutes=61)
     resolved = await unknown_outcome.resolve(
-        session, letter_id, unknown_outcome.Outcome.SENT, author_id=None, now=resolved_at
+        session,
+        letter_id,
+        unknown_outcome.Outcome.SENT,
+        author_id=None,
+        now=resolved_at,
     )
     await session.commit()
     assert resolved.status is MessageStatus.SENT
@@ -102,14 +106,21 @@ async def test_stuck_letter_without_saved_id_holds_the_empty_queue(
 
 @pytest.mark.usefixtures("filled_legal")
 @pytest.mark.parametrize(
-    ("stage", "audience"), [(Stage.DONORS, "links"), (Stage.ADVERTISERS, "niche")]
+    ("stage", "audience"),
+    [(Stage.DONORS, "links"), (Stage.ADVERTISERS, "niche")],
 )
 @pytest.mark.parametrize("saved", [False, True])
 async def test_other_queue_does_not_hold_the_launch(
     session: AsyncSession, stage: Stage, audience: str, saved: bool
 ) -> None:
     offer = await _sending_offer(session, since=WEDNESDAY_NOON - timedelta(minutes=10))
-    mode, fresh = await autosend.start(session, stage, audience, by=None, now=WEDNESDAY_NOON)
+    mode, fresh = await autosend.start(
+        session,
+        stage,
+        audience,
+        by=None,
+        now=WEDNESDAY_NOON,
+    )
     assert fresh
     if saved:
         mode.unsure_id = offer.id
@@ -127,7 +138,11 @@ async def test_empty_queue_without_unknown_outcome_finishes_immediately(
     session: AsyncSession,
 ) -> None:
     mode, fresh = await autosend.start(
-        session, Stage.DONORS, "links", by=None, now=WEDNESDAY_NOON
+        session,
+        Stage.DONORS,
+        "links",
+        by=None,
+        now=WEDNESDAY_NOON,
     )
     assert fresh
 
