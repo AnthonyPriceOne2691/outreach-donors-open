@@ -44,7 +44,8 @@ async def test_cleaning_rejects_non_buyers_before_dns(
     [row] = await world.rows()
     assert row.status is LeadStatus.REJECTED
     assert row.reason == RejectionReason.UNUSABLE.value
-    assert row.note and any(word in row.note for word in ("робот", "служебный", "ящик", "отдел"))
+    assert row.note
+    assert any(word in row.note for word in ("робот", "служебный", "ящик", "отдел"))
     assert report.rejected == {"unusable": 1}
     assert (report.verified, report.paid_units, report.ready) == (0, 0, 0)
 
