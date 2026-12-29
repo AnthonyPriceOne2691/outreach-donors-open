@@ -917,9 +917,9 @@
       "worst": "waiting:40"
     },
     "backend/cli/letters_queue.py": {
-      "lines": 252,
+      "lines": 322,
       "complexity": 10,
-      "worst": "_print_build:129"
+      "worst": "_print_build:142"
     },
     "backend/cli/mail_test.py": {
       "lines": 273,
@@ -2431,6 +2431,11 @@
       "complexity": 6,
       "worst": "to_text:92"
     },
+    "backend/features/letters/due_review.py": {
+      "lines": 272,
+      "complexity": 16,
+      "worst": "due_review:189"
+    },
     "backend/features/letters/events.py": {
       "lines": 398,
       "complexity": 9,
@@ -2586,6 +2591,11 @@
       "complexity": 5,
       "worst": "check_stoplist:138"
     },
+    "backend/features/letters/queue_review.py": {
+      "lines": 245,
+      "complexity": 8,
+      "worst": "queue_review:190"
+    },
     "backend/features/letters/recheck_answer.py": {
       "lines": 146,
       "complexity": 7,
@@ -2636,10 +2646,20 @@
       "complexity": 6,
       "worst": "letter_leads:99"
     },
+    "backend/features/letters/restart_plan.py": {
+      "lines": 324,
+      "complexity": 13,
+      "worst": "first_times:128"
+    },
     "backend/features/letters/review.py": {
       "lines": 161,
       "complexity": 2,
       "worst": "_editable:63"
+    },
+    "backend/features/letters/review_batch.py": {
+      "lines": 281,
+      "complexity": 13,
+      "worst": "_business:255"
     },
     "backend/features/letters/rewrite.py": {
       "lines": 431,
