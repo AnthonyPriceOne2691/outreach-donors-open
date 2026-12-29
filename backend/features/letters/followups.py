@@ -57,12 +57,18 @@ import logging
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 
-from sqlalchemy import func, select, update
+from sqlalchemy import ColumnElement, func, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from backend.features.core import stages, window
-from backend.features.core.domain import MessageStatus, Stage
-from backend.features.core.models.outreach import CampaignModel, MessageModel, SenderModel
+from backend.features.core.domain import MessageStatus, ReplyKind, Stage, ThreadStatus
+from backend.features.core.models.outreach import (
+    CampaignModel,
+    MessageModel,
+    ReplyModel,
+    SenderModel,
+    ThreadModel,
+)
 from backend.features.core.stages import SALES_NOT_CONNECTED, SalesNotConnectedError
 from backend.features.letters import (
     compose,
@@ -94,6 +100,23 @@ FollowupError = followup_claim.FollowupError
 Claimed = followup_claim.Claimed
 _due = followup_claim.due
 _chained = followup_claim.chained
+
+
+def _live_thread(claimed: Claimed) -> ColumnElement[bool]:
+    """После захвата ответ мог прийти с другого адреса в той же переписке."""
+    answered = select(ReplyModel.id).where(
+        ReplyModel.thread_id == ThreadModel.id,
+        ReplyModel.kind.in_((ReplyKind.HUMAN, ReplyKind.UNSUBSCRIBE)),
+    )
+    return (
+        select(ThreadModel.id)
+        .where(
+            ThreadModel.id == claimed.thread_id,
+            ThreadModel.status == ThreadStatus.OPEN,
+            ~answered.exists(),
+        )
+        .exists()
+    )
 
 
 class Chain:
@@ -168,7 +191,11 @@ class Chain:
         """
         await self._session.execute(
             update(MessageModel)
-            .where(MessageModel.id == claimed.previous_id)
+            .where(
+                MessageModel.id == claimed.previous_id,
+                MessageModel.thread_id == claimed.thread_id,
+                _live_thread(claimed),
+            )
             .values(next_action_at=self.moment() + delay)
         )
         await self._session.flush()
@@ -379,8 +406,22 @@ async def _deliver(
         return
     try:
         # Текст продаж собирается внутри: не подключены или цепочка неполна — срок вернётся.
-        message = await chain.materialize(claimed, await chain.compose_letter(claimed))
+        letter = await chain.compose_letter(claimed)
+        if not await session.scalar(select(_live_thread(claimed))):
+            report.stopped += 1
+            return
+        message = await chain.materialize(claimed, letter)
         await session.commit()
+        # Пока готовили и фиксировали шаг, другая сессия могла завершить переписку.
+        if not await session.scalar(select(_live_thread(claimed))):
+            await session.execute(
+                update(MessageModel)
+                .where(MessageModel.id == message.id, MessageModel.status == MessageStatus.QUEUED)
+                .values(status=MessageStatus.STOPPED)
+            )
+            await session.commit()
+            report.stopped += 1
+            return
         await postman.send(message.id, from_sender_id=claimed.sender_id, in_reply_to=claimed.anchor)
     except SuppressedError as exc:
         # Донор попросил не писать между первым письмом и сроком добивки.
