@@ -281,6 +281,11 @@ async def run(
     """Один проход запуска `mode`: письма очереди в окне получателя по одному с ящика, пока есть
     кому писать. Итог — и в `mode.state`; очередь кончилась — запуск остановлен. Без коммита:
     проход фиксирует вызывающий."""
+    # Последнее письмо без ответа почты уже вышло из очереди, но запуск
+    # должен дождаться решения его исхода и передать причину тревоге.
+    held = await _held(session, mode, now)
+    if held is not None:
+        return _noted(mode, now, Passed(held, stall=held))
     repository = LetterRepository(session)
     templates = await repository.templated_count(
         stage=mode.stage, audience=mode.audience, for_autosend=True
@@ -289,9 +294,6 @@ async def run(
     if found is None and not templates:
         finish(mode, by=None, reason=EMPTY, now=now)
         return _noted(mode, now, Passed(EMPTY))
-    held = await _held(session, mode, now)
-    if held is not None:
-        return _noted(mode, now, Passed(held, stall=held))
     if found is None:
         said = f"ушло 0, {batch.TEMPLATED} — {templates}"
         return _noted(mode, now, Passed(said, stall=said))
@@ -337,8 +339,17 @@ async def _held(session: AsyncSession, mode: QueueAutosendModel, now: datetime) 
     """Почему проход стоит, не начав: исход письма неизвестен — своего (почта не ответила на письмо
     прохода, и оно всё ещё «отправляется») или из блока «Исход неизвестен» этой очереди."""
     if mode.unsure_id is not None:
-        letter = await session.get(MessageModel, mode.unsure_id)
-        if letter is not None and letter.status is MessageStatus.SENDING:
+        pending = await session.scalar(
+            select(MessageModel.id)
+            .join(CampaignModel, CampaignModel.id == MessageModel.campaign_id)
+            .where(
+                MessageModel.id == mode.unsure_id,
+                MessageModel.status == MessageStatus.SENDING,
+                CampaignModel.stage == mode.stage,
+                CampaignModel.audience == mode.audience,
+            )
+        )
+        if pending is not None:
             return _unknown(mode.unsure_id)
         mode.unsure_id = None
     stuck = await unknown_outcome.stuck(
