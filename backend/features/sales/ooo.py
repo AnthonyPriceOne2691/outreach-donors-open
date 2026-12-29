@@ -65,7 +65,7 @@ _DAY_MONTH = re.compile(
 _MONTH_DAY = re.compile(
     rf"\b({_MONTH})\.?\s+{_DAY}"
     rf"(?:{_RANGE}(?:({_MONTH})\.?\s+)?"
-    rf"(?!\d{{1,2}}\.\d){_DAY}(?![\w:]|\s+[ap]\.?m\b))?"
+    rf"(?!\d{{1,2}}[.:]\d){_DAY}(?!\w|\s+[ap]\.?m\b))?"
     rf"(?:,?\s+(\d{{4}}))?(?!\d)",
     re.I,
 )

@@ -140,6 +140,39 @@ def test_time_after_single_date_is_not_a_range_end(text: str) -> None:
     assert return_date(text, date(2026, 12, 1)) == date(2026, 12, 10)
 
 
+@pytest.mark.parametrize("separator", ["–", "—", "-", " to "])
+def test_range_end_before_colon(separator: str) -> None:
+    received = date(2026, 12, 1)
+    expected = date(2026, 12, 18)
+    days = f"10{separator}18"
+    assert return_date(f"Out December {days}: urgent matters", received) == expected
+    assert return_date(f"Out {days} December: urgent matters", received) == expected
+    assert return_date(f"Back December 10{separator}18:30", received) == date(2026, 12, 10)
+    assert return_date("Back at 10:30", received) is None
+
+
+async def test_range_before_colon_postpones_to_last_day(session: AsyncSession) -> None:
+    received = datetime(2026, 12, 1, 11, 30, tzinfo=UTC)
+    letter = await sales_letter(session)
+    assert letter.thread_id is not None
+    letter.next_action_at = received + timedelta(days=1)
+    await session.flush()
+    reply = ReplyModel(
+        thread_id=letter.thread_id,
+        raw_body="Out December 10–18: urgent matters only.\n\n> Back December 24",
+        created_at=received,
+    )
+
+    result = await postpone(session, reply, delay_days=7, now=received)
+
+    await session.flush()
+    await session.refresh(letter)
+    assert result.back == date(2026, 12, 18)
+    assert result.until == datetime(2026, 12, 18, tzinfo=UTC)
+    assert result.moved == 1
+    assert letter.next_action_at == result.until
+
+
 def test_range_end_before_sentence_period() -> None:
     received = date(2026, 12, 1)
     assert return_date("Out December 10–18.", received) == date(2026, 12, 18)
