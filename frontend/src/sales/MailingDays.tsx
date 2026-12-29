@@ -167,12 +167,16 @@ const PAST_HINT =
  *  ниже, а лимиты без окна получателя и темпа. Ушедшего здесь нет: оно в колонках факта
  *  (12.11.2026). Сниженные лимиты — словами сервера, янтарной плашкой, как другие «нужно
  *  внимание» вкладки: мощность дня меньше обычной, и это не сбой. */
-function Today({ today }: { today: ForecastToday }) {
+function Today({ view }: { view: MailingForecastView }) {
+  const { today } = view;
+  // Причину непрочитанного лимита уже показывает MailingBlocked. Известный ноль сохраняем.
   return (
     <>
-      <Text size="sm" px="md" className="mailingToday">
-        {`Сегодня лимиты ящиков пустят ещё ${formatNumber(today.remaining_first)}\u00a0первых.`}
-      </Text>
+      {view.unread_limit === null && (
+        <Text size="sm" px="md" className="mailingToday">
+          {`Сегодня лимиты ящиков пустят ещё ${formatNumber(today.remaining_first)}\u00a0первых.`}
+        </Text>
+      )}
       {today.cut === null ? null : (
         <Alert color="yellow" py={6} px="sm" mx="md" className="mailingCut">
           <Text size="sm">{today.cut}</Text>
@@ -355,7 +359,7 @@ function PlanDays({ view }: { view: MailingForecastView }) {
   const one = oneReason(view.days);
   return (
     <>
-      <Today today={view.today} />
+      <Today view={view} />
       {one === null ? null : (
         <Group gap={4} px="md" wrap="nowrap" align="flex-start" className="mailingWhyAll">
           <Text size="sm">Во все дни меньше мощности:</Text>
