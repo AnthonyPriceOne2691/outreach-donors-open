@@ -47,7 +47,8 @@ hourly_history = hourly.hourly_history
 
 def day_start(moment: datetime) -> datetime:
     """Начало суток счёта писем: сутки — по UTC, как и всё остальное время в базе."""
-    return datetime.combine(moment.date(), time.min, tzinfo=UTC)
+    utc = moment.astimezone(UTC) if moment.tzinfo is not None else moment.replace(tzinfo=UTC)
+    return datetime.combine(utc.date(), time.min, tzinfo=UTC)
 
 
 def sent_since(since: datetime) -> ColumnElement[bool]:
