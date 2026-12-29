@@ -3402,14 +3402,14 @@
       "worst": "beyond:88"
     },
     "backend/features/sales/auto_lines.py": {
-      "lines": 271,
+      "lines": 280,
       "complexity": 7,
       "worst": "autobuild_line:202"
     },
     "backend/features/sales/autobuild.py": {
-      "lines": 473,
-      "complexity": 8,
-      "worst": "queued:212"
+      "lines": 493,
+      "complexity": 7,
+      "worst": "queued:217"
     },
     "backend/features/sales/autobuild_alarm.py": {
       "lines": 119,
@@ -3422,14 +3422,14 @@
       "worst": "_last:40"
     },
     "backend/features/sales/autosend.py": {
-      "lines": 471,
-      "complexity": 8,
-      "worst": "stop:233"
+      "lines": 490,
+      "complexity": 9,
+      "worst": "run:362"
     },
     "backend/features/sales/autosend_jobs.py": {
-      "lines": 235,
+      "lines": 238,
       "complexity": 8,
-      "worst": "_alarm:139"
+      "worst": "_alarm:142"
     },
     "backend/features/sales/autosend_refusals.py": {
       "lines": 85,
@@ -3542,9 +3542,9 @@
       "worst": "_check_entries:65"
     },
     "backend/features/sales/earlier_replies.py": {
-      "lines": 88,
+      "lines": 90,
       "complexity": 4,
-      "worst": "settle_earlier:65"
+      "worst": "_earlier:52"
     },
     "backend/features/sales/elsewhere.py": {
       "lines": 82,
