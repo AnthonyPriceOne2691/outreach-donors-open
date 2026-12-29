@@ -8,13 +8,14 @@ import runpy
 import socket
 import sys
 from collections.abc import AsyncIterator
-from datetime import time
+from datetime import time, timedelta
 from pathlib import Path
 from time import perf_counter
 
 import pytest
 from backend.config import outreach as cfg
 from backend.config import sales as sales_cfg
+from backend.features.core.domain import MessageStatus, Stage
 from backend.features.core.models.domain import DomainModel
 from backend.features.core.models.outreach import (
     CampaignModel,
@@ -184,7 +185,8 @@ async def test_read_requires_sender_primary_key(
 ) -> None:
     message, _ = await queue._make(session, world, 21)
     await _copy(session, connection)
-    decisions, day = await resume_queue._read(NOW, None)
+    decisions, day, stuck = await resume_queue._read(NOW, None)
+    assert stuck == []
     assert [(item.row.message_id, item.reason) for item in decisions] == [
         (message.id, Reason.READY),
     ]
@@ -282,6 +284,98 @@ async def test_unlinked_and_blocked(
     assert "Первый день — первых 0, добивок 0" in output
 
 
+async def test_stuck_sending_with_empty_queue(
+    session: AsyncSession,
+    world: w.World,
+    connection: AsyncConnection,
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    old, _ = await queue._make(session, world, 31)
+    old.status = MessageStatus.SENDING
+    old.updated_at = sample.BEFORE
+    old.body = "Hidden sending body"
+    fresh, _ = await queue._make(session, world, 32)
+    fresh.status = MessageStatus.SENDING
+    fresh.updated_at = NOW - timedelta(minutes=14, seconds=59)
+    foreign = CampaignModel(stage=Stage.DONORS, name="Other stage")
+    session.add(foreign)
+    await session.flush()
+    other = MessageModel(
+        campaign_id=foreign.id,
+        domain_id=old.domain_id,
+        status=MessageStatus.SENDING,
+        updated_at=sample.BEFORE,
+        idempotency_key="resume-foreign-sending",
+    )
+    session.add(other)
+    await _copy(session, connection)
+    before = await sample._snapshot(session)
+    path = tmp_path / "stuck.csv"
+    await _run(connection, _args(path))
+    captured = capsys.readouterr()
+    assert captured.err == ""
+    assert "Нет ожидающих писем" in captured.out
+    assert "Внимание! Писем с неизвестным исходом отправки — 1" in captured.out.splitlines()
+    assert f"Письмо №{old.id} в статусе «отправляется» с 2026-12-16 UTC." in captured.out
+    assert captured.out.count("в статусе «отправляется»") == 1
+    assert f"Письмо №{fresh.id} " not in captured.out
+    assert f"Письмо №{other.id} " not in captured.out
+    assert "Сверьте журнал почтовой платформы" in captured.out
+    assert "решите исход вручную" in captured.out
+    assert "«Ушло»" in captured.out
+    assert "«Вернуть в очередь»" in captured.out
+    assert "повторная отправка" in captured.out
+    assert "Hidden sending body" not in captured.out
+    assert "@" not in captured.out
+    assert _rows(path) == []
+    assert await sample._snapshot(session) == before
+    async with connection.begin():
+        result = await connection.execute(
+            select(MessageModel.status, MessageModel.updated_at).where(MessageModel.id == old.id)
+        )
+        assert result.one() == (MessageStatus.SENDING, sample.BEFORE)
+
+
+async def test_two_stuck_letters_and_hypothesis_filter(
+    session: AsyncSession,
+    world: w.World,
+    connection: AsyncConnection,
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    waiting, _ = await queue._make(session, world, 33)
+    boundary, lead = await queue._make(session, world, 34)
+    second = await hypotheses.add(session, "Sending boundary", None)
+    lead.hypothesis_id = second.id
+    boundary.status = MessageStatus.SENDING
+    boundary.updated_at = NOW - timedelta(minutes=15)
+    old, _ = await queue._make(session, world, 35)
+    old.status = MessageStatus.SENDING
+    old.updated_at = sample.BEFORE
+    await _copy(session, connection)
+    path = tmp_path / "two.csv"
+    await _run(connection, _args(path))
+    output = capsys.readouterr().out
+    assert "Внимание! Писем с неизвестным исходом отправки — 2" in output.splitlines()
+    warnings = [line for line in output.splitlines() if line.startswith("Письмо №")]
+    assert warnings == [
+        f"Письмо №{old.id} в статусе «отправляется» с 2026-12-16 UTC.",
+        f"Письмо №{boundary.id} в статусе «отправляется» с 2027-01-12 UTC.",
+    ]
+    assert "Готово — 1" in output
+    assert "Первый день — первых 1, добивок 0" in output
+    assert [row[0] for row in _rows(path)] == [str(waiting.id)]
+    filtered = tmp_path / "one.csv"
+    await _run(connection, _args(filtered, "--hypothesis", str(second.id)))
+    view = capsys.readouterr().out
+    assert "Внимание! Писем с неизвестным исходом отправки — 1" in view.splitlines()
+    assert warnings[1] in view
+    assert warnings[0] not in view
+    assert "Нет ожидающих писем" in view
+    assert _rows(filtered) == []
+
+
 async def test_empty_and_existing_file(
     connection: AsyncConnection,
     tmp_path: Path,
@@ -294,6 +388,8 @@ async def test_empty_and_existing_file(
     output = capsys.readouterr().out
     assert "2027-01-12T00:00:00+00:00" in output
     assert "Нет ожидающих писем" in output
+    assert "Внимание!" not in output
+    assert "отправляется" not in output
     path.write_bytes(b"previous result")
     assert await resume_queue.main(args) == 1
     captured = capsys.readouterr()

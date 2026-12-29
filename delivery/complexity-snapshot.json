@@ -3402,19 +3402,24 @@
       "worst": "beyond:88"
     },
     "backend/features/sales/auto_lines.py": {
-      "lines": 280,
+      "lines": 283,
       "complexity": 7,
-      "worst": "autobuild_line:202"
+      "worst": "autobuild_line:204"
     },
     "backend/features/sales/autobuild.py": {
-      "lines": 493,
-      "complexity": 7,
-      "worst": "queued:217"
+      "lines": 482,
+      "complexity": 8,
+      "worst": "queued:197"
     },
     "backend/features/sales/autobuild_alarm.py": {
       "lines": 119,
       "complexity": 7,
       "worst": "outcome_of:63"
+    },
+    "backend/features/sales/autobuild_ready.py": {
+      "lines": 58,
+      "complexity": 3,
+      "worst": "old_price:41"
     },
     "backend/features/sales/autobuild_rest.py": {
       "lines": 81,
@@ -3972,19 +3977,19 @@
       "worst": "_schedule:262"
     },
     "backend/features/sales/resume_queue.py": {
-      "lines": 154,
+      "lines": 209,
       "complexity": 7,
-      "worst": "_group:99"
+      "worst": "_group:138"
     },
     "backend/features/sales/resume_reasons.py": {
-      "lines": 238,
+      "lines": 246,
       "complexity": 13,
-      "worst": "_decide:188"
+      "worst": "_decide:193"
     },
     "backend/features/sales/resume_rows.py": {
-      "lines": 77,
+      "lines": 114,
       "complexity": 3,
-      "worst": "rows:40"
+      "worst": "rows:67"
     },
     "backend/features/sales/run_lock.py": {
       "lines": 49,

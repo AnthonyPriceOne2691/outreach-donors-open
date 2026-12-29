@@ -10,6 +10,9 @@ python -m backend.features.sales.resume_queue --date 2027-01-12 \
 Для обычной добивки указан номер письма с назначенным сроком.
 При прерывании после создания добивки указан номер самой добивки,
 а в подсказке — номер переписки для ручной сверки. Она не входит в план дня.
+Письма в состоянии «отправляется» от 15 минут на момент отчёта показаны
+отдельно даже при пустой очереди. Исход определяет человек после сверки
+журнала платформы. Эти письма не входят в CSV и план первого дня.
 CSV содержит только номера, значения классификатора и срок ожидания.
 Готовый файл не заменяется. Проверки — tests/test_sales_resume_queue.py.
 """
@@ -22,18 +25,24 @@ import csv
 import sys
 from collections import Counter, defaultdict
 from collections.abc import Sequence
-from datetime import UTC, date, datetime, time
+from datetime import UTC, date, datetime, time, timedelta
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
+from sqlalchemy import select
 from sqlalchemy.exc import SQLAlchemyError
+from sqlalchemy.ext.asyncio import AsyncSession
 
+from backend.features.core.domain import MessageStatus, Stage
+from backend.features.core.models.outreach import CampaignModel, MessageModel
 from backend.features.sales import kpi_export, resume_day, resume_reasons
+from backend.features.sales.models import SalesLeadModel, SalesThreadModel
 from backend.features.sales.resume_reasons import Decision, Reason
 from backend.shared.database.base import SessionFactory, engine
 from backend.shared.spreadsheet import inert
 
 HEADER = ("Письмо", "Лид", "Гипотеза", "Шаг", "Причина", "Дней ждёт", "Что делать")
+WARNING_AFTER = timedelta(minutes=15)
 
 
 def _moment(value: str) -> datetime:
@@ -64,13 +73,41 @@ def _arguments(argv: Sequence[str] | None) -> argparse.Namespace:
     return args
 
 
-async def _read(now: datetime, hypothesis: int | None) -> tuple[list[Decision], resume_day.Day]:
+async def _stuck(
+    session: AsyncSession, now: datetime, hypothesis: int | None
+) -> list[tuple[int, date]]:
+    """Начало передачи берём из updated_at по правилу letters.unknown_outcome."""
+    message = MessageModel
+    query = (
+        select(message.id, message.updated_at)
+        .join(CampaignModel, CampaignModel.id == message.campaign_id)
+        .where(
+            CampaignModel.stage == Stage.SALES,
+            message.status == MessageStatus.SENDING,
+            message.updated_at <= now - WARNING_AFTER,
+        )
+        .order_by(message.updated_at, message.id)
+    )
+    if hypothesis is not None:
+        query = (
+            query.join(SalesThreadModel, SalesThreadModel.thread_id == message.thread_id)
+            .join(SalesLeadModel, SalesLeadModel.id == SalesThreadModel.lead_id)
+            .where(SalesLeadModel.hypothesis_id == hypothesis)
+        )
+    rows = await session.execute(query)
+    return [(number, since.astimezone(UTC).date()) for number, since in rows.tuples()]
+
+
+async def _read(
+    now: datetime, hypothesis: int | None
+) -> tuple[list[Decision], resume_day.Day, list[tuple[int, date]]]:
     async with SessionFactory() as session, kpi_export.snapshot(session) as reader:
         decisions = await resume_reasons.reasons(reader, now=now)
         day = await resume_day.plan(reader, now=now, decisions=decisions)
+        stuck = await _stuck(reader, now, hypothesis)
     if hypothesis is not None:
         decisions = [item for item in decisions if item.row.hypothesis_id == hypothesis]
-    return decisions, day
+    return decisions, day, stuck
 
 
 def _cells(item: Decision) -> tuple[object, ...]:
@@ -115,8 +152,24 @@ def _group(items: Sequence[Decision], planned: set[int]) -> None:
     print(f"Первый день — первых {initial}, добивок {len(today) - initial}")
 
 
-def _screen(decisions: Sequence[Decision], day: resume_day.Day) -> None:
+def _warn_stuck(stuck: Sequence[tuple[int, date]]) -> None:
+    if not stuck:
+        return
+    print(f"Внимание! Писем с неизвестным исходом отправки — {len(stuck)}")
+    for number, since in stuck:
+        print(f"Письмо №{number} в статусе «отправляется» с {since.isoformat()} UTC.")
+    print(
+        "Сверьте журнал почтовой платформы и решите исход вручную. "
+        "Если письмо найдено, выберите «Ушло». Если нет — «Вернуть в очередь». "
+        "При возврате возможна повторная отправка."
+    )
+
+
+def _screen(
+    decisions: Sequence[Decision], day: resume_day.Day, stuck: Sequence[tuple[int, date]] = ()
+) -> None:
     print(f"Включение — {day.now.isoformat()}")
+    _warn_stuck(stuck)
     if day.blocked:
         print("Прогноз ограничен. Проверьте настройки рассылки и доступность лимитов.")
     if not decisions:
@@ -134,7 +187,7 @@ def _screen(decisions: Sequence[Decision], day: resume_day.Day) -> None:
 async def main(argv: Sequence[str] | None = None) -> int:
     args = _arguments(argv)
     try:
-        decisions, day = await _read(args.date, args.hypothesis)
+        decisions, day, stuck = await _read(args.date, args.hypothesis)
     except (SQLAlchemyError, RuntimeError, OSError, OverflowError, ValueError):
         print("Не удалось прочитать очередь или рассчитать первый день.", file=sys.stderr)
         return 1
@@ -146,7 +199,7 @@ async def main(argv: Sequence[str] | None = None) -> int:
     except OSError:
         print("Не удалось записать CSV. Проверьте путь и права на запись.", file=sys.stderr)
         return 1
-    _screen(decisions, day)
+    _screen(decisions, day, stuck)
     return 0
 
 
