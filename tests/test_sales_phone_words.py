@@ -54,6 +54,33 @@ def test_fax_subscriber_part_is_not_a_contact(prefix: str) -> None:
     assert phones_of((fax,), f"Phone: {fax}") == ((fax,), ())
 
 
+@pytest.mark.parametrize("suffix", [". 2 сайта", " – 3 PM", " — 11:30 am", " - 9 p.m."])
+def test_number_before_another_sentence_or_time(suffix: str) -> None:
+    phone = "+7 (495) 000-00-00"
+    assert phones_of((phone,), f"Телефон: {phone}{suffix}") == ((phone,), ())
+
+
+@pytest.mark.parametrize("suffix", ["123", ".42", " - 42", " – 3", " 1234"])
+def test_extra_digits_still_make_the_number_incomplete(suffix: str) -> None:
+    numbers, notes = phones_of((FIRST,), FIRST + suffix)
+    assert numbers == ()
+    assert notes
+
+
+def test_extension_cannot_come_from_another_number() -> None:
+    text = f"Phone: {FIRST}. 2 сайта. Phone: {SECOND} ext. 32"
+    assert phones_of((FIRST,), text) == ((FIRST,), ())
+    assert phones_of((f"{FIRST} ext. 32",), text)[0] == ()
+    assert phones_of((SECOND,), text) == ((f"{SECOND} ext. 32",), ())
+
+
+def test_exact_number_is_preferred_when_also_listed_with_extension() -> None:
+    complete = f"{FIRST} ext. 32"
+    text = f"Office: {complete}\nDirect: {FIRST}"
+    assert phones_of((FIRST,), text) == ((FIRST,), ())
+    assert phones_of((complete,), text) == ((complete,), ())
+
+
 def test_multiple_separators_do_not_hide_missing_digits() -> None:
     number = "+49 (30) 12345678 - 42"
     assert phones_of(("+49 (30) 12345678",), number)[0] == ()

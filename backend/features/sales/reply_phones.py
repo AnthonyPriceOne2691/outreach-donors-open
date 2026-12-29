@@ -24,6 +24,11 @@ _NUMBER_BREAK = re.compile(r"\s*/\s*|\s+(?=\+)")
 _SEPARATOR = r"[ \-‐‑‒–—.()\[\]]"
 _NUMBER_BEFORE = re.compile(rf"[\d+]{_SEPARATOR}*\Z")
 _NUMBER_AFTER = re.compile(rf"{_SEPARATOR}*\d")
+#: После точки начинается новая фраза, после тире может стоять время звонка.
+_NEXT_PHRASE = re.compile(
+    r"(?:\.[ \t]+\d|[ \t]+[-–—][ \t]+(?:0?[1-9]|1[0-2])(?::[0-5]\d)?[ \t]*[ap]\.?m\b)",
+    re.I,
+)
 
 
 def without_extension(value: str) -> str:
@@ -58,10 +63,15 @@ def checked_phone(phone: str, text: str) -> tuple[str, str | None]:
     matches = whole_matches(base, text)
     if not matches:
         return "", "номер модели — кусок длинного числа из письма — отброшен"
+    extended = None
     for match in matches:
         value = contact_number(match)
-        if value and phone in (base, value):
-            return value, None
+        if value == phone:
+            return phone, None
+        if value and phone == base and extended is None:
+            extended = value
+    if extended is not None:
+        return extended, None
     return "", "номер указан как факс или добавочный не подтверждён письмом — отброшен"
 
 
@@ -85,7 +95,8 @@ def _whole_number(match: re.Match[str]) -> bool:
     text = match.string
     if not match.group().startswith("+") and _NUMBER_BEFORE.search(text, 0, match.start()):
         return False
-    if _NUMBER_AFTER.match(text, match.end()):
+    end = match.end()
+    if _NUMBER_AFTER.match(text, end) and not _NEXT_PHRASE.match(text, end):
         return False
     return _slash_boundary(match)
 
