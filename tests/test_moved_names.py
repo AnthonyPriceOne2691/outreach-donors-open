@@ -14,6 +14,8 @@ from backend.features.ops import limit_mail, mail_caps
 from backend.features.outreach import followup_caps
 from sqlalchemy import false
 from sqlalchemy.ext.asyncio import AsyncSession
+from tests.test_followups import _chain_start
+from tests.test_followups_pace import DUE
 
 NOW = datetime(2026, 12, 29, 10, tzinfo=UTC)
 
@@ -57,6 +59,28 @@ async def test_claim_reads_old_due_name(
     monkeypatch.setattr(followups, "_due", due)
     assert await chain.claim() is None
     due.assert_called_once_with(NOW)
+
+
+@pytest.mark.usefixtures("filled_legal")
+async def test_claim_warns_through_old_logger(
+    session: AsyncSession, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    host = "no-anchor.example.test"
+    letter, _ = await _chain_start(session, host=host, followup_days=[1, 1])
+    letter.internet_message_id = None
+    await session.flush()
+    logger = Mock()
+    monkeypatch.setattr(followups, "logger", logger)
+    claimed = await followups.Chain(session, now=DUE).claim()
+    assert claimed is not None
+    assert claimed.previous_id == letter.id
+    assert claimed.step == 1
+    assert claimed.anchor is None
+    logger.warning.assert_called_once()
+    message, logged_host = logger.warning.call_args.args
+    assert logged_host == host
+    assert "нет своего Message-ID" in message
+    assert "добивка уйдёт без заголовков цепочки" in message
 
 
 async def test_hourly_queries_read_old_names(
