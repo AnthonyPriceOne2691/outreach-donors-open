@@ -3747,9 +3747,9 @@
       "worst": "problem:99"
     },
     "backend/features/sales/letter_price.py": {
-      "lines": 41,
+      "lines": 66,
       "complexity": 7,
-      "worst": "matches:12"
+      "worst": "matches:17"
     },
     "backend/features/sales/limits.py": {
       "lines": 277,
@@ -3762,7 +3762,7 @@
       "worst": "__call__:121"
     },
     "backend/features/sales/mail.py": {
-      "lines": 503,
+      "lines": 487,
       "complexity": 9,
       "worst": "check:314"
     },

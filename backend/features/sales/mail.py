@@ -333,23 +333,7 @@ async def check(session: AsyncSession, message: MessageModel) -> None:
     if problem is not None:
         raise _text_refused(message, what, problem)
     await draft_facts.check(session, message, signer)
-    await _check_first_price(session, dialog, message, signer)
-
-
-async def _check_first_price(
-    session: AsyncSession, dialog: Linked, message: MessageModel, signer: sender.Sender
-) -> None:
-    """Сверяем цену первого письма до захвата, сохраняя текст очереди."""
-    if message.step != FIRST_STEP or message.answers_reply_id is not None:
-        return
-    link = dialog.link
-    current = await chain.of_set(session, link.chain_hypothesis_id, link.language)
-    values = letter.values_of(dialog.lead, dialog.host)
-    if letter_price.first_matches(message, signer, current, values) is False:
-        raise NotReadyError(
-            f"Письмо №{message.id} не уходит: старая цена. "
-            "Сверьте цену с текущим шагом цепочки и обновите текст."
-        )
+    await letter_price.check_first(session, message, signer, dialog.link, dialog.lead, dialog.host)
 
 
 async def _chain_refused(

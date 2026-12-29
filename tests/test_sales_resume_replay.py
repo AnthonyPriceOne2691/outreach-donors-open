@@ -336,7 +336,10 @@ async def test_old_price_is_named_and_refused(
         assert result.sent == {}
         assert set(result.refused) == {number}
         assert result.refused[number]
-        assert Reason.PRICE.value in result.refused[number]
+        assert set(result.details) == {number}
+        detail = result.details[number]
+        assert f"Письмо №{number} не уходит" in detail
+        assert Reason.PRICE.value in detail
         assert not list(_seen(source))
         message = await session.get(MessageModel, number, populate_existing=True)
         assert message is not None
