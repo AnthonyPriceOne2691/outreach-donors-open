@@ -8,7 +8,7 @@ from backend.features.sales import corridor, letter, queue
 from backend.features.sales.sender import Sender
 
 SENDER = Sender(
-    values={"sender_name": "Test", "signature": "Team", "physical_address": "Office"}
+    values={"sender_name": "Test", "signature": "Team", "physical_address": "Office"},
 )
 
 
