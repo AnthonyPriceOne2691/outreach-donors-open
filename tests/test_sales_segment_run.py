@@ -555,24 +555,52 @@ async def test_a_spent_model_cap_stops_the_run_in_words_before_any_call(
     assert await leads(session) == []
 
 
+@pytest.mark.parametrize("purchased", [False, True], ids=["before-purchase", "after-purchase"])
 async def test_a_segment_erased_after_the_start_stops_the_run_before_the_model(
-    session: AsyncSession, web: Sites
+    session: AsyncSession, web: Sites, monkeypatch: pytest.MonkeyPatch, purchased: bool
 ) -> None:
-    """Смета не пустит прогон без описания сегмента, но описание могли стереть после запуска:
-    угадывать сегмент модель не должна — прогон встаёт словами до первого вызова."""
+    """Снятое описание останавливает покупку и сохраняет уже купленных кандидатов."""
     owner = await hypothesis(session)
     run = await make_run(session, owner)
+    found = serp(SHOP)
+    model = Model(ANSWERS)
+    if purchased:
+        commit = session.commit
+
+        async def stop_after_purchase() -> None:
+            await commit()
+            if segment_serp.bought(run):
+                raise ConnectionError("обрыв после покупки")
+
+        with monkeypatch.context() as patch:
+            patch.setattr(session, "commit", stop_after_purchase)
+            with pytest.raises(ConnectionError, match="обрыв после покупки"):
+                await go(session, run, found, model)
+        await session.refresh(run)
+        assert segment_serp.bought(run)
+        assert await lanes(session, run) == {SHOP: Lane.PENDING}
+        assert found.calls == [(KEYWORD,)]
+
     owner.description = "  "
     await session.commit()
-    model = Model(ANSWERS)
-
-    await go(session, run, serp(SHOP), model)
+    await go(session, run, found, model)
+    await session.refresh(run)
 
     assert model.asked == []
+    assert model.scoped == 0
     assert run.stage == RunStage.STOPPED
+    assert run.finished_at is not None
     assert run.error is not None
     assert run.error.startswith("прогон остановлен: у гипотезы нет описания сегмента")
-    assert await lanes(session, run) == {SHOP: Lane.PENDING}
+    if purchased:
+        assert found.calls == [(KEYWORD,)]
+        assert segment_serp.bought(run)
+        assert run.report["serp"]["cost_usd"] == pytest.approx(found.price)
+        assert await lanes(session, run) == {SHOP: Lane.PENDING}
+    else:
+        assert found.calls == []
+        assert "serp" not in run.report
+        assert await lanes(session, run) == {}
 
 
 async def test_the_judge_reads_the_home_page_of_the_site(session: AsyncSession, web: Sites) -> None:

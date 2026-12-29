@@ -1,5 +1,5 @@
 /**
- * «Очередь писем» и прогноз рассылки: строка «очередь уйдёт к … — подробнее в «Рассылке»» и
+ * «Очередь писем» и прогноз рассылки: срок первых писем текущей очереди и
  * переход по ней; «Лидов без письма» — с тем, скольким из них сборка напишет. Ответы сервера —
  * записанные (`serve()`); гипотезы и числа выдуманы.
  *
@@ -23,6 +23,7 @@ import { useSalesForecast } from './mailingData';
 import {
   FORECAST,
   FORECAST_BLOCKED,
+  FORECAST_PAUSED,
   FORECAST_ROUTE,
   MAILING,
   MAILING_NOW,
@@ -31,7 +32,9 @@ import {
 
 const SCREEN_WAIT = { timeout: 5000 };
 const QUEUE = 'GET /api/sales/queue?hypothesis=5';
-const LINE = 'Очередь уйдёт к ср 04.11 — подробнее в «Рассылке»';
+const LINE =
+  'Прогноз для первых писем, которые уже в очереди всех гипотез, — к ср 04.11. ' +
+  'Письма, требующие исправления, не учтены. подробнее в «Рассылке»';
 
 const HYPOTHESES: HypothesesView = {
   rows: [
@@ -126,7 +129,7 @@ afterEach(() => {
 });
 
 describe('очередь писем: срок из прогноза рассылки', () => {
-  it('строка «очередь уйдёт к …» — днём прогноза, со ссылкой на «Рассылку»', async () => {
+  it('срок первых писем текущей очереди исключает задержанные письма и сохраняет ссылку', async () => {
     await openQueue();
 
     const line = await screen.findByText(
@@ -139,6 +142,22 @@ describe('очередь писем: срок из прогноза рассыл
       'href',
       '/sales?tab=mailing&hypothesis=5',
     );
+  });
+
+  it('при остановке прогноз зависит от снятия паузы', async () => {
+    await openQueue({ [FORECAST_ROUTE]: { body: FORECAST_PAUSED } });
+    const line = await screen.findByText(/^Прогноз для первых писем/, {}, SCREEN_WAIT);
+    expect(line).toHaveTextContent('к ср 04.11.');
+    expect(line).toHaveTextContent('Срок верен при условии снятия паузы.');
+    expect(line).not.toHaveTextContent('Очередь уйдёт');
+  });
+
+  it('без задержанных писем прогноз не сообщает об исключениях', async () => {
+    const forecast = { ...FORECAST, queued_stuck: { letters: 0, reasons: [] } };
+    await openQueue({ [FORECAST_ROUTE]: { body: forecast } });
+    const line = await screen.findByText(/^Прогноз для первых писем/, {}, SCREEN_WAIT);
+    expect(line).toHaveTextContent('к ср 04.11.');
+    expect(line).not.toHaveTextContent(/требующие исправления|снятия паузы/);
   });
 
   it('ссылка переключает вкладку: открыта «Рассылка», гипотеза раздела — с ней', async () => {

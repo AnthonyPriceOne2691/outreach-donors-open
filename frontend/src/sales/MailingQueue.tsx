@@ -56,7 +56,17 @@ const ETA_HINT =
   'напишет, и без тех, что не уйдут, пока их не поправят. Дни — дни плана ниже: мощность ящиков ' +
   'с разгоном, окно получателя и темп автоотправки.';
 
-function EtaTiles({ queued, eta }: { queued: number; eta: ForecastEta }) {
+/** В срок входят дни, на которые ещё запланированы первые письма (`forecast_plan._Run.day`).
+ *  После закрытия окна мощность дня и уже отправленные письма могут оставаться ненулевыми. */
+function sendingDaysHint(view: MailingForecastView): string | undefined {
+  if (view.stage !== 'sales') return 'считая сегодня';
+  const today = view.days[0];
+  if (today === undefined) return undefined;
+  return today.sending_day && today.planned_first > 0 ? 'считая сегодня' : 'сегодня не входит';
+}
+
+function EtaTiles({ view }: { view: MailingForecastView }) {
+  const { queued_first: queued, queue_eta: eta } = view;
   return (
     <SimpleGrid cols={{ base: 2, sm: 4 }} spacing="sm" px="md" className="mailingEtaTiles">
       <Metric title="В очереди" value={formatNumber(queued)} hint="первых писем" />
@@ -67,7 +77,7 @@ function EtaTiles({ queued, eta }: { queued: number; eta: ForecastEta }) {
         <Metric
           title="Дней отправки"
           value={formatNumber(eta.sending_days)}
-          hint="считая сегодня"
+          hint={sendingDaysHint(view)}
         />
       )}
       {eta.hours === null ? null : (
@@ -141,7 +151,7 @@ export function MailingQueue({ query }: { query: UseQueryResult<MailingForecastV
       ) : (
         <>
           <NotRefreshed query={query} />
-          <EtaTiles queued={view.queued_first} eta={view.queue_eta} />
+          <EtaTiles view={view} />
           <Paused words={view.paused} />
           <Stuck queued={view.queued_first} stuck={view.queued_stuck} />
           {saidByTiles(view.queue_eta) ? null : (

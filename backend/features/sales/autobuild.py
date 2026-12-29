@@ -96,7 +96,7 @@ from sqlalchemy.orm import aliased
 from backend.config import sales as sales_cfg
 from backend.config import storage
 from backend.features.access.repository import AccessRepository
-from backend.features.core import usage
+from backend.features.core import usage, window
 from backend.features.core.domain import AuditAction, MessageStatus, Stage
 from backend.features.core.models.access import AuditLogModel
 from backend.features.core.models.domain import DomainModel
@@ -107,12 +107,14 @@ from backend.features.sales import (
     accept_all,
     autobuild_alarm,
     autosend,
+    chain,
     connection,
     letter,
     queue_plan,
     sender,
 )
 from backend.features.sales.autobuild_alarm import Outcome, Watch
+from backend.features.sales.autobuild_ready import Queued, old_price
 from backend.features.sales.autobuild_rest import EMPTY, rested_empty, streak_stopped
 from backend.features.sales.job_holder import holder
 from backend.features.sales.lead_edit import edited
@@ -124,6 +126,7 @@ from backend.features.sales.models import (
 )
 from backend.features.sales.not_writing import excluded
 from backend.features.sales.plan_models import SalesPlanHypothesisModel
+from backend.features.sales.policy import zones_of
 from backend.features.sales.queue_start import LIMIT_MAX, RUNNING, build_job_id, start
 from backend.features.sales.usage_cap import sales_cap
 from backend.shared.queue import sales_bulk_queue
@@ -163,6 +166,10 @@ class Plan:
     why: str | None = None
     #: Ближайший день отправки — тот, на который собирается очередь (`needed`).
     day: date | None = None
+    #: Первые письма, для которых пока нельзя определить окно получателя.
+    zoneless: int = 0
+    #: Первые письма с подтверждённым расхождением цены.
+    stale_price: int = 0
 
     @property
     def stuck(self) -> bool:
@@ -187,38 +194,14 @@ async def needed(session: AsyncSession, now: datetime) -> tuple[date, int]:
     return day, found.days[0].letters
 
 
-@dataclass(frozen=True, slots=True)
-class Queued:
-    """Первые письма продаж в очереди глазами отправки: какие уйдут как есть и какие сборка
-    соберёт заново. Тем же счётом строка автоотправки узнаёт, что не уйдёт ни одно письмо окна
-    (`auto_lines.autosend_line`)."""
-
-    #: Письма, которые уйдут как есть.
-    ready: frozenset[int] = frozenset()
-    #: Письма, собранные с прежними подписью и адресом или до правки лида: их соберёт сборка.
-    redo: frozenset[int] = frozenset()
-    #: Гипотезы этих писем.
-    stale: frozenset[int] = frozenset()
-    #: Письма лидов, чей адрес не проверен по-настоящему, не подтверждён или accept_all закрытой
-    #: гипотезы: не уйдут, и пересборка не поможет — лида решит очистка или порог
-    #: (`accept_all.first_letter`).
-    held: frozenset[int] = frozenset()
-
-    @property
-    def going(self) -> int:
-        return len(self.ready)
-
-
 async def queued(session: AsyncSession) -> Queued:
-    """Первые письма продаж в очереди: уйдут как есть — в счёт; собраны с прежними подписью и
-    адресом или до правки лида (`letter.problem`, `lead_edit.edited` — отказ отправки) — гипотеза
-    к сборке; адрес лида не проверен по-настоящему, не подтверждён или accept_all закрытой гипотезы
-    (`accept_all.first_letter`) — отдельно, без сборки; лид
-    снят или в «кому не пишем» (`not_writing.py`) — ни то ни другое. Адрес — раньше правки, как у
-    отправки (`mail._first_problem`)."""
+    """Готовность первых писем по правилам отправки. Адрес проверяется до правок лида.
+    Неизвестный пояс и удержанный адрес требуют ожидания. Устаревшие подпись, данные лида
+    или подтверждённая старая цена требуют штатной пересборки того же письма."""
     found = await sender.read(session)
     rows = await session.execute(
-        select(MessageModel, SalesLeadModel, DomainModel.host, SalesThreadModel.language)
+        select(MessageModel, SalesLeadModel, DomainModel.host, SalesThreadModel)
+        .select_from(MessageModel)
         .join(SalesThreadModel, SalesThreadModel.thread_id == MessageModel.thread_id)
         .join(SalesLeadModel, SalesLeadModel.id == SalesThreadModel.lead_id)
         .join(DomainModel, DomainModel.id == SalesLeadModel.domain_id)
@@ -227,19 +210,39 @@ async def queued(session: AsyncSession) -> Queued:
     ready: set[int] = set()
     redo: dict[int, int] = {}
     held: set[int] = set()
+    zoneless: set[int] = set()
     queue = rows.tuples().all()
     shut = await accept_all.closed_for(session, [lead for _, lead, _, _ in queue])
-    for message, lead, host, language in queue:
+    prices: set[int] = set()
+    chains: dict[tuple[int | None, str], chain.Chain] = {}
+    for message, lead, host, link in queue:
         if _closed(lead, host):
             continue
-        signer = found.in_language(language)  # письмо подписано набором языка его цепочки
+        signer = found.in_language(link.language)
         if accept_all.first_letter(lead, shut) is not None:
             held.add(message.id)
-        elif letter.problem(message.body or "", signer) is not None or edited(lead, message):
+        elif window.zone_of(zones_of(lead)) is None:
+            zoneless.add(message.id)
+        elif _needs_rebuild(message, lead, signer):
+            redo[message.id] = lead.hypothesis_id
+        elif await old_price(session, chains, message, lead, host, link, signer):
+            prices.add(message.id)
             redo[message.id] = lead.hypothesis_id
         else:
             ready.add(message.id)
-    return Queued(frozenset(ready), frozenset(redo), frozenset(redo.values()), frozenset(held))
+    return Queued(
+        ready=frozenset(ready),
+        redo=frozenset(redo),
+        stale=frozenset(redo.values()),
+        held=frozenset(held),
+        zoneless=frozenset(zoneless),
+        stale_price=frozenset(prices),
+    )
+
+
+def _needs_rebuild(message: MessageModel, lead: SalesLeadModel, signer: sender.Sender) -> bool:
+    """Письмо устарело из-за подписи отправителя или правки лида."""
+    return letter.problem(message.body or "", signer) is not None or edited(lead, message)
 
 
 def _closed(lead: SalesLeadModel, host: str) -> bool:
@@ -310,7 +313,13 @@ async def plan(session: AsyncSession, jobs: Queue, *, now: datetime) -> Plan:
     """Хватает ли очереди и кого собрать — без записи и без постановки."""
     queue = await queued(session)
     day, need = await needed(session, now)
-    base = Plan(need, queue.going, day=day)
+    base = Plan(
+        need,
+        queue.going,
+        day=day,
+        zoneless=len(queue.zoneless),
+        stale_price=len(queue.stale_price),
+    )
     if not base.short:
         return base
     found = await _choose(session, jobs, now, queue.stale)
