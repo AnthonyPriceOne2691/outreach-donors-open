@@ -99,7 +99,6 @@ from backend.features.access.repository import AccessRepository
 from backend.features.core import usage, window
 from backend.features.core.domain import AuditAction, MessageStatus, Stage
 from backend.features.core.models.access import AuditLogModel
-from backend.features.core.models.domain import DomainModel
 from backend.features.core.models.outreach import MessageModel
 from backend.features.letters.chain import FIRST_STEP
 from backend.features.outreach.capacity import capacity, first_letter_day
@@ -118,15 +117,11 @@ from backend.features.sales.autobuild_ready import Queued, old_price
 from backend.features.sales.autobuild_rest import EMPTY, rested_empty, streak_stopped
 from backend.features.sales.job_holder import holder
 from backend.features.sales.lead_edit import edited
-from backend.features.sales.models import (
-    LeadStatus,
-    SalesHypothesisModel,
-    SalesLeadModel,
-    SalesThreadModel,
-)
+from backend.features.sales.models import LeadStatus, SalesHypothesisModel, SalesLeadModel
 from backend.features.sales.not_writing import excluded
 from backend.features.sales.plan_models import SalesPlanHypothesisModel
 from backend.features.sales.policy import zones_of
+from backend.features.sales.queue_facts import letter_facts
 from backend.features.sales.queue_start import LIMIT_MAX, RUNNING, build_job_id, start
 from backend.features.sales.usage_cap import sales_cap
 from backend.shared.queue import sales_bulk_queue
@@ -200,12 +195,9 @@ async def queued(session: AsyncSession) -> Queued:
     или подтверждённая старая цена требуют штатной пересборки того же письма."""
     found = await sender.read(session)
     rows = await session.execute(
-        select(MessageModel, SalesLeadModel, DomainModel.host, SalesThreadModel)
-        .select_from(MessageModel)
-        .join(SalesThreadModel, SalesThreadModel.thread_id == MessageModel.thread_id)
-        .join(SalesLeadModel, SalesLeadModel.id == SalesThreadModel.lead_id)
-        .join(DomainModel, DomainModel.id == SalesLeadModel.domain_id)
-        .where(MessageModel.status == MessageStatus.QUEUED, MessageModel.step == FIRST_STEP)
+        letter_facts().where(
+            MessageModel.status == MessageStatus.QUEUED, MessageModel.step == FIRST_STEP
+        )
     )
     ready: set[int] = set()
     redo: dict[int, int] = {}
@@ -215,7 +207,7 @@ async def queued(session: AsyncSession) -> Queued:
     shut = await accept_all.closed_for(session, [lead for _, lead, _, _ in queue])
     prices: set[int] = set()
     chains: dict[tuple[int | None, str], chain.Chain] = {}
-    for message, lead, host, link in queue:
+    for message, lead, link, host in queue:
         if _closed(lead, host):
             continue
         signer = found.in_language(link.language)

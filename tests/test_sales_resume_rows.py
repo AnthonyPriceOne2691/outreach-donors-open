@@ -6,6 +6,7 @@ from collections import Counter
 from datetime import UTC, datetime, timedelta
 
 from backend.features.core.domain import MessageStatus, ReplyKind, Stage
+from backend.features.core.models.domain import DomainModel
 from backend.features.core.models.outreach import (
     CampaignModel,
     MessageModel,
@@ -15,7 +16,7 @@ from backend.features.core.models.outreach import (
 from backend.features.letters import forecast
 from backend.features.letters.chain import ANSWER_STEP, FIRST_STEP, MAX_STEPS
 from backend.features.letters.repository import LetterRepository
-from backend.features.sales import hypotheses, mailing, resume_rows
+from backend.features.sales import hypotheses, mailing, resume_reasons, resume_rows
 from backend.features.sales.models import SalesLeadModel, SalesThreadModel
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -163,6 +164,34 @@ async def test_forty_waiting_letters_without_writes(session: AsyncSession) -> No
     assert due[NOW.date()].total() == 12
     assert due[FUTURE.date()].total() == 8
     assert sum(not row.first for row in found) == sum(counts.total() for counts in due.values())
+    assert await _snapshot(session) == before
+
+
+async def test_letter_facts_only_for_requested_ids(session: AsyncSession) -> None:
+    """Разбор по номерам включает отправленное письмо и исключает незапрошенное."""
+    hypothesis = await hypotheses.add(session, "Resume facts", None)
+    campaign = CampaignModel(stage=Stage.SALES, name="Resume facts")
+    session.add(campaign)
+    await session.flush()
+    thread, lead = await _thread(session, campaign, hypothesis.id, 101)
+    other, _ = await _thread(session, campaign, hypothesis.id, 102)
+    sent = _message(thread, "sent", MessageStatus.SENT, FIRST_STEP, OVERDUE)
+    queued = _message(other, "queued", MessageStatus.QUEUED, FIRST_STEP)
+    session.add_all([sent, queued])
+    await session.flush()
+    before = await _snapshot(session)
+
+    facts = await resume_reasons._facts(session, [sent.id])
+    assert set(facts) == {sent.id}
+    item = facts[sent.id]
+    assert item.message.id == sent.id
+    assert item.lead.id == lead.id
+    assert item.link.thread_id == thread.id
+    assert item.link.lead_id == lead.id
+    domain = await session.get(DomainModel, lead.domain_id)
+    assert domain is not None
+    assert item.host == domain.host
+    assert await resume_reasons._facts(session, []) == {}
     assert await _snapshot(session) == before
 
 

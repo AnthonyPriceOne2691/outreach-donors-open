@@ -52,7 +52,6 @@
 
 import {
   Alert,
-  Anchor,
   Badge,
   Button,
   Group,
@@ -65,7 +64,6 @@ import {
 } from '@mantine/core';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { useState } from 'react';
-import { Link } from 'react-router-dom';
 
 import { refusalOf } from '../api/client';
 import { fetchJob } from '../api/jobs';
@@ -86,8 +84,7 @@ import { notify } from '../notices';
 import { remember, remembered } from '../storage';
 import { AutoLines } from './AutoLines';
 import { BuildLetter } from './BuildLetter';
-import { salesTabLink } from './leadFilters';
-import { QueueEtaLine } from './QueueEtaLine';
+import { MailingLink, QueueEtaLine } from './QueueEtaLine';
 import { nothingToSend, QueueOutcome } from './QueueOutcome';
 import { reasonHead } from './mailingData';
 import { buildJobKey, buildLetters, QUEUE_QUERY_KEY, queueLine, useSalesQueue } from './queueData';
@@ -222,18 +219,7 @@ function NothingToBuild({ view }: { view: SalesQueueView }) {
       ) : (
         <>
           ; без письма {formatNumber(view.unwritten)} —{' '}
-          <Anchor
-            component={Link}
-            to={salesTabLink('mailing', view.hypothesis_id)}
-            size="sm"
-            fw={500}
-            c="var(--ink)"
-            underline="always"
-            className="inkLink"
-          >
-            почему, сказано в «Рассылке»
-          </Anchor>
-          .
+          <MailingLink hypothesis={view.hypothesis_id}>почему, сказано в «Рассылке»</MailingLink>.
         </>
       )}
     </Text>

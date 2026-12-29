@@ -144,6 +144,34 @@ describe('очередь писем: срок из прогноза рассыл
     );
   });
 
+  it('обе ссылки сохраняют свои подписи, оформление и гипотезу', async () => {
+    await openQueue({
+      [QUEUE]: { body: { ...QUEUE_VIEW, unwritten: 13, will_write: 0, queued: 0 } },
+    });
+
+    const labels = ['подробнее в «Рассылке»', 'почему, сказано в «Рассылке»'];
+    for (const name of labels) {
+      const link = await screen.findByRole('link', { name }, SCREEN_WAIT);
+      expect(link).toHaveAttribute('href', '/sales?tab=mailing&hypothesis=5');
+      expect(link).toHaveClass('inkLink');
+    }
+  });
+
+  it('ссылка причины открывает рассылку с клавиатуры и сохраняет гипотезу', async () => {
+    await openQueue({
+      [QUEUE]: { body: { ...QUEUE_VIEW, will_write: 0, queued: 0 } },
+    });
+    const user = userEvent.setup();
+    const link = screen.getByRole('link', { name: 'почему, сказано в «Рассылке»' });
+    link.focus();
+    expect(link).toHaveFocus();
+    await user.keyboard('{Enter}');
+    expect(
+      await screen.findByRole('region', { name: 'Когда уйдёт очередь' }, SCREEN_WAIT),
+    ).toBeInTheDocument();
+    expect(screen.getByTestId('where')).toHaveTextContent('/sales?tab=mailing&hypothesis=5');
+  });
+
   it('при остановке прогноз зависит от снятия паузы', async () => {
     await openQueue({ [FORECAST_ROUTE]: { body: FORECAST_PAUSED } });
     const line = await screen.findByText(/^Прогноз для первых писем/, {}, SCREEN_WAIT);

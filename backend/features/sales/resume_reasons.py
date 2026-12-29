@@ -12,12 +12,10 @@ from dataclasses import dataclass
 from datetime import UTC, datetime
 from enum import StrEnum
 
-from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from backend.features.core import window
 from backend.features.core.domain import Stage
-from backend.features.core.models.domain import DomainModel
 from backend.features.core.models.outreach import MessageModel
 from backend.features.letters import mailbox
 from backend.features.outreach import followup_caps, limits
@@ -36,6 +34,7 @@ from backend.features.sales.clean_known import load_known
 from backend.features.sales.cleaning import _stoplisted
 from backend.features.sales.models import SalesLeadModel, SalesThreadModel
 from backend.features.sales.policy import zones_of
+from backend.features.sales.queue_facts import letter_facts
 
 
 class Reason(StrEnum):
@@ -91,14 +90,7 @@ class _Facts:
 
 
 async def _facts(session: AsyncSession, ids: list[int]) -> dict[int, _Facts]:
-    rows = await session.execute(
-        select(MessageModel, SalesLeadModel, SalesThreadModel, DomainModel.host)
-        .select_from(MessageModel)
-        .join(SalesThreadModel, SalesThreadModel.thread_id == MessageModel.thread_id)
-        .join(SalesLeadModel, SalesLeadModel.id == SalesThreadModel.lead_id)
-        .join(DomainModel, DomainModel.id == SalesLeadModel.domain_id)
-        .where(MessageModel.id.in_(ids))
-    )
+    rows = await session.execute(letter_facts().where(MessageModel.id.in_(ids)))
     return {msg.id: _Facts(msg, lead, link, host) for msg, lead, link, host in rows.tuples()}
 
 

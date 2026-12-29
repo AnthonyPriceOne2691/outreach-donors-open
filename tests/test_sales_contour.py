@@ -6,6 +6,7 @@
 
 from __future__ import annotations
 
+import ast
 from pathlib import Path
 
 import pytest
@@ -22,6 +23,42 @@ def test_sales_contour() -> None:
     assert any(sales.rglob("*.py"))
     assert here in tests
     assert gates.run([sales, *tests]) == []
+
+
+def _dynamic_imports(source: str) -> list[int]:
+    found = set()
+    for node in ast.walk(ast.parse(source)):
+        if isinstance(node, ast.Attribute) and node.attr == "import_module":
+            found.add(node.lineno)
+        if isinstance(node, ast.Name) and node.id == "import_module":
+            found.add(node.lineno)
+        if (
+            isinstance(node, ast.ImportFrom)
+            and node.module == "importlib"
+            and any(alias.name in {"import_module", "*"} for alias in node.names)
+        ):
+            found.add(node.lineno)
+    return sorted(found)
+
+
+def test_sales_no_dynamic_imports() -> None:
+    sales = complexity.ROOT / "backend/features/sales"
+    paths = sorted(sales.rglob("*.py"))
+    assert paths, "Не найдены исходники Продаж"
+    problems = [
+        f"{path.relative_to(sales)}:{line} — import_module"
+        for path in paths
+        for line in _dynamic_imports(path.read_text(encoding="utf-8"))
+    ]
+    assert not problems, "\n".join(problems)
+
+
+def test_dynamic_import_detection() -> None:
+    assert _dynamic_imports("import importlib as lib\nlib.import_module('example')") == [2]
+    assert _dynamic_imports("from importlib import import_module as load") == [1]
+    assert _dynamic_imports("from importlib import *") == [1]
+    assert _dynamic_imports("import_module('example')") == [1]
+    assert not _dynamic_imports("# import_module\nlabel = 'import_module'")
 
 
 def _check_sales_complexity(root: Path, snapshot: dict[str, dict[str, object]]) -> None:
