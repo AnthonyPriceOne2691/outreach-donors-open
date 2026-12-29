@@ -76,7 +76,7 @@ from backend.features.letters.rewrite import RewriteResult
 from backend.features.letters.template import Zone, ZoneKind
 from backend.features.letters.uniqueness import percent_text
 from backend.features.sales import chain, corridor, letter, sender
-from backend.features.sales.chain_text import FIRST_STEP, STEP_TITLES, STEPS, StepTemplate
+from backend.features.sales.chain_text import FIRST_STEP, STEP_TITLES, STEPS, UNFILLED, StepTemplate
 from backend.features.sales.models import SalesLeadModel, SalesThreadModel
 
 #: Почему лид ждёт, когда потолок модели встал на его добивках, — ключ сводки причин.
@@ -114,6 +114,17 @@ class Built:
     def lines(self) -> tuple[corridor.FollowupLine, ...]:
         """Строки отчёта добивок — по порядку шагов."""
         return tuple(item.line for item in self.written)
+
+    def unfilled(self, found: chain.Chain, values: Mapping[str, str]) -> str | None:
+        """Проверить итоговые тексты добивок до записи первого письма в очередь."""
+        stored = self.stored(found.version)
+        for step in sorted(found.steps):
+            if step == FIRST_STEP:
+                continue
+            body = text_of(stored, found, step, values)
+            if (left := UNFILLED.search(body)) is not None:
+                return f"{STEP_TITLES[step]}: подстановка без значения: {left.group(0)}"
+        return None
 
     def stored(self, version: str) -> dict[str, Any] | None:
         """Тексты для переписки лида с версией цепочки; хранить нечего — `None`."""

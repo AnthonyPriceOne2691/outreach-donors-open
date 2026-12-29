@@ -23,7 +23,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { renderWith } from '../test/render';
 import { MailingDaysTabs, oneReason } from './MailingDays';
 import { reasonHead } from './mailingData';
-import { FORECAST, MAILING_NOW, NOTHING_LEFT } from './mailingFixtures';
+import { CUT_WORDS, FORECAST, MAILING_NOW, NOTHING_LEFT } from './mailingFixtures';
 import type { MailingForecastView } from './mailingTypes';
 
 const PLAN = 'План на 7 дней';
@@ -373,6 +373,30 @@ describe('рассылка: план и факт — колонками рядо
     }
   });
 
+  it.each([0, 24])('лимит не прочитан — остаток %i скрыт, снижение лимитов видно', (left) => {
+    const view = {
+      ...FORECAST,
+      unread_limit: 'Не удалось прочитать дневной лимит направления.',
+      today: { ...FORECAST.today, remaining_first: left },
+    };
+    renderWith(<MailingDaysTabs view={view} />);
+    const plan = within(screen.getByRole('region', { name: PLAN }));
+
+    expect(plan.queryByText(/^Сегодня лимиты ящиков/)).toBeNull();
+    expect(plan.getByText(CUT_WORDS)).toBeVisible();
+    expect(plan.getAllByRole('row')).toHaveLength(8);
+  });
+
+  it('лимит прочитан и исчерпан — остаток равен нулю', () => {
+    const today = { ...FORECAST.today, remaining_first: 0, cut: null };
+    renderWith(<MailingDaysTabs view={{ ...FORECAST, unread_limit: null, today }} />);
+    const plan = within(screen.getByRole('region', { name: PLAN }));
+
+    expect(plan.getByText(/^Сегодня лимиты ящиков/).textContent).toBe(
+      'Сегодня лимиты ящиков пустят ещё 0\u00a0первых.',
+    );
+  });
+
   it('над таблицей — только сколько ещё пустят лимиты: ушедшее — в колонках факта', () => {
     renderWith(<MailingDaysTabs view={FORECAST} />);
     const plan = within(screen.getByRole('region', { name: PLAN }));
@@ -441,6 +465,40 @@ describe('рассылка: подсказка плана — слова эта�
 
     expect(await shownHint()).toEqual(
       hint('ящики продаж', 'сначала очередь, затем лиды, которым сборка напишет'),
+    );
+  });
+
+  it.each([
+    { extra: null, explanation: 'Запас сборки неизвестен' },
+    { extra: 0, explanation: 'Запас сборки равен нулю' },
+  ])('план продаж только по очереди — $explanation', async ({ extra, explanation }) => {
+    const why = extra === null ? 'очередь кончилась' : NOTHING_LEFT;
+    const days = FORECAST.days.slice(0, 2).map((day, index) => ({
+      ...day,
+      planned_first: index === 0 ? 4 : 0,
+      why_not: why,
+    }));
+    const view = { ...FORECAST, queued_first: 4, queued_stuck: null, supply_extra: extra, days };
+    renderWith(<MailingDaysTabs view={view} />);
+
+    expect(await shownHint()).toEqual(
+      hint('ящики продаж', `только письма в очереди. ${explanation}`),
+    );
+    const plan = screen.getByRole('region', { name: PLAN });
+    expect(cells(rowOf(plan, 'пн 02.11')).slice(2, 4)).toEqual(['10', '6']);
+    expect(cells(rowOf(plan, 'вт 03.11'))[2]).toBe('0');
+  });
+
+  it('у рекламодателей нет запаса сборки продаж — подсказка остаётся своей', async () => {
+    renderWith(
+      <MailingDaysTabs
+        view={{ ...FORECAST, stage: 'advertisers', supply_extra: null }}
+        words={{ boxes: 'ящики рекламодателей', supply: 'письма в очереди рекламодателям' }}
+      />,
+    );
+
+    expect(await shownHint()).toEqual(
+      hint('ящики рекламодателей', 'письма в очереди рекламодателям'),
     );
   });
 

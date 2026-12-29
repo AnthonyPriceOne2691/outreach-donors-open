@@ -85,11 +85,12 @@ def checked_codes(values: Iterable[str]) -> list[str]:
     """Коды «не пишем» — заглавными, по алфавиту, без повторов; негодный — отказ словами."""
     found: set[str] = set()
     for value in values:
-        code = value.strip().upper()
+        code = value.strip()
         if len(code) != CODE_LENGTH or not code.isascii() or not code.isalpha():
             raise CountryCodeError(
-                f"«{value.strip()}» — не код страны: нужен двухбуквенный код ISO 3166-1, например DE"
+                f"«{code}» — не код страны: нужен двухбуквенный код ISO 3166-1, например DE"
             )
+        code = code.upper()
         if code not in known_codes():
             raise CountryCodeError(f"страны с кодом {code} нет в ISO 3166-1 — проверьте код")
         found.add(code)

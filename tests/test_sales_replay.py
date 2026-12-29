@@ -42,6 +42,7 @@ from backend.features.core.models.outreach import (
     ThreadModel,
 )
 from backend.features.letters.chain import ANSWER_STEP
+from backend.features.sales import sender as sales_sender
 from backend.features.sales.agent import (
     calling,
     facts,
@@ -59,13 +60,15 @@ from scripts import sales_replay
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 from tests.conftest import HoldBook
-from tests.test_sales_agent_brief import CALL, OFFER, world
+from tests.test_sales_agent_brief import CALL, OFFER
+from tests.test_sales_agent_brief import world as brief_world
 from tests.test_sales_agent_stage import sales_on
 from tests.test_sales_model import ROOT
 from tests.test_sales_stage_mail import sales_world
 
 __all__ = ["sales_on"]  # фикстура строки продаж в реестре — отсюда её видит pytest
 
+REPLAY_NAME = "Sales Team"
 TOKENS = 13
 WRITER_TOKENS = 7
 ALLOW = {"claims": [], "promises": [], "tone": {"ok": True, "problem": ""}}
@@ -90,6 +93,19 @@ def bills_in_the_journal(model_holds: HoldBook, session: AsyncSession) -> None:
     """Счета вызовов модели — и строками журнала теста, как их пишет настоящий учёт вызова
     (`post_chat`: резерв → факт); проверки расхода и потолка читают журнал."""
     model_holds.into(session)
+
+
+async def _replay_sender(session: AsyncSession) -> None:
+    """У прогона нет цепочки с языком, поэтому общее имя подходит обоим языкам."""
+    sender = await sales_sender.read(session)
+    values = {**sender.values, "sender_name": REPLAY_NAME}
+    await sales_sender.save(session, values, author="тест", author_id=None)
+    await session.flush()
+
+
+async def world(session: AsyncSession) -> None:
+    await brief_world(session)
+    await _replay_sender(session)
 
 
 def _last_letter(user: str) -> str:
@@ -219,6 +235,32 @@ def version_dir(folder: Path, *, marked: bool) -> Path:
 
 
 # --- A1: новая версия хуже по ложному молчанию -----------------------------------------------
+
+
+async def test_replay_english_draft_checks_the_sender_name(
+    session: AsyncSession, model: Plug
+) -> None:
+    await brief_world(session)
+    model(LABELS)
+    case = Case(
+        "english-signature",
+        (Turn(ours=True, text="We audit websites."), Turn(ours=False, text="Please tell me more.")),
+        Human(Decision.SENT_AS_IS, True, "asks_info"),
+    )
+    before = await replay.run(session, Writer(), [case], source="тест")
+    assert before.complete
+    [rejected] = before.results
+    assert rejected.outcome is Outcome.REJECTED
+    assert any("кириллица" in reason for reason in rejected.violations)
+
+    await _replay_sender(session)
+    after = await replay.run(session, Writer(), [case], source="тест")
+    assert after.complete
+    [accepted] = after.results
+    assert accepted.outcome is Outcome.AS_IS
+    assert accepted.violations == ()
+    assert accepted.draft.rstrip().endswith(REPLAY_NAME)
+    assert accepted.digest == rejected.digest
 
 
 async def test_a1_two_prompt_versions_new_silent_where_the_human_answered_closes_the_gate(

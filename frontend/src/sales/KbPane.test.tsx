@@ -269,7 +269,7 @@ describe('база знаний: окно записи', () => {
     expect(dialog.getByRole('button', { name: 'Сохранить' })).toBeDisabled();
   });
 
-  it('правка уходит телом записи; отказ сервера — словами над формой, набранное стоит', async () => {
+  it('при отказе видны причина и набранное, в PATCH только изменённый заголовок', async () => {
     const recorded = await openKb({
       'PATCH /api/sales/kb/7': {
         status: 409,
@@ -292,15 +292,75 @@ describe('база знаний: окно записи', () => {
         SCREEN_WAIT,
       ),
     ).toBeInTheDocument();
-    expect(calls(recorded, 'PATCH', '/api/sales/kb/7')[0]?.body).toEqual({
-      kind: 'price_policy',
-      language: 'ru',
-      title: 'Кто мы',
-      text: PRICE.text,
-      tags: PRICE.tags,
-      active: true,
-    });
+    expect(calls(recorded, 'PATCH', '/api/sales/kb/7')[0]?.body).toEqual({ title: 'Кто мы' });
     expect(title).toHaveValue('Кто мы');
+  });
+
+  it('двойной Enter отправляет один запрос, Escape не скрывает отложенный отказ', async () => {
+    const detail = 'Текст требует уточнения';
+    const recorded = await openKb({
+      'PATCH /api/sales/kb/7': { status: 422, body: { detail } },
+    });
+    const user = userEvent.setup();
+    await user.click(within(rowOf(PRICE.title)).getByRole('button', { name: 'Править' }));
+    const dialog = within(await screen.findByRole('dialog', {}, SCREEN_WAIT));
+    const text = dialog.getByRole('textbox', { name: 'Текст' });
+    await user.clear(text);
+    await user.type(text, 'Новый текст');
+    await user.click(dialog.getByRole('textbox', { name: 'Заголовок' }));
+    const fetch = vi.mocked(globalThis.fetch);
+    const respond = fetch.getMockImplementation();
+    if (!respond) throw new Error('Не установлен тестовый сервер');
+    let release!: () => void;
+    const pending = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    fetch.mockImplementationOnce(async (input, init) => {
+      const response = await respond(input, init);
+      await pending;
+      return response;
+    });
+    try {
+      await user.keyboard('{Enter}{Enter}');
+      await waitFor(() => expect(calls(recorded, 'PATCH', '/api/sales/kb/7')).toHaveLength(1));
+      expect(dialog.getByRole('button', { name: 'Отмена' })).toBeDisabled();
+      expect(dialog.getByRole('button', { name: 'Сохранить' })).toBeDisabled();
+      await user.keyboard('{Escape}');
+      expect(text).toBeInTheDocument();
+      expect(text).toBeDisabled();
+    } finally {
+      release();
+    }
+    expect(await dialog.findByText(detail, {}, SCREEN_WAIT)).toBeInTheDocument();
+    expect(text).toHaveValue('Новый текст');
+    expect(text).toBeEnabled();
+    expect(dialog.getByRole('button', { name: 'Сохранить' })).toBeEnabled();
+    const sent = calls(recorded, 'PATCH', '/api/sales/kb/7');
+    expect(sent.map((call) => call.body)).toEqual([{ text: 'Новый текст' }]);
+  });
+
+  it('правка заголовка сохраняет текст, который коллега изменил после открытия окна', async () => {
+    let current = { ...PRICE };
+    const recorded = await openKb({
+      'GET /api/sales/kb': () => ({ body: { ...KB, rows: [current, OLD_CASE] } }),
+      'PATCH /api/sales/kb/7': (call) => {
+        current = { ...current, ...(call.body as Partial<KbEntryCard>) };
+        return { body: current };
+      },
+    });
+    const user = userEvent.setup();
+    await user.click(within(rowOf(PRICE.title)).getByRole('button', { name: 'Править' }));
+    const dialog = within(await screen.findByRole('dialog', {}, SCREEN_WAIT));
+    expect(dialog.getByRole('textbox', { name: 'Текст' })).toHaveValue(PRICE.text);
+    current = { ...current, text: 'Правка коллеги' };
+    const title = dialog.getByRole('textbox', { name: 'Заголовок' });
+    await user.clear(title);
+    await user.type(title, 'Новый заголовок');
+    await user.click(dialog.getByRole('button', { name: 'Сохранить' }));
+    await screen.findByText('Новый заголовок', {}, SCREEN_WAIT);
+    const sent = calls(recorded, 'PATCH', '/api/sales/kb/7');
+    expect(sent.map((call) => call.body)).toEqual([{ title: 'Новый заголовок' }]);
+    expect(within(rowOf('Новый заголовок')).getByText('Правка коллеги')).toBeInTheDocument();
   });
 });
 

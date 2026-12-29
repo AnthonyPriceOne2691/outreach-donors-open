@@ -39,6 +39,7 @@ IDN: dict[str, str] = {
     "xn--o3cw4h": "TH",  # .ไทย
     "xn--h2brj9c": "IN",  # .भारत
     "xn--yfro4i67o": "SG",  # .新加坡
+    "xn--4dbrk0ce": "IL",  # .ישראל
     "xn--mgba3a4f16a": "IR",  # .ایران
     "xn--wgbh1c": "EG",  # .مصر
     "xn--mgberp4a5d4ar": "SA",  # .السعودية

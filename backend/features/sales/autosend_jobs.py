@@ -16,7 +16,9 @@
 не прочитан из настроек (`Stop.UNREAD`, опечатка в `.env`): ноль первых писем в сутки сам не
 пройдёт, а выбор ящика назвал бы это «писать некому», как набранный кап.
 
-**Тревога.** Есть письма в окне получателя и свободный кап, а проход стоит
+**Тревога.** Если почта не ответила на последнее письмо, пустая очередь не отменяет тревогу:
+письмо остаётся в «отправляется» до выяснения исхода. Для остальных остановок прохода
+важно, что есть письма в окне получателя и свободный кап, а проход стоит
 не по делу дольше `ALARM_AFTER`: исход письма неизвестен, платформа отказывает любому письму,
 каждое письмо окна получило отказ или проход падает. Тогда — одна тревога в общий канал
 (`shared/alerts.send_alert`), «снова идёт» — второй, и только по смене состояния: проход раз в
@@ -111,10 +113,11 @@ class Watch:
         if found.unsure is not None:
             self.unsure[found.unsure] = now
         self._bounced(found)
-        self.due = found.due or found.stop in ALWAYS
+        without_queue = found.stop in ALWAYS or found.last_unknown
+        self.due = found.due or without_queue
         stall = found.stopped if found.stop in STALLS | ALWAYS else None
         self._count(stalled=stall is not None, now=now)
-        await self._alarm(stall, now, OFFLINE if found.stop in ALWAYS else ALARM)
+        await self._alarm(stall, now, OFFLINE if without_queue else ALARM)
 
     def remembered(self, now: datetime) -> frozenset[int]:
         """Свои неизвестные исходы моложе `STUCK_AFTER`; старше — их держит блок «Исход

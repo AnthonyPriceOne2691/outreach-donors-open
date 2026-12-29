@@ -2,15 +2,12 @@
 итог по гипотезе и по всем (вкладка «Рассылка», `GET /sales/mailing`). Без записи.
 
 Части по старшинству — лид берёт первую, которая о нём верна:
-- **ушло** (`sent`) — правило шага «отправлено» воронки без периода (`funnel.sent`: письмо цепочки
-  ушло, дошло или вернулось) и письмо цепочки в полёте (`sending`): его уже взяла отправка, а в
-  очереди пачки и прогноза его нет (`queued_count` считает только «в очереди»). Сколько из «ушло»
-  ушло пока только письмом в полёте — `in_flight`: исход ещё неизвестен, и воронка таких не
-  считает; «ушло» без них — ровно её шаг «отправлено». Той же веткой выражения, что «ушло»;
-- **в очереди** (`queued`) — первое письмо «в очереди» отбором очереди пачки и прогноза
-  (`LetterRepository.queued_count(stage=Stage.SALES)`: первое письмо, «в очереди», рассылка
-  продаж). Письма, которые не уйдут, пока их не поправят (`autosend_window.queue_stuck`), — здесь
-  же: письмо в очереди есть;
+- **ушло** (`sent`) — хотя бы одно письмо цепочки ушло, дошло или вернулось
+  (`journey.any_gone`) либо отправляется. Если есть только письмо в полёте, лид входит
+  также в `in_flight`. Без писем в полёте число совпадает с воронкой за всё время.
+  Воронка за ограниченный период и недельный отчёт считают лидов по первому письму.
+- **в очереди** (`queued`) — любое письмо цепочки продаж ждёт отправки, включая добивки.
+  Если другое письмо уже ушло или отправляется, лид остаётся в «ушло».
 - **без письма** — лид «готов», а письма нет или оно снято до отправки и пишется заново
   (`off_queue.ready_unwritten`); о каждом решает сборка (`queue_plan.decisions`): **напишет**
   (`will_write`, их число — `writable_counts`, запас сборки прогноза) или **не напишет** сейчас
@@ -43,7 +40,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from backend.features.core.domain import MessageStatus, Stage
 from backend.features.core.models.outreach import CampaignModel, MessageModel
-from backend.features.letters.chain import FIRST_STEP
+from backend.features.letters.chain import FIRST_STEP, MAX_STEPS
 from backend.features.sales import funnel, queue_plan
 from backend.features.sales.clean_report import REASON_LABELS
 from backend.features.sales.models import (
@@ -203,18 +200,17 @@ def _sum(tallies: Iterable[_Tally]) -> Parts:
 
 
 def _waiting() -> ColumnElement[bool]:
-    """Первое письмо «в очереди» рассылки продаж — отбор очереди пачки и прогноза
-    (`LetterRepository._waiting` у `queued_count(stage=Stage.SALES)`)."""
+    """Первое письмо или добивка в очереди продаж."""
     return and_(
         MessageModel.status == MessageStatus.QUEUED,
-        MessageModel.step == FIRST_STEP,
+        MessageModel.step.between(FIRST_STEP, MAX_STEPS - 1),
         CampaignModel.stage == Stage.SALES,
     )
 
 
 def _letters() -> Subquery:
     """Письма цепочки лида одной строкой — без наших ответов в переписке, как у воронки: в полёте ли
-    хоть одно, стоит ли первое в очереди (`_waiting`), есть ли первое и почему оно снято."""
+    хоть одно, ждёт ли какое-либо в очереди (`_waiting`), есть ли первое и почему оно снято."""
     first = MessageModel.step == FIRST_STEP
     stopped = and_(first, MessageModel.status == MessageStatus.STOPPED)
     return (

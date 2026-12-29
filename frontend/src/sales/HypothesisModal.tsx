@@ -28,7 +28,7 @@
  */
 
 import { Alert, Button, Group, Modal, Textarea, TextInput } from '@mantine/core';
-import { useState } from 'react';
+import { useRef, useState } from 'react';
 
 import { refusalOf } from '../api/client';
 import type { HypothesisCard } from '../api/salesTypes';
@@ -156,7 +156,7 @@ function HypothesisFooter({ editing, busy, saving, onCancel }: FooterProps) {
       <Button variant="subtle" className="press" disabled={busy} onClick={onCancel}>
         Отмена
       </Button>
-      <Button type="submit" className="press" loading={saving}>
+      <Button type="submit" className="press" disabled={busy} loading={saving}>
         {editing ? 'Сохранить' : 'Завести'}
       </Button>
     </Group>
@@ -199,22 +199,34 @@ export function HypothesisModal(props: ModalProps) {
   const [touched, setTouched] = useState(false);
   const { add, save, remove, busy, saving, refusal } = useRequests(props);
   const blank = name.trim() === '';
+  // Блокировка общая для всех действий и срабатывает до перерисовки кнопок.
+  const pending = useRef(false);
+  const onSettled = () => {
+    pending.current = false;
+  };
   // Пока сервер отвечает, окно не закрывается: его отказ иначе не увидели бы нигде.
   const close = () => {
-    if (!busy) onClose();
+    if (!busy && !pending.current) onClose();
   };
 
   const submit = () => {
+    if (busy || pending.current) return;
     setTouched(true);
     if (blank) return;
     if (card === undefined) {
-      add.mutate({ name, description: description.trim() === '' ? null : description });
+      const body = { name, description: description.trim() === '' ? null : description };
+      pending.current = true;
+      add.mutate(body, { onSettled });
       return;
     }
     const edit = changes(card, name, description, field);
+    if (Object.keys(edit).length === 0) {
+      onClose();
+      return;
+    }
+    pending.current = true;
     remove.reset();
-    if (Object.keys(edit).length === 0) onClose();
-    else save.mutate({ id: card.id, body: edit });
+    save.mutate({ id: card.id, body: edit }, { onSettled });
   };
 
   return (
@@ -264,8 +276,10 @@ export function HypothesisModal(props: ModalProps) {
             card={card}
             busy={busy}
             onRemove={() => {
+              if (busy || pending.current) return;
+              pending.current = true;
               save.reset();
-              remove.mutate(card);
+              remove.mutate(card, { onSettled });
             }}
           />
         )}

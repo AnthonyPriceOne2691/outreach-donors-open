@@ -323,5 +323,5 @@ def test_what_the_correspondent_said_about_themselves() -> None:
 
 def test_the_judge_version_moved_with_the_rule() -> None:
     """Калибровка и прогон версии сравнивают черновики по версии судьи: правило меняет его
-    вердикт — версия другая, чем у замеров v5, хотя промпт тот же."""
-    assert judge.PROMPT_VERSION == "sales-judge-v6"
+    вердикт — версия другая, чем у замеров v6, хотя промпт тот же."""
+    assert judge.PROMPT_VERSION == "sales-judge-v7"

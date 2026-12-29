@@ -62,7 +62,11 @@ const STOPLIST: SalesStoplistView = {
 
 const ADD = 'POST /api/sales/stoplist';
 
-async function openStoplist(routes: Record<string, Answer> = {}, who: Me = ADMIN) {
+async function openStoplist(
+  routes: Record<string, Answer | (() => Answer)> = {},
+  who: Me = ADMIN,
+  initial: string | RegExp = 'partner.example.test',
+) {
   localStorage.setItem(TOKEN_KEY, 'пропуск');
   const recorded = serve({
     'GET /api/auth/me': { body: who },
@@ -72,7 +76,7 @@ async function openStoplist(routes: Record<string, Answer> = {}, who: Me = ADMIN
     ...routes,
   });
   renderWith(<AppRoutes />, '/sales?tab=stoplist');
-  await screen.findByText('partner.example.test', {}, SCREEN_WAIT);
+  await screen.findByText(initial, {}, SCREEN_WAIT);
   return { recorded, user: userEvent.setup() };
 }
 
@@ -148,6 +152,63 @@ describe('стоп-лист продаж', () => {
       }),
     );
     await waitFor(() => expect(reads(recorded)).toBeGreaterThan(1), SCREEN_WAIT);
+  });
+
+  it('после записи и ответа 503 обновляет список без повторного добавления', async () => {
+    const empty: SalesStoplistView = { ...STOPLIST, rows: [], total: 0 };
+    const added: SalesStoplistAdded = { added: 1, known: 0, closed: 0, remarks: [] };
+    const refusal = 'Чтение стоп-листа временно недоступно';
+    const warning = 'Запись сохранена, но стоп-лист не обновился';
+    let saved = false;
+    let recovered = false;
+    const { recorded, user } = await openStoplist(
+      {
+        'GET /api/sales/stoplist': () => {
+          if (!saved) return { body: empty };
+          if (!recovered) return { status: 503, body: { detail: refusal } };
+          return { body: STOPLIST };
+        },
+        [ADD]: () => {
+          saved = true;
+          return { body: added };
+        },
+      },
+      ADMIN,
+      /Стоп-лист продаж пуст/,
+    );
+    const before = reads(recorded);
+    expect(screen.getByText('Записей — 0')).toBeInTheDocument();
+    await user.click(screen.getByRole('button', { name: 'Добавить…' }));
+    const dialog = await screen.findByRole('dialog', {}, SCREEN_WAIT);
+    await user.type(
+      within(dialog).getByRole('textbox', { name: 'Адреса и домены — по строке' }),
+      'partner.example.test',
+    );
+    await user.type(within(dialog).getByRole('textbox', { name: 'Причина' }), 'партнёры');
+    await user.click(within(dialog).getByRole('button', { name: 'Добавить' }));
+
+    const title = await screen.findByText(warning, {}, SCREEN_WAIT);
+    expect(title.closest('[role="alert"]')).toHaveTextContent(refusal);
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull(), SCREEN_WAIT);
+    expect(screen.queryByText(/Стоп-лист продаж пуст/)).toBeNull();
+    expect(screen.queryByText('Записей — 0')).toBeNull();
+    expect(screen.queryByText('partner.example.test')).toBeNull();
+    expect(reads(recorded)).toBeGreaterThan(before);
+    expect(formsSent()).toHaveLength(1);
+    expect(formsSent()[0]?.get('text')).toBe('partner.example.test');
+
+    const failedReads = reads(recorded);
+    recovered = true;
+    await user.click(screen.getByRole('button', { name: 'Обновить' }));
+    const table = await screen.findByRole('table', { name: 'Стоп-лист продаж' }, SCREEN_WAIT);
+    expect(within(table).getByText('partner.example.test')).toBeInTheDocument();
+    expect(screen.getByText('Записей — 1')).toBeInTheDocument();
+    expect(screen.queryByText(warning)).toBeNull();
+    expect(screen.queryByText(refusal)).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Обновить' })).toBeNull();
+    expect(reads(recorded)).toBe(failedReads + 1);
+    expect(formsSent()).toHaveLength(1);
+    expect(recorded.calls.filter((call) => `${call.method} ${call.path}` === ADD)).toHaveLength(1);
   });
 
   it('кривые строки — замечание у каждой, в поле остаются только они', async () => {
