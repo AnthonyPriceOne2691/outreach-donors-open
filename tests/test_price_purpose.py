@@ -107,6 +107,43 @@ async def test_conflicting_price_waits_for_review(
 
 
 @pytest.mark.parametrize(
+    ("text", "reason"),
+    [
+        (f"{details.DONOR} $100\nother.example $150", "сайта"),
+        (f"$100 {details.DONOR}\n$150 other.example", "сайта"),
+        (f"{details.DONOR} $150\nother.example $100", "сайта"),
+        (f"{details.DONOR} $100, без пометки €150\nother.example $150", "валюта"),
+    ],
+)
+async def test_conflicting_price_pair_waits_for_review(
+    session: AsyncSession, text: str, reason: str
+) -> None:
+    found = Extracted(
+        price_white=Decimal("100"),
+        price_grey=Decimal("150"),
+        currency="USD",
+        placement="sells",
+        confidence=0.95,
+    )
+    assert temper(found, text=text).confidence == 0.95
+    parsed, reply = await _parse(session, text, found)
+    assert not parsed.stored_price
+    assert parsed.needs_review
+    assert parsed.review_reason is not None
+    assert reason in parsed.review_reason
+    assert parsed.confidence == reply.confidence == 0.0
+    assert waiting_for_review(reply.kind, reply.confidence, reviewed=False)
+    assert reply.reviewed_at is None
+    assert reply.price_white == Decimal("100")
+    assert reply.price_grey == Decimal("150")
+    donor = await details._donor(session)
+    assert donor.last_price is None
+    assert donor.last_price_white is None
+    assert donor.last_price_grey is None
+    assert donor.last_price_reply_id is None
+
+
+@pytest.mark.parametrize(
     ("text", "grey"),
     [
         (f"{details.DONOR} $100", None),
@@ -118,6 +155,8 @@ async def test_conflicting_price_waits_for_review(
         ("Статья $100\n-- \nother.example", None),
         ("От $100 до $200", None),
         ("С пометкой $100, без пометки $150", Decimal("150")),
+        (f"{details.DONOR} с пометкой $100, без пометки $150", Decimal("150")),
+        (f"{details.DONOR} $100\n{details.DONOR} $150\nother.example $200", Decimal("150")),
         (f"{details.DONOR} $100\n-- \nother.example", None),
         (f"{details.DONOR} $100\nother.example $150", None),
         (f"other.example €100\n{details.DONOR} $100", None),

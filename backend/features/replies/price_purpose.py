@@ -1,4 +1,4 @@
-"""Проверка назначения главной цены перед записью в карточку донора.
+"""Проверка назначения обеих цен перед записью в карточку донора.
 
 Совпадение числа с письмом не гарантирует совпадения сайта, услуги,
 срока и валюты. При противоречии оставляем выбор человеку.
@@ -70,23 +70,27 @@ def _priced_hosts(text: str) -> dict[str, list[str]]:
     return result
 
 
-async def _price_context(
+async def _donor_fragments(
     session: AsyncSession,
     reply: ReplyModel,
     text: str,
-    price: Decimal,
-) -> str | None:
-    """Без привязанных к сайтам цен сверяем всё письмо. Иначе только прайс донора."""
+) -> list[str] | None:
+    """None означает отсутствие прайса по сайтам, пустой список — отсутствие донора."""
     sites = _priced_hosts(text)
     if not sites:
-        return text
+        return None
     domain_id = await ReplyRepository(session).domain_of(reply)
     if domain_id is None:
-        return None
+        return []
     domain = await session.get(DomainModel, domain_id)
     if domain is None:
-        return None
-    fragments = sites.get(_host_key(domain.host), [])
+        return []
+    return sites.get(_host_key(domain.host), [])
+
+
+def _price_context(text: str, fragments: list[str] | None, price: Decimal) -> str | None:
+    if fragments is None:
+        return text
     matching = [part for part in fragments if money.appears_in(price, part)]
     return "\n".join(matching) or None
 
@@ -170,17 +174,20 @@ async def check_purpose(
     found: Extracted,
 ) -> Extracted:
     """Только снизить уверенность. Цены и список предложений остаются при ответе."""
-    price = found.price_white if found.price_white is not None else found.price_grey
-    if price is None or found.confidence <= 0:
+    if not found.has_price or found.confidence <= 0:
         return found
     text = _evidence(incoming)
-    context = await _price_context(session, reply, text, price)
-    if context is None:
-        return found.lowered(0.0, "цена другого сайта или нашего сайта нет в прайсе")
-    if _wrong_product(found, price, context):
-        return found.lowered(0.0, "выбрана цена ссылки, хотя отдельно названа цена статьи")
-    if _monthly(found, text, price):
-        return found.lowered(0.0, "выбрана цена за месяц при наличии годовой цены")
-    if _wrong_currency(context, price, found.currency):
-        return found.lowered(0.0, "валюта рядом с ценой отличается от валюты разбора")
+    fragments = await _donor_fragments(session, reply, text)
+    for price in (found.price_white, found.price_grey):
+        if price is None:
+            continue
+        context = _price_context(text, fragments, price)
+        if context is None:
+            return found.lowered(0.0, "цена другого сайта или нашего сайта нет в прайсе")
+        if _wrong_product(found, price, context):
+            return found.lowered(0.0, "выбрана цена ссылки, хотя отдельно названа цена статьи")
+        if _monthly(found, text, price):
+            return found.lowered(0.0, "выбрана цена за месяц при наличии годовой цены")
+        if _wrong_currency(context, price, found.currency):
+            return found.lowered(0.0, "валюта рядом с ценой отличается от валюты разбора")
     return found
