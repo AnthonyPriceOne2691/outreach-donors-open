@@ -31,8 +31,9 @@
 from __future__ import annotations
 
 import logging
-from collections.abc import Awaitable, Callable, Collection, Sequence
-from dataclasses import dataclass, field
+from collections.abc import Awaitable, Callable, Collection, Mapping, Sequence
+from dataclasses import dataclass, field, replace
+from inspect import Parameter, signature
 
 from backend.config import filters as filters_cfg
 from backend.config import judge as judge_cfg
@@ -65,7 +66,7 @@ from backend.features.runs.repository import REASON_KEY, RunRepository
 from backend.features.runs.stopped import tell_stopped
 from backend.features.runs.verdicts import Judging, measured
 from backend.features.serp.funds import ensure_funds
-from backend.features.serp.protocol import SerpProvider
+from backend.features.serp.protocol import SerpProvider, SerpWatch, distinct_keywords
 from backend.shared import llm_spend
 from backend.shared.logs import run_context
 
@@ -132,53 +133,76 @@ class RunRequest:
     spent_before: int = 0
 
 
+async def _buy_search(deps: RunDeps, request: RunRequest, run: RunModel) -> Candidates:
+    """Номера и уже названная цена переживают остановку до получения выдачи."""
+    pending = (run.stats or {}).get("serp_pending") or {}
+    tasks = dict(pending.get("tasks", {}))
+    previous = float(pending.get("cost_usd", 0.0))
+    fresh = sum(key not in tasks for key in distinct_keywords(request.keywords))
+    if fresh:
+        await ensure_funds(deps.provider, fresh, request.depth_pages, run.serp_mode)
+
+    def make_watch(before: float) -> SerpWatch:
+        watch = SerpWatch(tasks=tasks, paid=set(pending.get("paid", ())))
+
+        async def posted(_created: Mapping[str, str]) -> None:
+            # Замер начинается под той же блокировкой, что и сама покупка.
+            checkpoint = {
+                "tasks": dict(watch.tasks),
+                "paid": sorted(watch.paid),
+                "cost_usd": previous + max(0.0, deps.provider.spent - before),
+            }
+            await deps.runs.save_stats(run, {**(run.stats or {}), "serp_pending": checkpoint})
+            await deps.runs.session_commit()
+
+        watch.on_posted = posted
+        return watch
+
+    # Старые источники без watch определяем до вызова. Повторять платный вызов
+    # после TypeError нельзя — ошибка могла возникнуть уже после постановки.
+    params = signature(deps.provider.search).parameters
+    supports_watch = "watch" in params or any(
+        param.kind is Parameter.VAR_KEYWORD for param in params.values()
+    )
+    candidates = await gather_candidates(
+        deps.provider,
+        request.keywords,
+        request.country,
+        depth_pages=request.depth_pages,
+        watch_factory=make_watch if supports_watch else None,
+    )
+    return replace(candidates, cost_usd=previous + candidates.cost_usd)
+
+
 async def _candidates_for(deps: RunDeps, request: RunRequest, run: RunModel) -> Candidates:
-    """Выдача прогона: переданная, сохранённая или купленная.
+    """Готовая выдача и её расход фиксируются одной транзакцией.
 
-    Порядок именно такой, потому что выдача стоит денег. Переданную
-    собрал вызывающий — консольная команда показывает по ней смету
-    и спрашивает подтверждения; купить её второй раз значило бы платить
-    за подтверждение. Сохранённая осталась от прошлой попытки того же
-    прогона, которую убил умерший воркер.
-
-    Купленная фиксируется сразу отдельной транзакцией — иначе следующая
-    смерть воркера снова оставит прогон без неё.
+    До готовности номера задач лежат отдельно в stats. После фиксации
+    цена нужна отчёту, а повторная строка расхода уже не нужна.
     """
-    if request.candidates is not None:
-        candidates = request.candidates
-    elif run.candidates:
-        candidates = Candidates.restored(run.candidates)
+    if run.candidates:
+        restored = Candidates.restored(run.candidates)
         logger.info(
             "Прогон %s продолжается по сохранённой выдаче: %s доменов, выдача не покупается заново",
             run.id,
-            len(candidates.hosts),
+            len(restored.hosts),
         )
-        return candidates
-    else:
-        # Счёт выдачи — до покупки: на пустом прогон встал бы посреди работы (16.10.2026).
-        await ensure_funds(deps.provider, len(request.keywords), request.depth_pages, run.serp_mode)
-        candidates = await gather_candidates(
-            deps.provider, request.keywords, request.country, depth_pages=request.depth_pages
-        )
+        return replace(restored, cost_usd=float(run.candidates.get("cost_usd") or 0))
 
+    candidates = request.candidates
+    if candidates is None:
+        candidates = await _buy_search(deps, request, run)
     await deps.runs.save_candidates(run, candidates.as_dict())
+    if candidates.cost_usd:
+        await deps.runs.record_money(
+            run_id=run.id, operation=SERP_OPERATION, amount_usd=candidates.cost_usd
+        )
+    if run.stats and "serp_pending" in run.stats:
+        stats = dict(run.stats)
+        del stats["serp_pending"]
+        await deps.runs.save_stats(run, stats)
     await deps.runs.session_commit()
     return candidates
-
-
-async def _record_search_cost(deps: RunDeps, run: RunModel, candidates: Candidates) -> None:
-    """Строка расхода на выдачу — до того, как прогон пойдёт дальше.
-
-    Упавший на метриках прогон эти деньги всё равно потратил, и журнал
-    без строки показывал бы, что выдача досталась даром. Нулевая цена
-    означает восстановленную выдачу: за неё уже заплачено и записано.
-    """
-    if not candidates.cost_usd:
-        return
-    await deps.runs.record_money(
-        run_id=run.id, operation=SERP_OPERATION, amount_usd=candidates.cost_usd
-    )
-    await deps.runs.session_commit()
 
 
 async def _judge_known(
@@ -236,6 +260,7 @@ async def execute_run(deps: RunDeps, request: RunRequest) -> RunReport:
             settings_id=request.settings_id,
             keywords=request.keywords,
             country=request.country,
+            depth_pages=request.depth_pages,
             status=RunStatus.RUNNING,
         )
     else:
@@ -246,7 +271,6 @@ async def execute_run(deps: RunDeps, request: RunRequest) -> RunReport:
         await deps.runs.session_commit()
 
     candidates = await _candidates_for(deps, request, run)
-    await _record_search_cost(deps, run, candidates)
 
     # Своё обещание — не чужое удержание: продолжение после смерти воркера иначе вычитало
     # бы из остатка свою же неистраченную смету (аудит 10.10.2026).
@@ -273,7 +297,7 @@ async def execute_run(deps: RunDeps, request: RunRequest) -> RunReport:
     # прогоны идут параллельно, и без метки их строки не разделить. Счёт каждого вызова
     # модели — тоже (`llm_spend.scope`): его пишет сам вызов, с прогоном и под его потолком.
     with run_context(run.id), llm_spend.scope(run_id=run.id):
-        report = RunReport(plan=plan)
+        report = RunReport(plan=plan, country=request.country)
         status = RunStatus.DONE
         failed: BaseException | None = None
 

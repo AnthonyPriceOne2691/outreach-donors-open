@@ -52,17 +52,24 @@ async def queue_after_take(row: LeadKommoModel | None) -> str | None:
     return await _queue(row)
 
 
+async def _get_or_start(
+    session: AsyncSession, reply: ReplyModel, *, by: str, now: datetime
+) -> LeadKommoModel | None:
+    """Перечитать запись под блокировкой или завести её в той же транзакции."""
+    if reply.thread_id is not None:
+        row = await lead_kommo.of_thread(session, reply.thread_id, lock=True)
+        if row is not None:
+            return row
+    return await lead_kommo.start(session, reply, by=by, now=now)
+
+
 async def send_again(session: AsyncSession, reply: ReplyModel, *, by: str) -> Sent:
     """«Передать в CRM ещё раз»: записи нет (взят до включения) — заводится; отказ или повтор —
     снова в работу; сделка есть или запись не подтверждена — ничего: вторая сделка не отзывается.
     Коммитит."""
     now = datetime.now(UTC)
-    row = await lead_kommo.of_thread(session, reply.thread_id) if reply.thread_id else None
-    if row is None:
-        row = await lead_kommo.start(session, reply, by=by, now=now)
-        moved = row is not None
-    else:
-        moved = lead_kommo.again(row, now=now)
+    row = await _get_or_start(session, reply, by=by, now=now)
+    moved = row is not None and lead_kommo.again(row, now=now)
     await session.commit()
     if row is None:
         return Sent("off", "передача лидов в Kommo не включена", moved=False)

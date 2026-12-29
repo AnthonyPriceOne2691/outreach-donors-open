@@ -21,7 +21,7 @@ from backend.features.runs.failures import described
 from backend.features.runs.planning import Candidates, RunPlan
 from backend.features.runs.reasons import explained
 from backend.features.runs.refusals import reject_key
-from backend.features.runs.repository import FAILURE_KEY, REASON_KEY
+from backend.features.runs.repository import FAILURE_KEY, REASON_KEY, reached_countries
 from backend.features.topics.step import TopicSummary
 
 # Операции, которые покрывает смета. Выдача в неё не входит: к моменту, когда
@@ -38,6 +38,7 @@ class RunReport:
     """Итог прогона. Отвечает на два вопроса: что получили и во что обошлось."""
 
     plan: RunPlan
+    country: str = field(default="", kw_only=True)
     by_status: dict[DonorStatus, int] = field(default_factory=dict)
     reject_reasons: dict[str, int] = field(default_factory=dict)
     unchecked_reasons: dict[str, int] = field(default_factory=dict)
@@ -110,13 +111,12 @@ class RunReport:
         на сырых доменах порог проходят немногие, на выдаче по коммерческим
         ключам — заметно больше, потому что там изначально сильные сайты.
         """
-        checked = len(self.plan.new)
+        # У отсеянных судьёй и ожидающих замера ещё нет вердикта по метрикам.
+        checked = sum(self.by_status.values())
         if not checked:
             return 0.0
-        passed = self.by_status.get(DonorStatus.SUITABLE, 0) + self.by_status.get(
-            DonorStatus.UNCHECKED, 0
-        )
-        return passed / checked
+        verdicts = Verdicts(self.by_status, self.reject_reasons, self.unchecked_reasons)
+        return reached_countries(verdicts.as_dict(), self.country) / checked
 
     @property
     def estimate_error(self) -> float:
@@ -222,6 +222,8 @@ def run_stats(
     stats: dict[str, object] = {
         "keywords": candidates.keywords,
         "serp_results": candidates.results,
+        "serp_cost_usd": candidates.cost_usd,
+        "serp_summary": candidates.serp_summary,
         "unique_hosts": len(candidates.hosts),
         "duplicates_collapsed": candidates.duplicates,
         "urls_unparsed": candidates.dropped,

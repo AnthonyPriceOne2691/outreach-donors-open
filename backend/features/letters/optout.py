@@ -97,24 +97,38 @@ async def unsubscribe_domain(
     if domain is None:
         return None
 
-    rows = await session.execute(
-        select(SuppressionModel.id).where(
-            SuppressionModel.domain_id == domain_id,
-            SuppressionModel.stage.is_(None),
-        )
+    first_time = await _forbid(
+        session, domain_id=domain_id, reason=SuppressionReason.UNSUBSCRIBED, source=source
     )
-    first_time = rows.first() is None
-    if first_time:
-        session.add(
-            SuppressionModel(
-                domain_id=domain_id,
-                reason=SuppressionReason.UNSUBSCRIBED,
-                created_by=source,
-            )
-        )
 
     stopped = await _stop_everything(session, domain_id)
     return OptOut(host=domain.host, first_time=first_time, stopped=stopped)
+
+
+async def unsubscribe_event(session: AsyncSession, letter: MessageModel, email: str) -> None:
+    """Отписка через почтовую платформу закрывает адрес на всех сайтах и этапах."""
+    address = email.strip().lower()
+    if not address:
+        return
+    await _forbid(
+        session,
+        email=address,
+        reason=SuppressionReason.UNSUBSCRIBED,
+        source="отписка через почтовую платформу",
+    )
+    await stop_pending(session, email=address)
+    letter.next_action_at = None
+    await _unsubscribed(session, letter.thread_id)
+
+
+async def complained_domain(session: AsyncSession, domain_id: int) -> int:
+    """Жалоба донора или рекламодателя закрывает сайт бессрочно для всех этапов.
+
+    Временная пауза и запрет только для продаж не заменяют общий запрет.
+    Повторная жалоба также снимает письма, попавшие в очередь после первой.
+    """
+    await _forbid(session, domain_id=domain_id)
+    return await stop_pending(session, domain_id=domain_id)
 
 
 async def complained(session: AsyncSession, letter: MessageModel, email: str) -> int:

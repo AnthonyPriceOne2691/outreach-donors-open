@@ -43,7 +43,7 @@ class StepCounters:
     rdap_entered: int = 0
     rdap_found: int = 0
     rdap_failed: int = 0
-    provider_entered: int = 0  # столько раз платили
+    provider_entered: int = 0  # все начатые запросы, включая ожидающие ответа
     provider_found: int = 0
     #: Столько раз ступень отказала — отдельно от «не нашли». Живой прогон
     #: 22.09.2026 показал, зачем: учётка была закрыта, ступень отказывала
@@ -65,11 +65,18 @@ class StepCounters:
     paid_off: int = 0
     rejected_emails: int = 0  # адреса, отсеянные фильтром качества
 
+    provider_free: int = 0  # бесплатный ответ по домену, сервис доступен
+    provider_pending: int = 0  # запросы в работе ещё не попадают в журнал расхода
+
     @property
     def paid(self) -> int:
-        """Запросов к платному провайдеру, которые он принял: отказ (квота, закрытая учётка)
-        запросом не считается — провайдер его не засчитывает; потерянный ответ — считается."""
-        return self.provider_entered - self.provider_refused
+        """Оплаченные запросы и оценки потерянных ответов после завершения вызова."""
+        return (
+            self.provider_entered
+            - self.provider_refused
+            - self.provider_free
+            - self.provider_pending
+        )
 
     def mark_found(self, step: str) -> None:
         """Записать, что адрес дала именно эта ступень."""
@@ -101,6 +108,7 @@ class StepCounters:
             "provider_entered": self.provider_entered,
             "provider_found": self.provider_found,
             "provider_refused": self.provider_refused,
+            "provider_free": self.provider_free,
             "provider_lost": self.provider_lost,
             "form_only": self.form_only,
             "manual_queued": self.manual_queued,

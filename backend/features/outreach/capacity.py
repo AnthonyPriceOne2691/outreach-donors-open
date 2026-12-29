@@ -40,7 +40,7 @@ from __future__ import annotations
 
 import logging
 from collections import Counter
-from collections.abc import Iterable, Iterator, Mapping, Sequence
+from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import UTC, date, datetime, time, timedelta
 from typing import assert_never
@@ -408,29 +408,32 @@ def today(
     for box in senders:
         used[box.domain] += sent.get(box.id, 0)
     rooms = ((b.sender, max(0, b.allowance - b.sent)) for b in own if b.sender.id in writing)
-    # Мощность дня целиком считает и то, что с ящика уже ушло (12.11.2026). До этого в неё шли
-    # только потолки включённых ящиков: ящик, который днём выключили или который встал на паузу уже
-    # после своих писем, уходил из мощности целиком, а его письма оставались в ушедших
-    # (`Today.sent`) — «ушло + остаток» выходило больше мощности дня, и план дня на экране был
-    # больше мощности. То же — у ящика, чей лимит мягкие отказы снизили ниже уже ушедшего.
-    # Выключенный без писем сегодня не считается, как и раньше; лимиты домена и направления
-    # (`gather`) — те же: ушедшее складывается с потолками ящиков домена под его лимитом, не сверх.
-    full = _whole_day(own)
+    spent = sum(box.sent for box in own)
     return Today(
         own,
-        gather(full, domains, stage, now, limit).total(),
-        gather(rooms, domains, stage, now, limit, used=used, spent=sum(b.sent for b in own)),
+        _whole_day(own, domains, stage, now, limit, spent),
+        gather(rooms, domains, stage, now, limit, used=used, spent=spent),
     )
 
 
-def _whole_day(boxes: Iterable[BoxToday]) -> Iterator[tuple[SenderModel, int]]:
-    """Вклад ящиков в мощность дня целиком: потолок дня включённого ящика, но не меньше ушедшего с
-    него сегодня; выключенный или вставший на паузу — тем, что успел отправить. Ящик без вклада —
-    выключенный, без писем сегодня — не называется вовсе."""
+def _whole_day(
+    boxes: Sequence[BoxToday],
+    domains: Mapping[str, SendingDomainModel],
+    stage: Stage,
+    now: datetime,
+    limit: int | None,
+    spent: int,
+) -> int:
+    """Пауза и снижение лимитов ограничивают только то, что ещё может уйти.
+
+    В мощности направления учитываем его собственный расход домена. Письма других
+    направлений уменьшают фактический остаток, который выбор ящика считает отдельно.
+    """
+    used: Counter[str] = Counter()
     for box in boxes:
-        ceiling = box.allowance if box.sender.enabled else 0
-        if letters := max(ceiling, box.sent):
-            yield box.sender, letters
+        used[box.sender.domain] += box.sent
+    rooms = ((b.sender, max(0, b.allowance - b.sent)) for b in boxes if b.sender.enabled)
+    return spent + gather(rooms, domains, stage, now, limit, used=used, spent=spent).total()
 
 
 def _box(

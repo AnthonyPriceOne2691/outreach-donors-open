@@ -276,7 +276,7 @@ def test_a_closed_domain_gives_nothing_today_whatever_went_from_it() -> None:
         boxes, stage=Stage.SALES, sent={1: 4, 2: 5}, domains=domains, cuts={}, now=NOW
     )
 
-    assert (found.capacity, found.left.total()) == (20, 16)
+    assert (found.capacity, found.left.total()) == (25, 16)
     assert found.boxes[1].refused == f"{limits.DOMAIN_PAUSED}: mail-b.example.test — жалоба"
 
 
