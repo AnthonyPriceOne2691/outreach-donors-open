@@ -2,13 +2,14 @@
 
 from __future__ import annotations
 
+import json
 from dataclasses import replace
 
 import pytest
 from backend.config.judge import JudgeMode
 from backend.features.sales import segment_judge as sj
 from backend.features.sales.hypothesis_countries import CountryPolicy, OtherCountries
-from backend.features.sales.segment_facts import Place, SiteFacts
+from backend.features.sales.segment_facts import Place, SiteFacts, read
 from backend.features.sales.segment_models import Lane
 from backend.features.sales.segment_scope import Scope
 from backend.features.sales.zone_country import country_of_host
@@ -65,6 +66,38 @@ def test_germany_named_in_the_text_still_counts(facts: SiteFacts) -> None:
     )
 
     assert (verdict.lane, verdict.rule) == (Lane.ACCEPT, "segment_market")
+
+
+@pytest.mark.parametrize(
+    ("raw", "expected", "dropped"),
+    [("\u0131L", "", 1), ("il", "IL", 0), (" IL ", "IL", 0)],
+)
+def test_model_home_country_letters(raw: str, expected: str, dropped: int) -> None:
+    quote = "Our furniture workshop is in Israel"
+    text = sj.SiteText(((sj.PAGE_TITLE, quote),))
+    body = SiteFacts("own", "yes", quote, home=raw, home_quote=quote).as_json()
+
+    result = read(json.dumps(body), text)
+
+    assert result.facts is not None
+    assert result.facts.home == expected
+    assert result.facts.home_quote == (quote if expected else "")
+    assert result.facts.dropped == dropped
+
+
+def test_model_served_drops_only_the_invalid_country() -> None:
+    quote = "We deliver to Germany and worldwide"
+    text = sj.SiteText(((sj.PAGE_TITLE, quote),))
+    served = (Place(("\u0131L", " de ", "*"), quote),)
+    body = SiteFacts("own", "yes", quote, served=served).as_json()
+
+    result = read(json.dumps(body), text)
+
+    assert result.facts is not None
+    assert result.facts.served == (Place(("DE", "*"), quote),)
+    assert result.facts.places == frozenset({"DE"})
+    assert result.facts.world
+    assert result.facts.dropped == 1
 
 
 def test_israeli_idn_zone_matches_the_ascii_zone() -> None:
