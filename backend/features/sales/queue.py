@@ -324,7 +324,9 @@ def _signed(tried: corridor.Tried, found: Sender) -> compose.Letter | str:
     if tried.letter is None:
         return OFF_CORRIDOR
     body = letter.signed(tried.letter.body, found)
-    problem = letter.problem(body, found, subject=tried.letter.subject)
+    problem = letter.problem(body, found)
+    if problem is None:
+        problem = letter.subject_problem(tried.letter.subject)
     if problem is not None:
         return problem
     return compose.Letter(
