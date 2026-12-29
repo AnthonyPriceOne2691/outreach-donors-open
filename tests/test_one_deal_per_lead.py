@@ -201,7 +201,9 @@ async def test_changed_mailbox_in_new_thread_keeps_first_deal(stand: rollback._C
         latest = await replies.reply(third)
         assert original.thread_id == other.thread_id
         assert latest.thread_id != other.thread_id
-        assert original.from_email and other.from_email and latest.from_email
+        assert original.from_email
+        assert other.from_email
+        assert latest.from_email
         assert original.from_email.lower() != other.from_email.lower()
         assert latest.from_email.lower() == other.from_email.lower()
         assert other.reviewed_by == SECOND
@@ -226,7 +228,8 @@ async def test_waiting_mailbox_does_not_link_another_deal(stand: rollback._Case)
         reply = await repository.reply(third)
         assert reply.thread_id is not None
         assert reply.thread_id != pending.thread_id
-        assert pending.from_email and reply.from_email
+        assert pending.from_email
+        assert reply.from_email
         assert pending.from_email.lower() == reply.from_email.lower()
         await repository.take_lead(reply, by=SECOND, now=NOW)
         await session.commit()
