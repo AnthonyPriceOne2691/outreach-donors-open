@@ -14,7 +14,8 @@
  * **Итог — одной строкой, отчёт — в «i»** (разведка экранов 10.11.2026: две строки мелкого текста
  * с исходами, кто запускал и токенами): на виду — когда и что посоветовал судья, «Разбор
  * 03.11.2026, 12:00: советов 12 (пишем 7 · не пишем 3 · не понять 2)»; строки сервера и кто
- * запускал — по нажатию. Итог, записанный до чисел советов, — «Разбор окончен» и те же строки в «i».
+ * запускал — по нажатию. Если советов нет, причины из отчёта видны сразу.
+ * Итог, записанный до чисел советов, — «Разбор окончен» и те же строки в «i».
  */
 
 import { Alert, Button, Group, Loader, Stack, Text } from '@mantine/core';
@@ -102,10 +103,17 @@ function Going({ view }: { view: JudgePassView }) {
 /** Порядок советов в строке итога — от «пишем» к «не понять». */
 const ADVICE_ORDER = ['write', 'skip', 'unclear'] as const;
 
-/** «советов 23 (пишем 13 · не пишем 5 · не понять 5)»: нулевой совет не называется. */
-function adviceWords(advice: NonNullable<JudgePassView['advice']>): string {
+/** Воркер дописывает расход даже к пустому проходу. Причины оставляем словами сервера. */
+function outcomeWords(view: JudgePassView): string {
+  const reasons = view.lines.filter((line) => line.trim() !== '' && !line.startsWith('токенов:'));
+  if (reasons.length > 0) return reasons.join(' · ');
+  return view.total === 0 ? 'разбирать было некого' : 'причина не записана';
+}
+
+/** При наличии советов сохраняем прежнюю сводку по видам. */
+function adviceWords(advice: NonNullable<JudgePassView['advice']>, view: JudgePassView): string {
   const total = ADVICE_ORDER.reduce((sum, key) => sum + (advice[key] ?? 0), 0);
-  if (total === 0) return 'советов нет';
+  if (total === 0) return outcomeWords(view);
   const parts = ADVICE_ORDER.filter((key) => (advice[key] ?? 0) > 0).map(
     (key) => `${ADVICE[key]}\u00a0${formatNumber(advice[key] ?? 0)}`,
   );
@@ -122,7 +130,9 @@ function Done({ view }: { view: JudgePassView }) {
     );
   }
   const said =
-    view.advice == null ? `Разбор окончен${when}` : `Разбор${when}: ${adviceWords(view.advice)}`;
+    view.advice == null
+      ? `Разбор окончен${when}`
+      : `Разбор${when}: ${adviceWords(view.advice, view)}`;
   return (
     <Group gap={4} align="center" wrap="nowrap">
       <Text size="sm" c="dimmed" role="status">
