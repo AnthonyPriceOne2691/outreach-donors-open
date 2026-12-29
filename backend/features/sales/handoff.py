@@ -62,7 +62,7 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 
-from sqlalchemy import ColumnElement, Exists, exists, func, or_, select, update
+from sqlalchemy import ColumnElement, Exists, and_, exists, func, or_, select, update
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -330,6 +330,7 @@ async def process(
         return {"handoff": handoff_id, "skipped": SWITCHED_OFF}
     row = await _claim(session, handoff_id, deps.now())
     try:
+        await handoff_kommo.report_interrupted(session, row, deps.alert)
         card = await card_of(session, row)
         if kommo:
             # Работу задача выводит сама из последнего ответа, а не только из состояния:
@@ -384,9 +385,16 @@ async def due(session: AsyncSession, *, now: datetime, limit: int = PASS_LIMIT) 
     """
     if not cfg.ENABLED:
         return []
+    # После остановки во время создания сделки нужна только тревога.
+    # Telegram к этому времени мог уже доставить ссылку на диалог.
+    interrupted = and_(
+        SalesHandoffModel.kommo == HandoffKommo.UNCONFIRMED,
+        SalesHandoffModel.last_error == handoff_kommo.WRITE_STARTED,
+    )
     work = or_(
         SalesHandoffModel.kommo.in_(_KOMMO_WORK),
         SalesHandoffModel.telegram == HandoffTelegram.PENDING,
+        interrupted,
     )
     return await _take(
         session, now, limit, work, SalesHandoffModel.due_at <= now, by=SalesHandoffModel.due_at

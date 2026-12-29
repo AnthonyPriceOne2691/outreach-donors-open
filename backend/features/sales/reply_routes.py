@@ -18,6 +18,7 @@ from dataclasses import dataclass
 from enum import StrEnum
 
 from backend.features.sales.reply_kind import KindFound, SalesKind
+from backend.features.sales.reply_second_look import needs_second_look
 
 
 class Route(StrEnum):
@@ -98,9 +99,12 @@ def _percent(share: float) -> int:
     return round(share * 100)
 
 
-def decide(found: KindFound, threshold: float) -> Decision:
-    """Путь по виду — решение кода, без базы. Дал телефон — передача при любой уверенности,
-    кроме `NO_CALL`; иначе ниже порога — человек."""
+def decide(found: KindFound, threshold: float, text: str = "") -> Decision:
+    """Определить путь с учётом телефона и порога уверенности.
+
+    Перед закрытием проверяем, остался ли в письме вопрос или просьба.
+    Без переданного текста действуют прежние правила маршрутизации.
+    """
     words = KIND_WORDS[found.kind]
     notes = "".join(f"; {note}" for note in found.notes)
     if found.kind is SalesKind.PARSE_FAILED:
@@ -110,7 +114,15 @@ def decide(found: KindFound, threshold: float) -> Decision:
     if found.confidence < threshold:
         level = f"уверенность {_percent(found.confidence)}% ниже порога {_percent(threshold)}%"
         return Decision(Route.MANUAL, True, f"модель: {words}, {level}{notes} — решает человек")
-    route = ROUTES[found.kind]
+    return _by_kind(found.kind, text)
+
+
+def _by_kind(kind: SalesKind, text: str) -> Decision:
+    route = ROUTES[kind]
+    words = KIND_WORDS[kind]
+    if route is Route.CLOSED and needs_second_look(text):
+        reason = f"{words}, но в ответе есть вопрос или просьба — решает человек"
+        return Decision(Route.MANUAL, True, reason)
     return Decision(route, route not in SETTLED, f"{words}: {ROUTE_WORDS[route]}")
 
 
