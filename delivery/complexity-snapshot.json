@@ -3522,9 +3522,9 @@
       "worst": "write:316"
     },
     "backend/features/sales/dead_mailbox.py": {
-      "lines": 97,
+      "lines": 149,
       "complexity": 6,
-      "worst": "colleague:56"
+      "worst": "_restrictions:100"
     },
     "backend/features/sales/deferred.py": {
       "lines": 97,
