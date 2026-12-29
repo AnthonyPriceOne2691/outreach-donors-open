@@ -19,7 +19,6 @@ from backend.features.sales.agent import notify, parts
 from backend.features.sales.reply_kind import KindFound, SalesKind
 from backend.features.sales.reply_routes import Route
 from httpx import AsyncClient
-from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 from tests import test_sales_close_without_answer as manual
 from tests import test_sales_draft_notify as notices
@@ -33,7 +32,15 @@ from tests.test_sales_send import JANE, _seen
 from tests.test_sales_switch import sales_switched_on
 from tests.test_sales_thread_answer import TEXT, Answered, _answers, answered
 
-__all__ = ["alerts", "answered", "pauses", "sales_on", "sales_switched_on", "secret", "wired"]
+__all__ = [
+    "alerts",
+    "answered",
+    "pauses",
+    "sales_on",
+    "sales_switched_on",
+    "secret",
+    "wired",
+]
 
 pytestmark = pytest.mark.usefixtures("sales_switched_on", "sales_on", "secret")
 
@@ -41,7 +48,10 @@ COLLEAGUE = "office@acme.example.test"
 
 
 async def _question(
-    session: AsyncSession, first: MessageModel, sender: str, number: int
+    session: AsyncSession,
+    first: MessageModel,
+    sender: str,
+    number: int,
 ) -> ReplyModel:
     text = "Can you describe the audit?" if sender == JANE else "When can we start?"
     reply = ReplyModel(
@@ -85,7 +95,10 @@ async def _draft(session: AsyncSession, reply: ReplyModel) -> AgentDraftModel:
 
 
 async def _visible(
-    session: AsyncSession, client: AsyncClient, headers: dict[str, str], reply: ReplyModel
+    session: AsyncSession,
+    client: AsyncClient,
+    headers: dict[str, str],
+    reply: ReplyModel,
 ) -> None:
     await session.refresh(reply)
     assert reply.thread_id is not None
@@ -198,21 +211,30 @@ async def test_repeated_notice_and_decision_send_one_answer_and_keep_other_quest
     assert len(api.seen) == 1
 
 
-async def test_unknown_senders_are_not_grouped(session: AsyncSession, answered: Answered) -> None:
+async def test_unknown_senders_are_not_grouped(
+    session: AsyncSession,
+    answered: Answered,
+) -> None:
     old = answered.reply
     old.from_email = ""
     current = await _question(session, answered.first, JANE, 2)
     current.from_email = "  "
     await session.commit()
     assert current.thread_id is not None
-    done = await close_manual.close(session, current.thread_id, reply_id=current.id, by=manual.ADMIN)
+    done = await close_manual.close(
+        session,
+        current.thread_id,
+        reply_id=current.id,
+        by=manual.ADMIN,
+    )
     assert done.released == (current.id,)
     await session.refresh(old)
     assert review_of(old, Stage.SALES).waiting
 
 
 async def test_auto_reply_does_not_choose_between_two_authors(
-    session: AsyncSession, answered: Answered
+    session: AsyncSession,
+    answered: Answered,
 ) -> None:
     other = await _question(session, answered.first, COLLEAGUE, 2)
     robot = await _question(session, answered.first, JANE, 3)
@@ -220,7 +242,12 @@ async def test_auto_reply_does_not_choose_between_two_authors(
     await session.commit()
     assert robot.thread_id is not None
     with pytest.raises(close_manual.CloseRefusedError, match="другие вопросы"):
-        await close_manual.close(session, robot.thread_id, reply_id=robot.id, by=manual.ADMIN)
+        await close_manual.close(
+            session,
+            robot.thread_id,
+            reply_id=robot.id,
+            by=manual.ADMIN,
+        )
     for reply in (answered.reply, other):
         await session.refresh(reply)
         assert review_of(reply, Stage.SALES).waiting
