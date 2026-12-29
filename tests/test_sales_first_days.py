@@ -114,19 +114,15 @@ async def _forecast(session: AsyncSession, at: datetime, data: Scenario) -> list
     assert day.blocked is None
     firsts = [item for item in decisions if item.row.first]
     remaining = data.numbers[:3] if at == START else data.numbers[2:3]
-    assert {item.row.message_id: item.reason for item in firsts} == dict.fromkeys(
-        remaining, Reason.READY
-    )
+    reasons = {item.row.message_id: item.reason for item in firsts}
+    assert reasons == dict.fromkeys(remaining, Reason.READY)
     previous = 3 if at == START else 4
     [due] = [item for item in decisions if item.row.message_id == data.numbers[previous]]
     assert due.reason is Reason.READY
     assert due.row.step == 1
     assert due.row.due_at == at.replace(hour=12, minute=0)
     assert (day.first, day.followups) == (len(remaining) - int(at == START), 1)
-    return [
-        (item.row.lead_id, item.row.step, item.sender_id, _hour(item.at))
-        for item in day.letters
-    ]
+    return [(p.row.lead_id, p.row.step, p.sender_id, _hour(p.at)) for p in day.letters]
 
 
 async def _actual(session: AsyncSession) -> list[Delivery]:
@@ -148,9 +144,8 @@ async def _actual(session: AsyncSession) -> list[Delivery]:
 
 async def _check_cap(session: AsyncSession, data: Scenario, at: datetime) -> None:
     decisions = await resume_reasons.reasons(session, now=at)
-    assert {d.row.lead_id: d.reason for d in decisions if d.row.first} == {
-        data.leads[2]: Reason.CAP
-    }
+    reasons = {d.row.lead_id: d.reason for d in decisions if d.row.first}
+    assert reasons == {data.leads[2]: Reason.CAP}
     facts = await autosend.facts(session, at)
     assert facts.waiting.ids == (data.numbers[2],)
     stop = facts.stop()
