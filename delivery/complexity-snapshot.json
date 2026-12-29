@@ -3591,6 +3591,11 @@
       "complexity": 10,
       "worst": "close:184"
     },
+    "backend/features/sales/handoff_csv.py": {
+      "lines": 113,
+      "complexity": 6,
+      "worst": "_write_csv:57"
+    },
     "backend/features/sales/handoff_jobs.py": {
       "lines": 232,
       "complexity": 5,
@@ -3605,6 +3610,11 @@
       "lines": 265,
       "complexity": 8,
       "worst": "_ready:121"
+    },
+    "backend/features/sales/handoff_review.py": {
+      "lines": 223,
+      "complexity": 9,
+      "worst": "action:89"
     },
     "backend/features/sales/handoff_telegram.py": {
       "lines": 257,

@@ -7,19 +7,26 @@
 
 Недельный отчёт считает передачи по созданию, недоставки по обновлению.
 Текущий обзор сохраняет и недоставку, оставшуюся с предыдущей недели.
+
+Этап 2 сверяет CSV с выводом команды на тех же двенадцати лидах. Временные
+таблицы позволяют повторять чтение в самостоятельных снимках PostgreSQL.
+Проверяем сохранность прежнего файла при ошибке и повтор без перезаписи.
 """
 
 from __future__ import annotations
 
+import csv
 import runpy
 import sys
 from collections import Counter
+from collections.abc import AsyncIterator
 from datetime import UTC, datetime, timedelta
+from pathlib import Path
 
 import pytest
 from backend.features.core.domain import ReplyKind, Stage
 from backend.features.core.models.outreach import CampaignModel, ReplyModel, ThreadModel
-from backend.features.sales import handoff_review, hypotheses, weekly_counts
+from backend.features.sales import handoff_csv, handoff_review, hypotheses, weekly_counts
 from backend.features.sales.funnel import Period
 from backend.features.sales.models import (
     HandoffKommo,
@@ -29,9 +36,10 @@ from backend.features.sales.models import (
     SalesThreadModel,
 )
 from backend.shared.database import base
-from sqlalchemy import event, select
+from sqlalchemy import event, select, text
 from sqlalchemy.ext.asyncio import (
     AsyncConnection,
+    AsyncEngine,
     AsyncSession,
     async_sessionmaker,
     create_async_engine,
@@ -299,13 +307,9 @@ async def test_command_uses_fresh_read_only_snapshot(
         assert not reader.in_transaction()
 
 
-@pytest.mark.parametrize("fail_read", [False, True], ids=["success", "read-error"])
-def test_handoff_review_module_entrypoint(
-    session: AsyncSession,
-    monkeypatch: pytest.MonkeyPatch,
-    capsys: pytest.CaptureFixture[str],
-    fail_read: bool,
-) -> None:
+def _cli_engine(
+    session: AsyncSession, monkeypatch: pytest.MonkeyPatch, *, fail_read: bool
+) -> tuple[AsyncEngine, list[str]]:
     """Запуск как python -m с отдельным пулом тестовой базы для своего цикла asyncio."""
     bind = session.bind
     assert bind is not None
@@ -335,6 +339,17 @@ def test_handoff_review_module_entrypoint(
     factory = async_sessionmaker(bind=engine, class_=Reader)
     monkeypatch.setattr(base, "SessionFactory", factory)
     monkeypatch.setattr(base, "engine", engine)
+    return engine, events
+
+
+@pytest.mark.parametrize("fail_read", [False, True], ids=["success", "read-error"])
+def test_handoff_review_module_entrypoint(
+    session: AsyncSession,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    fail_read: bool,
+) -> None:
+    engine, events = _cli_engine(session, monkeypatch, fail_read=fail_read)
     # Модуль уже импортирован для остальных тестов. Запускаем его заново как __main__.
     monkeypatch.delitem(sys.modules, handoff_review.__name__)
     if fail_read:
@@ -349,5 +364,150 @@ def test_handoff_review_module_entrypoint(
         assert "Telegram принял сообщение" in output
         assert output.endswith("Всего лидов — 0\n")
         assert "SELECT" not in output
+    assert engine.echo is False
+    assert events == ["rollback", "close", "dispose"]
+
+
+HEADER = "Лид,Диалог,Передача,Сделка,Kommo,Telegram лично,Повтор копии в группу,Дней,Действие"
+
+
+@pytest.fixture
+async def csv_connection(
+    session: AsyncSession, monkeypatch: pytest.MonkeyPatch
+) -> AsyncIterator[AsyncConnection]:
+    await _twelve(session)
+    bind = session.bind
+    assert bind is not None
+    engine = bind.engine if isinstance(bind, AsyncConnection) else bind
+    async with engine.connect() as conn:
+        try:
+            async with conn.begin():
+                for model in (SalesHandoffModel, SalesThreadModel, ReplyModel):
+                    table = model.__table__
+                    name = table.name
+                    ddl = f"CREATE TEMP TABLE {name} AS TABLE public.{name} WITH NO DATA"
+                    await conn.execute(text(ddl))
+                    records = (await session.execute(select(table))).mappings()
+                    await conn.execute(table.insert(), [dict(row) for row in records])
+            monkeypatch.setattr(handoff_csv, "SessionFactory", async_sessionmaker(conn))
+            yield conn
+        finally:
+            await conn.invalidate()
+
+
+def _compare_csv(path: Path, report: str) -> None:
+    with path.open(encoding="utf-8", newline="") as stream:
+        header, *rows = csv.reader(stream, strict=True)
+    assert header == HEADER.split(",")
+    assert len(rows) == 12
+    assert len({row[0] for row in rows}) == 12
+    assert sum(row[5] == "дошло" for row in rows) == 8
+    assert sum(row[5].startswith("не доставлено") for row in rows) == 2
+    assert [row[6] for row in rows] == ["нет", "да", *(["нет"] * 10)]
+    assert rows[-1][2:6] == ["", "", "не начато", "не начато"]
+    lines = report.splitlines()
+    assert lines[-1] == f"Всего лидов — {len(rows)}"
+    for line, row in zip(lines[2:-1], rows, strict=True):
+        lead, thread, handoff, deal, kommo, personal, group, days, action = row
+        if group == "да":
+            personal += " (повтор копии в группу)"
+        assert line.split(" | ") == [
+            lead,
+            thread,
+            handoff or "сбой запуска",
+            deal or "—",
+            kommo,
+            personal,
+            days,
+            action,
+        ]
+    content = path.read_text(encoding="utf-8")
+    for hidden in ("@", "Synthetic reply", "failure", "previous-notification", "прочит"):
+        assert hidden not in content.lower()
+
+
+async def test_csv_matches_review_and_repeats_without_writes(
+    csv_connection: AsyncConnection, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    async with AsyncSession(bind=csv_connection) as reader:
+        assert await handoff_review.command(reader, now=NOW) == 0
+    report = capsys.readouterr().out
+    path = tmp_path / "handoff.csv"
+    args = ["--output", str(path)]
+    statements: list[str] = []
+
+    def recorded(_conn: object, _cursor: object, sql: str, *_args: object) -> None:
+        statements.append(sql.strip().upper())
+
+    event.listen(csv_connection.sync_connection, "before_cursor_execute", recorded)
+    try:
+        assert await handoff_csv.main(args, now=NOW) == 0
+        first = capsys.readouterr()
+        assert first.err == ""
+        assert first.out.endswith(report)
+        assert "Недельный отчёт" in first.out
+        assert "дате последнего обновления" in first.out
+        _compare_csv(path, report)
+        original = path.read_bytes()
+        inode = path.stat().st_ino
+        assert await handoff_csv.main(args, now=NOW) == 0
+        assert capsys.readouterr() == first
+        assert path.read_bytes() == original
+        assert path.stat().st_ino == inode
+    finally:
+        event.remove(csv_connection.sync_connection, "before_cursor_execute", recorded)
+    assert not csv_connection.in_transaction()
+    assert len(statements) == 10
+    assert statements[:5] == statements[5:]
+    assert statements[:3] == [
+        "SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY",
+        "SHOW TRANSACTION_READ_ONLY",
+        "SHOW TRANSACTION_ISOLATION",
+    ]
+    for sql in statements[3:5]:
+        assert sql.startswith("SELECT")
+        assert "FOR UPDATE" not in sql
+
+
+async def test_csv_write_failure_is_visible(
+    csv_connection: AsyncConnection, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    path = tmp_path / "missing" / "handoff.csv"
+    assert await handoff_csv.main(["--output", str(path)], now=NOW) == 1
+    captured = capsys.readouterr()
+    assert "Не удалось записать CSV" in captured.err
+    assert captured.out == ""
+    assert not path.exists()
+    assert not csv_connection.in_transaction()
+
+
+@pytest.mark.parametrize("fail_read", [False, True], ids=["empty", "read-error"])
+def test_handoff_csv_module_entrypoint(
+    session: AsyncSession,
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+    fail_read: bool,
+) -> None:
+    engine, events = _cli_engine(session, monkeypatch, fail_read=fail_read)
+    path = tmp_path / "handoff.csv"
+    path.write_bytes(b"previous")
+    monkeypatch.setattr(sys, "argv", ["handoff_csv", "--output", str(path)])
+    monkeypatch.delitem(sys.modules, handoff_csv.__name__)
+    with pytest.raises(SystemExit) as stopped:
+        runpy.run_module(handoff_csv.__name__, run_name="__main__", alter_sys=True)
+    captured = capsys.readouterr()
+    if fail_read:
+        assert stopped.value.code == 1
+        assert captured.out == ""
+        assert "Не удалось прочитать передачи" in captured.err
+        assert "synthetic read failure" not in captured.err
+        assert path.read_bytes() == b"previous"
+    else:
+        assert stopped.value.code == 0
+        assert captured.err == ""
+        assert captured.out.endswith("Всего лидов — 0\n")
+        assert "SELECT" not in captured.out
+        assert path.read_bytes() == f"{HEADER}\n".encode()
     assert engine.echo is False
     assert events == ["rollback", "close", "dispose"]
