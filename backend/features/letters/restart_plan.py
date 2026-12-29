@@ -246,7 +246,28 @@ def _box(
     )
 
 
+@dataclass(frozen=True, slots=True)
+class RestartReview:
+    plan: RestartPlan
+    queue: queue_review.QueueReview
+    due: due_review.DueReview
+
+
+async def restart_review(session: AsyncSession, stage: Stage, *, start: date) -> RestartReview:
+    """В выгрузке только наступившие сроки. Прогноз учитывает и остаток суток."""
+    plan, queue = await _calculate(session, stage, start=start)
+    due = await due_review.due_review(session, now=plan.start, only=stage)
+    return RestartReview(plan, queue, due)
+
+
 async def restart_plan(session: AsyncSession, stage: Stage, *, start: date) -> RestartPlan:
+    plan, _ = await _calculate(session, stage, start=start)
+    return plan
+
+
+async def _calculate(
+    session: AsyncSession, stage: Stage, *, start: date
+) -> tuple[RestartPlan, queue_review.QueueReview]:
     """Дата означает полночь UTC. Для datetime сохраняется минута включения."""
     if stage not in autosend.STAGES:
         raise ValueError("Прогноз возобновления доступен для доноров и рекламодателей")
@@ -272,7 +293,7 @@ async def restart_plan(session: AsyncSession, stage: Stage, *, start: date) -> R
             clock=clock,
         )
         today = day.today()
-        queue = await queue_review.queue_review(session, now=now)
+        queue = await queue_review.queue_review(session, now=now, only=stage)
         # Выбор ящика при разборе отражает только момент включения. Выдержка домена
         # может закончиться внутри окна. Остатки и запреты проверяем в минуту выбора.
         eligible = (
@@ -284,7 +305,9 @@ async def restart_plan(session: AsyncSession, stage: Stage, *, start: date) -> R
         supply = sum(row.stage is stage and row.reason in eligible for row in queue.rows)
         first = day.first_times(supply, await autosend.rests(session, stage, now))
         # Включаем и те сроки, которые наступят позднее в пределах первых суток.
-        due = await due_review.due_review(session, now=tomorrow - timedelta(microseconds=1))
+        due = await due_review.due_review(
+            session, now=tomorrow - timedelta(microseconds=1), only=stage
+        )
         followups = await _followups(session, day, due, first)
         history = await _history(session, stage)
         boxes = tuple(
@@ -297,4 +320,4 @@ async def restart_plan(session: AsyncSession, stage: Stage, *, start: date) -> R
             )
             for box in today.boxes
         )
-    return RestartPlan(stage, now, boxes, span.closed or capacity.unread(stage))
+    return RestartPlan(stage, now, boxes, span.closed or capacity.unread(stage)), queue

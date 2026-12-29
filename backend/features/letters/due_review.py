@@ -19,7 +19,6 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from backend.config import outreach as cfg
 from backend.features.core import stages, window
 from backend.features.core.domain import ReplyKind, SenderStatus, Stage, ThreadStatus
-from backend.features.core.models.advertisers import AdvertiserModel
 from backend.features.core.models.domain import DomainModel
 from backend.features.core.models.donor import ContactModel
 from backend.features.core.models.outreach import (
@@ -30,13 +29,11 @@ from backend.features.core.models.outreach import (
     SendingDomainModel,
     ThreadModel,
 )
-from backend.features.crawl.niche import NICHE
-from backend.features.letters import attempts, autosend_window, followup_claim, stoplist
-from backend.features.letters.chain import FIRST_STEP
-from backend.features.letters.donor_standing import Refusal, donor_refusal
+from backend.features.letters import autosend_window, followup_claim
+from backend.features.letters.donor_standing import Refusal
 from backend.features.letters.followup_rules import Rest
-from backend.features.letters.offer_addresses import donor_geo_of
-from backend.features.letters.offer_standing import OfferRefused, offer_refusal
+from backend.features.letters.offer_standing import OfferRefused
+from backend.features.letters.review_batch import PAGE, Batch, Target
 from backend.features.outreach import followup_caps
 
 _STAGES = (Stage.DONORS, Stage.ADVERTISERS)
@@ -109,6 +106,7 @@ class DueRow:
     reason: Reason
     next_step: str
     warning: Reason | None
+    host: str
 
 
 @dataclass(frozen=True, slots=True)
@@ -121,13 +119,13 @@ class DueReview:
         return len(self.rows)
 
 
-async def _answered(session: AsyncSession) -> tuple[int, ...]:
+async def _answered(session: AsyncSession, selected: tuple[Stage, ...]) -> tuple[int, ...]:
     """Одна строка на переписку с ответом человека, включая погашенные сроки."""
     found = await session.scalars(
         select(ThreadModel.id)
         .join(CampaignModel, CampaignModel.id == ThreadModel.campaign_id)
         .where(
-            CampaignModel.stage.in_(_STAGES),
+            CampaignModel.stage.in_(selected),
             select(ReplyModel.id)
             .where(ReplyModel.thread_id == ThreadModel.id, ReplyModel.kind == ReplyKind.HUMAN)
             .exists(),
@@ -175,78 +173,28 @@ class _Boxes:
         return None
 
 
-async def _standing(
-    session: AsyncSession, previous: MessageModel, stage: Stage, host: str, now: datetime
+def _recipient(
+    batch: Batch, target: Target, closed: bool
 ) -> tuple[Reason | None, Reason | None]:
-    # Проверяем следующий шаг в памяти. Строка добивки в сессию не добавляется.
-    reminder = MessageModel(
-        domain_id=previous.domain_id,
-        campaign_id=previous.campaign_id,
-        thread_id=previous.thread_id,
-        contact_id=previous.contact_id,
-        step=previous.step + 1,
-    )
-    if stage is Stage.DONORS:
-        donor = await donor_refusal(session, reminder, host=host)
-        return (_DONOR[donor.reason] if donor is not None else None), None
-    offer = await offer_refusal(session, reminder, host=host, now=now)
-    if offer is not None:
-        return _OFFER[offer.reason], None
-    first = await session.scalar(
-        select(MessageModel)
-        .where(MessageModel.thread_id == previous.thread_id, MessageModel.step == FIRST_STEP)
-        .order_by(MessageModel.id)
-        .limit(1)
-    )
-    original = await offer_refusal(session, first, host=host, now=now) if first else None
-    stale = original is not None and original.reason is OfferRefused.STALE_PRICE
-    return None, Reason.PRICE if stale else None
-
-
-async def _recipient(
-    session: AsyncSession,
-    previous: MessageModel,
-    stage: Stage,
-    host: str,
-    email: str | None,
-    closed: bool,
-    now: datetime,
-) -> tuple[Reason | None, Reason | None]:
-    if closed or not email:
+    if closed or not target.email or batch.held(target):
         return Reason.CLOSED, None
-    if await stoplist.holding(
-        session,
-        stage=stage,
-        domain_ids=[previous.domain_id],
-        emails=[email],
-    ):
-        return Reason.CLOSED, None
-    if await session.scalar(attempts.roles_elsewhere(previous.domain_id, stage)):
+    if (target.stage, target.letter.domain_id) in batch.elsewhere:
         return Reason.ROLE, None
-    return await _standing(session, previous, stage, host, now)
+    refused = batch.refusal(target, first=False)
+    if isinstance(refused, Refusal):
+        return _DONOR[refused], None
+    if refused is not None:
+        return _OFFER[refused], None
+    return None, Reason.PRICE if batch.stale(target) else None
 
 
-async def _outside(
-    session: AsyncSession, previous: MessageModel, stage: Stage, audience: str, now: datetime
-) -> bool:
-    geo = None
-    if stage is Stage.ADVERTISERS and audience != NICHE:
-        geo = await session.scalar(
-            select(donor_geo_of(AdvertiserModel.best_donor_host)).where(
-                AdvertiserModel.domain_id == previous.domain_id
-            )
-        )
-    target = autosend_window.Addressee(
-        previous.id, stage, audience, previous.domain_id, previous.campaign_id, geo
-    )
-    zones = await autosend_window.zones_of(session, [target])
-    return not window.is_open(autosend_window.frame(), zones[previous.id], now)
-
-
-async def due_review(session: AsyncSession, *, now: datetime | None = None) -> DueReview:
+async def due_review(
+    session: AsyncSession, *, now: datetime | None = None, only: Stage | None = None
+) -> DueReview:
     """Сроки по возрастанию, затем по номеру предыдущего письма, как у прохода."""
     at = now or datetime.now(UTC)
     at = at.astimezone(UTC) if at.tzinfo is not None else at.replace(tzinfo=UTC)
+    selected = tuple(stage for stage in _STAGES if only is None or stage is only)
     unsubscribed = (
         select(ReplyModel.id)
         .where(
@@ -276,43 +224,49 @@ async def due_review(session: AsyncSession, *, now: datetime | None = None) -> D
             (SenderModel.id == MessageModel.sender_id) & (SenderModel.stage == CampaignModel.stage),
         )
         .outerjoin(SendingDomainModel, SendingDomainModel.domain == SenderModel.domain)
-        .where(*followup_claim.due(at), CampaignModel.stage.in_(_STAGES))
+        .where(*followup_claim.due(at), CampaignModel.stage.in_(selected))
         .order_by(MessageModel.next_action_at, MessageModel.id)
-        .execution_options(yield_per=200)
+        .execution_options(yield_per=PAGE)
     )
     rows: list[DueRow] = []
     with session.no_autoflush:
-        answered = await _answered(session)
+        answered = await _answered(session, selected)
         replied = set(answered)
         boxes = await _Boxes.load(session, at)
         found = await session.stream(statement)
         try:
-            async for item in found.tuples():
-                prev, stage, audience, host, email, status, off, sender, paused = item
-                if prev.thread_id in replied:
-                    continue
-                closed = status is not ThreadStatus.OPEN or off
-                reason, warning = await _recipient(session, prev, stage, host, email, closed, at)
-                reason = reason or boxes.reason(sender, paused)
-                if reason is None and await _outside(session, prev, stage, audience, at):
-                    reason = Reason.WINDOW
-                reason = reason or Reason.READY
-                due = cast("datetime", prev.next_action_at).astimezone(UTC)
-                rows.append(
-                    DueRow(
-                        previous_id=prev.id,
-                        thread_id=prev.thread_id,
-                        stage=stage,
-                        audience=audience,
-                        step=prev.step + 1,
-                        sender_id=prev.sender_id,
-                        due_at=due,
-                        overdue_days=(at.date() - due.date()).days,
-                        reason=reason,
-                        next_step=_NEXT[reason],
-                        warning=warning,
+            async for page in found.tuples().partitions(PAGE):
+                pending = [item for item in page if item[0].thread_id not in replied]
+                targets = [Target(*item[:5]) for item in pending]
+                batch = await Batch.load(session, targets, at, reminders=True)
+                whom = [batch.addressee(target) for target in targets]
+                zones = await autosend_window.zones_of(session, whom)
+                frame = autosend_window.frame()
+                for target, item in zip(targets, pending, strict=True):
+                    prev = target.letter
+                    closed = item[5] is not ThreadStatus.OPEN or item[6]
+                    reason, warning = _recipient(batch, target, closed)
+                    reason = reason or boxes.reason(item[7], item[8])
+                    if reason is None and not window.is_open(frame, zones[prev.id], at):
+                        reason = Reason.WINDOW
+                    reason = reason or Reason.READY
+                    due = cast("datetime", prev.next_action_at).astimezone(UTC)
+                    rows.append(
+                        DueRow(
+                            previous_id=prev.id,
+                            thread_id=prev.thread_id,
+                            stage=target.stage,
+                            audience=target.audience,
+                            step=prev.step + 1,
+                            sender_id=prev.sender_id,
+                            due_at=due,
+                            overdue_days=(at.date() - due.date()).days,
+                            reason=reason,
+                            next_step=_NEXT[reason],
+                            warning=warning,
+                            host=target.host,
+                        )
                     )
-                )
         finally:
             await found.close()
     return DueReview(tuple(rows), answered)

@@ -14,8 +14,12 @@
 from __future__ import annotations
 
 import argparse
-from collections.abc import AsyncIterator, Callable, Coroutine
+import csv
+from collections import Counter
+from collections.abc import AsyncIterator, Callable, Coroutine, Iterator
 from contextlib import asynccontextmanager
+from datetime import date
+from pathlib import Path
 from typing import Any
 
 from sqlalchemy import select
@@ -29,12 +33,14 @@ from backend.features.core.models.outreach import MessageModel
 from backend.features.crawl.niche import LINKS, NICHE
 from backend.features.letters.building import BuildReport, BuildRequest, QueueBuilder
 from backend.features.letters.chain import FIRST_STEP
+from backend.features.letters.restart_plan import RestartReview, restart_review
 from backend.features.letters.rewrite import RewriteClient
 from backend.features.letters.rewrite_queue import QueueRewriter, RewriteReport, RewriteRequest
 from backend.features.letters.sending import SendError, Sending
 from backend.features.letters.transport import MaybeSentError
 from backend.features.letters.transport_factory import Transports, in_use
 from backend.features.letters.uniqueness import corridor_verdict, percent_text
+from backend.shared.spreadsheet import inert
 
 EXIT_OK = 0
 EXIT_NOT_SENT = 7
@@ -63,6 +69,13 @@ def add_parser(sub: argparse._SubParsersAction) -> None:  # type: ignore[type-ar
         help="номера прогонов через запятую: в рассылку идут их принятые доноры, "
         "страна и ниша берутся из прогонов",
     )
+
+    review = sub.add_parser("letters-review", help="разобрать очередь без отправки и создать CSV")
+    review.add_argument(
+        "--stage", choices=[Stage.DONORS.value, Stage.ADVERTISERS.value], required=True
+    )
+    review.add_argument("--start", type=date.fromisoformat, required=True, help="ГГГГ-ММ-ДД, UTC")
+    review.add_argument("--file", type=Path, required=True, help="новый файл CSV")
 
     show = sub.add_parser("letters", help="что стоит в очереди на отправку")
     show.add_argument("--limit", type=int, default=20, help="сколько строк показать")
@@ -242,9 +255,66 @@ def _print_rewrite(report: RewriteReport) -> None:
     print(f"Шаблонных в очереди осталось: {report.remaining}.")
 
 
+def _review_rows(report: RestartReview) -> Iterator[tuple[int, str, str, str, int, str]]:
+    """Дни по UTC от сборки или срока добивки. У добивки указан номер предыдущего письма."""
+    for first in report.queue.rows:
+        yield (
+            first.message_id,
+            first.host,
+            first.stage.value,
+            first.reason.value,
+            first.waiting_days,
+            first.next_step,
+        )
+    for due in report.due.rows:
+        step = due.next_step
+        if due.warning is not None:
+            step += f". Предупреждение — {due.warning.value}. Проверить цену предложения"
+        yield due.previous_id, due.host, due.stage.value, due.reason.value, due.overdue_days, step
+
+
+def _export_review(report: RestartReview, path: Path) -> Counter[tuple[str, str]]:
+    counts: Counter[tuple[str, str]] = Counter()
+    with path.open("x", encoding="utf-8", newline="") as output:
+        writer = csv.writer(output)
+        writer.writerow(("номер", "домен", "этап", "причина", "дней ждёт", "шаг"))
+        for number, host, stage, reason, days, step in _review_rows(report):
+            domain = "" if "@" in host else host.replace("\ufeff", "").strip()
+            cells = (number, domain, stage, reason, days, step)
+            writer.writerow(inert(cell) for cell in cells)
+            counts[reason, step] += 1
+    return counts
+
+
+async def cmd_letters_review(args: argparse.Namespace) -> int:
+    """Разбор на начало дня и прогноз за сутки. Не резервирует письма или лимиты."""
+    async with _sessions() as factory, factory() as session:
+        report = await restart_review(session, Stage(args.stage), start=args.start)
+    try:
+        counts = _export_review(report, Path(args.file))
+    except FileExistsError:
+        print("Файл уже существует. Выберите новое имя.")
+        return 2
+    except OSError:
+        print("Не удалось записать CSV. Проверьте каталог и права записи.")
+        return 2
+    plan = report.plan
+    print(f"{plan.stage.value} · {plan.start.date()} UTC · всего писем {counts.total()}")
+    print(f"Первых {report.queue.total}, добивок {report.due.total}.")
+    print(f"Переписок с ответом человека {len(report.due.answered)}.")
+    for (reason, step), count in sorted(counts.items()):
+        print(f"{reason} — {count}. {step}")
+    print(f"Прогноз первого дня — первых {plan.first}, добивок {plan.followups}.")
+    print(f"После молчания с 16 декабря на полный объём выходят ящики — {len(plan.silent_full)}.")
+    if plan.closed:
+        print(f"Ограничение прогноза — {plan.closed}")
+    return EXIT_OK
+
+
 #: Команды писем → что выполнить (`cli/main._COMMANDS`).
 COMMANDS: dict[str, Callable[[argparse.Namespace], Coroutine[Any, Any, int]]] = {
     "letters-build": cmd_letters_build,
+    "letters-review": cmd_letters_review,
     "letters": cmd_letters,
     "letters-send": cmd_letters_send,
     "letters-rewrite": cmd_letters_rewrite,

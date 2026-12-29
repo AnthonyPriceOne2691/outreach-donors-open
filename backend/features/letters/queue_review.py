@@ -22,11 +22,12 @@ from backend.features.core.models.domain import DomainModel
 from backend.features.core.models.donor import ContactModel
 from backend.features.core.models.outreach import CampaignModel, MessageModel
 from backend.features.crawl.niche import NICHE
-from backend.features.letters import attempts, compose, mailbox, stoplist, unsubscribe
+from backend.features.letters import compose, mailbox, unsubscribe
 from backend.features.letters.chain import FIRST_STEP
-from backend.features.letters.donor_standing import Refusal, donor_refusal
-from backend.features.letters.offer_standing import OfferRefused, offer_refusal
+from backend.features.letters.donor_standing import Refusal
+from backend.features.letters.offer_standing import OfferRefused
 from backend.features.letters.repository import left_as_template
+from backend.features.letters.review_batch import PAGE, Batch, Target
 from backend.features.outreach import limits
 
 
@@ -102,6 +103,8 @@ class QueueRow:
     audience: Audience
     reason: Reason
     next_step: str
+    host: str
+    waiting_days: int
 
 
 @dataclass(frozen=True, slots=True)
@@ -124,16 +127,6 @@ def _audience(stage: Stage, audience: str) -> Audience:
     if stage is Stage.DONORS:
         return Audience.DONORS
     return Audience.NICHE if audience == NICHE else Audience.LINKS
-
-
-async def _standing(
-    session: AsyncSession, letter: MessageModel, stage: Stage, host: str, now: datetime
-) -> Reason | None:
-    if stage is Stage.DONORS:
-        donor = await donor_refusal(session, letter, host=host)
-        return _DONOR[donor.reason] if donor is not None else None
-    offer = await offer_refusal(session, letter, host=host, now=now)
-    return _OFFER[offer.reason] if offer is not None else None
 
 
 def _box_reason(choice: mailbox.Choice) -> Reason:
@@ -162,26 +155,17 @@ class _Review:
     now: datetime
     boxes: dict[Stage, Reason]
 
-    async def reason(
-        self,
-        letter: MessageModel,
-        stage: Stage,
-        host: str,
-        email: str | None,
-        template: bool,
-    ) -> Reason:
+    async def reason(self, target: Target, batch: Batch, template: bool) -> Reason:
+        letter, stage, email = target.letter, target.stage, target.email
         if not email:
             return Reason.ADDRESS
-        held = await stoplist.holding(
-            self.session, stage=stage, domain_ids=[letter.domain_id], emails=[email]
-        )
-        if held:
+        if batch.held(target):
             return Reason.STOPLIST
-        if await self.session.scalar(attempts.roles_elsewhere(letter.domain_id, stage)):
+        if (stage, letter.domain_id) in batch.elsewhere:
             return Reason.ROLE
-        refused = await _standing(self.session, letter, stage, host, self.now)
+        refused = batch.refusal(target, first=True)
         if refused is not None:
-            return refused
+            return _DONOR[refused] if isinstance(refused, Refusal) else _OFFER[refused]
         content = _content_reason(letter, stage, template)
         if content is not None:
             return content
@@ -203,9 +187,13 @@ class _Review:
         return self.boxes[stage]
 
 
-async def queue_review(session: AsyncSession, *, now: datetime | None = None) -> QueueReview:
+async def queue_review(
+    session: AsyncSession, *, now: datetime | None = None, only: Stage | None = None
+) -> QueueReview:
     """Все первые письма двух этапов в порядке очереди, без адресов и текстов в отчёте."""
-    review = _Review(session, now or datetime.now(UTC), {})
+    at = now or datetime.now(UTC)
+    at = at.astimezone(UTC) if at.tzinfo is not None else at.replace(tzinfo=UTC)
+    review = _Review(session, at, {})
     statement = (
         select(
             MessageModel,
@@ -224,16 +212,32 @@ async def queue_review(session: AsyncSession, *, now: datetime | None = None) ->
             CampaignModel.stage.in_((Stage.DONORS, Stage.ADVERTISERS)),
         )
         .order_by(MessageModel.id)
-        .execution_options(yield_per=200)
+        .execution_options(yield_per=PAGE)
     )
+    if only is not None:
+        statement = statement.where(CampaignModel.stage == only)
     rows: list[QueueRow] = []
     with session.no_autoflush:
         found = await session.stream(statement)
         try:
-            async for letter, stage, audience, host, email, template in found.tuples():
-                reason = await review.reason(letter, stage, host, email, template)
-                group = _audience(stage, audience)
-                rows.append(QueueRow(letter.id, stage, group, reason, _NEXT[reason]))
+            async for page in found.tuples().partitions(PAGE):
+                targets = [Target(m, s, a, h, e) for m, s, a, h, e, _ in page]
+                batch = await Batch.load(session, targets, at)
+                for target, item in zip(targets, page, strict=True):
+                    reason = await review.reason(target, batch, item[5])
+                    group = _audience(target.stage, target.audience)
+                    created = target.letter.created_at.astimezone(UTC).date()
+                    rows.append(
+                        QueueRow(
+                            target.letter.id,
+                            target.stage,
+                            group,
+                            reason,
+                            _NEXT[reason],
+                            target.host,
+                            max(0, (at.date() - created).days),
+                        )
+                    )
         finally:
             await found.close()
     return QueueReview(tuple(rows))
