@@ -101,8 +101,12 @@ async def _expense(session: AsyncSession, period: Period) -> dict[str, tuple[int
 
 async def test_expense_in_the_same_months_and_week(session: AsyncSession) -> None:
     repository = SpendingRepository(session)
-    # Экран показывает накопленный расход. Снимаем его по ходу событий.
+    rows = WeekRows(session)
+    hypothesis = await rows.hypothesis("Расход на границе года")
+    # Проверяем также прежний договор общего накопительного счётчика.
     for moment, tokens, start in ((DEC, 20, DECEMBER.since), (JAN, 30, JANUARY.since)):
+        lead = await rows.lead(hypothesis, f"lead{tokens}@expense.example.test", at=moment)
+        await rows.letter(lead, step=0, status=MessageStatus.DELIVERED, at=moment)
         sent = usage.record(session, operation="letter_send", units=1)
         parsed = usage.model_row(session, operation="sales_reply_kind", tokens=tokens)
         sent.created_at = parsed.created_at = moment.astimezone(UTC)
@@ -112,7 +116,27 @@ async def test_expense_in_the_same_months_and_week(session: AsyncSession) -> Non
         assert current.units_by_provider == {UsageProvider.EMAIL: 1, UsageProvider.LLM: tokens}
         assert {item.stage: item.calls for item in current.by_stage} == {Stage.SALES: 1, None: 1}
 
-    # Обе записи уже в базе. Верхняя граница декабря исключает январский расход.
+    # В UTC оба события ещё декабрьские. Общий счётчик провайдеров сохраняет свой пояс.
+    december_utc = datetime(2026, 12, 31, 20, 30, tzinfo=UTC)
+    january_utc = datetime(2026, 12, 31, 21, 30, tzinfo=UTC)
+    shared = await repository.since_month_start(stages=(Stage.SALES,), now=january_utc)
+    assert shared.since == datetime(2026, 12, 1, tzinfo=UTC)
+    assert shared.units_by_provider == {UsageProvider.EMAIL: 2, UsageProvider.LLM: 50}
+
+    # Обе записи уже в базе. Отчёт сам определяет московский месяц по входному UTC.
+    december = await weekly.month_expense(session, now=december_utc)
+    january = await weekly.month_expense(session, now=january_utc)
+    assert december == weekly_counts.Expense(letters=1, reply_calls=1, reply_tokens=20)
+    assert january == weekly_counts.Expense(letters=1, reply_calls=1, reply_tokens=30)
+    assert await weekly.month_expense(session, now=JAN) == january
+    report = await weekly.build(session, WEEK, now=MONDAY)
+    assert report.expense == weekly_counts.Expense(letters=2, reply_calls=2, reply_tokens=50)
+    assert report.expense.letters == sum(report.total.steps)
+    assert report.expense.reply_tokens == december.reply_tokens + january.reply_tokens
+    following = await weekly.build(session, WEEK.next, now=WEEK.next.until)
+    assert following.expense == weekly_counts.Expense()
+
+    # Независимая сверка статей журнала с обеими границами периода.
     assert await _expense(session, DECEMBER) == {"letter_send": (1, 1), "sales_reply_kind": (20, 1)}
     assert await _expense(session, JANUARY) == {"letter_send": (1, 1), "sales_reply_kind": (30, 1)}
     assert await _expense(session, WEEK.period) == {

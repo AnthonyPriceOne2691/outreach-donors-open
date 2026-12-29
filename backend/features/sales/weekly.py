@@ -76,6 +76,13 @@ def calendar_period(start: date, stop: date) -> Period:
     return Period(_midnight(start), _midnight(stop))
 
 
+async def month_expense(session: AsyncSession, *, now: datetime) -> weekly_counts.Expense:
+    """Расход Продаж за календарный месяц Москвы, содержащий момент запроса."""
+    start = now.astimezone(WEEK_ZONE).date().replace(day=1)
+    stop = (start + timedelta(days=31)).replace(day=1)
+    return await weekly_counts.expense(session, calendar_period(start, stop))
+
+
 @dataclass(frozen=True, slots=True, order=True)
 class Week:
     """Неделя отчёта: с понедельника `start` по воскресенье включительно, по Москве."""
@@ -220,6 +227,7 @@ class WeeklyReport:
     leads: list[Handed]
     problems: list[Problem]
     plan: Plan
+    expense: weekly_counts.Expense = field(default_factory=weekly_counts.Expense)
 
 
 @dataclass(frozen=True, slots=True)
@@ -285,6 +293,7 @@ async def build(session: AsyncSession, week: Week, *, now: datetime) -> WeeklyRe
         leads=leads,
         problems=await _problems(session, period, now=now, mail=mail),
         plan=Plan(week.next, await weekly_counts.runway(session, sending, now=now)),
+        expense=await weekly_counts.expense(session, period, steps=found.steps),
     )
 
 
