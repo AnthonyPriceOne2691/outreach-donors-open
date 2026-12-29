@@ -114,6 +114,24 @@ def test_balanced_distinct_letters() -> None:
 
 
 @pytest.mark.parametrize("kind", REFUSALS)
+def test_can_i(kind: SalesKind) -> None:
+    found = KindFound(kind, 0.95, quote="Not now")
+    question = "Not now. Don't call me and can I get a quote?"
+    assert needs_second_look(question)
+    manual = decide(found, 0.8, text=question)
+    assert manual.route is Route.MANUAL
+    assert manual.waits is True
+    assert "вопрос или просьба" in manual.reason
+
+    refusal = "Not now. Don't call me."
+    assert not needs_second_look(refusal)
+    closed = decide(found, 0.8, text=refusal)
+    assert closed.route is Route.CLOSED
+    assert closed.waits is False
+    assert closed == decide(found, 0.8)
+
+
+@pytest.mark.parametrize("kind", REFUSALS)
 @pytest.mark.parametrize("mark", ["?", "\uff1f", "\u061f"])
 def test_negative_request_with_parenthetical_time(kind: SalesKind, mark: str) -> None:
     found = KindFound(kind, 0.95, quote="Not now")

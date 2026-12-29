@@ -17,7 +17,7 @@ from backend.features.sales.agent.reading import without_links
 _CLAUSE = re.compile(
     r"[.!;,:()\n\u2013\u2014]+|(?<=\s)-(?=\s)|(?<=\?)(?!\?)|\b(?:but|however|instead|yet)\b"
     r"|\band\b(?=\s+(?:do\s+not|don['’]?t|never|no\s+need\s+to|"
-    r"please|kindly|(?:can|could|would|will|should|do)\s+you|"
+    r"please|kindly|(?:can|could|would|will|should|do)\s+(?:you|i|we)|"
     r"(?:i|we)(?:['’]d|\s+would)|what|how)\b)",
     re.I,
 )
