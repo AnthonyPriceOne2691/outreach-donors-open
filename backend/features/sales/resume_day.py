@@ -9,8 +9,8 @@
 from __future__ import annotations
 
 from collections import Counter, defaultdict
-from collections.abc import Sequence
-from dataclasses import dataclass, field
+from collections.abc import Iterator, Sequence
+from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime, timedelta
 from heapq import heapify, heappop, heappush
 from zoneinfo import ZoneInfo
@@ -148,6 +148,17 @@ class _First:
             and (domain is None or self.used[sender.domain] < domain)
         )
 
+    def next_at(self, start: datetime) -> datetime | None:
+        """Ближайшее освобождение ящика с остатком лимита."""
+        return min(
+            (
+                max(start, self.free.get(box.sender.id, start))
+                for box in self.today.boxes
+                if self.available(box)
+            ),
+            default=None,
+        )
+
     def take(self, slot: _Slot) -> Planned | None:
         boxes = [box.sender for box in self.today.boxes if self.available(box)]
         at = min((self.free.get(box.id, slot.start) for box in boxes), default=slot.end)
@@ -165,6 +176,33 @@ class _First:
         return Planned(slot.row, sender.id, at)
 
 
+def _first_order(slots: list[_Slot], plan: _First) -> Iterator[_Slot]:
+    """На каждой свободной минуте выбираем старшее письмо открытых окон.
+
+    Пока ящик отдыхает, может открыться окно письма с меньшим номером.
+    Порядок открытия определяет только вход в очередь, как у прохода
+    autosend_window.in_window порядок выбора определяет номер письма.
+    """
+    pending = [slot for slot in reversed(slots) if slot.row.first]
+    opened: list[tuple[int, int, _Slot]] = []
+    if not pending:
+        return
+    moment = pending[-1].start
+    while pending or opened:
+        if not opened:
+            moment = max(moment, pending[-1].start)
+        at = plan.next_at(moment)
+        if at is None:
+            return
+        moment = at
+        while pending and pending[-1].start <= moment:
+            slot = pending.pop()
+            heappush(opened, (slot.row.message_id, len(pending), slot))
+        _, _, slot = heappop(opened)
+        if moment < slot.end and moment + plan.gap <= slot.end:
+            yield replace(slot, start=moment)
+
+
 def _firsts(
     slots: list[_Slot],
     today: capacity.Today,
@@ -173,10 +211,10 @@ def _firsts(
     plan = _First(today, pace.gap if pace else timedelta(0))
     remaining = today.left.total()
     result: dict[int, Planned] = {}
-    for slot in slots:
+    for slot in _first_order(slots, plan):
         if len(result) >= remaining:
             break
-        if not slot.row.first or slot.row.message_id in result:
+        if slot.row.message_id in result:
             continue
         if (letter := plan.take(slot)) is not None:
             result[slot.row.message_id] = letter
