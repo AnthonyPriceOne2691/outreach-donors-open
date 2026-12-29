@@ -80,6 +80,7 @@ async def test_stale_price_creates_shortage_and_refreshes_same_letter(
         pytest.param("$25", "$35", "$35", True, id="swapped"),
         pytest.param("$35", "$25", "$35", False, id="unchanged"),
         pytest.param("$25", "$25", "$35", True, id="subject-only"),
+        pytest.param("$25", "25", "$35", True, id="stale-subject-uncertain-body"),
         pytest.param("", "$25", "", False, id="no-subject-price"),
         pytest.param("", "$35", "", True, id="body-only"),
     ],
@@ -112,6 +113,10 @@ async def test_first_letter_prices_by_field(
     await chain.save(session, template, hypothesis_id=None, author="тест", author_id=None)
     message.subject = f"{message.subject} {subject_price}".strip()
     message.body = original.replace("$25", body_price)
+    if body_price == "25":
+        # №2835. Сумма без валюты не отменяет подтверждённое расхождение в теме.
+        assert letter_price.matches(subject_price, template_price) is False
+        assert letter_price.matches(message.body, first.body) is None
     await session.flush()
 
     counted = await autobuild.queued(session)

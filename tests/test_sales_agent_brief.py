@@ -124,6 +124,43 @@ async def test_price_disabled_during_classify(
     assert f"[cta call] {CALL}" in found.facts
 
 
+async def test_price_changed_during_country_lookup(
+    session: AsyncSession, llm: Plug, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """№2835. После запроса страны бриф получает новую цену и версию той же базы."""
+    await world(session)
+    price = kb.entry(
+        kind="price_policy",
+        language="ru",
+        title="Дизайн",
+        text="Дизайн стоит $700.",
+        tags=["дизайн"],
+    )
+    row = await kb.add(session, price, author="тест", author_id=None)
+    price_id = row.id
+    before = await kb.version(session)
+    llm(situation=[{"situation": "asks_price", "confidence": 0.95, "tags": ["дизайн"]}])
+    lookup = brief._lead_country
+
+    async def change_price(session: AsyncSession, thread_id: int) -> str | None:
+        country = await lookup(session, thread_id)
+        await kb.change(
+            session, price_id, {"text": "Дизайн стоит $850."}, author="тест", author_id=None
+        )
+        return country
+
+    monkeypatch.setattr(brief, "_lead_country", change_price)
+    found = await brief.brief(session, talk((False, "Сколько стоит дизайн?")))
+
+    assert found.skip is None
+    assert found.meta["move"] == "price"
+    assert price_id in found.meta["kb_ids"]
+    assert any("Дизайн стоит $850." in line for line in found.facts)
+    assert not any("$700" in line for line in found.facts)
+    assert found.meta["kb_version"] != before
+    assert found.meta["kb_version"] == await kb.version(session)
+
+
 async def test_a2_thanks_needs_no_reply_and_gives_no_facts(
     session: AsyncSession, llm: Plug
 ) -> None:  # A2
