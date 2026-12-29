@@ -30,6 +30,12 @@ _ARTICLE = re.compile(r"\b(?:guest[ -]?post|article|post|стать\w*|пост\
 _LINK = re.compile(r"\b(?:link|insertion|ссылк\w*|вставк\w*)\b", re.I)
 _MONTH = re.compile(r"\b(?:monthly|month|месяц\w*|мес)\b", re.I)
 _YEAR = re.compile(r"\b(?:yearly|year|annual(?:ly)?|год\w*)\b", re.I)
+_DURATION = re.compile(
+    r"\s*[-–—]?\s*(?:(?:рабочих|календарных|business|calendar)\s+)?"
+    r"(?:день|дня|дней|дн|сутки|суток|недел\w*|месяц\w*|мес|год|года|лет|"
+    r"days?|weeks?|months?|years?)\b",
+    re.I,
+)
 
 
 def _host_key(host: str) -> str:
@@ -39,6 +45,17 @@ def _host_key(host: str) -> str:
     except UnicodeError:
         logger.warning("Разбор цены: имя сайта не удалось привести к IDNA")
         return name
+
+
+def _without_durations(line: str) -> str:
+    """Заменяем числа срока пробелами, сохраняя позиции доменов и настоящих цен."""
+
+    def mask(number: re.Match[str]) -> str:
+        if _DURATION.match(line, number.end()):
+            return " " * len(number.group())
+        return number.group()
+
+    return money._NUMBER.sub(mask, line)
 
 
 def _price_first(line: str, sites: list[re.Match[str]]) -> bool:
@@ -80,8 +97,9 @@ def _priced_hosts(text: str) -> dict[str, list[str]]:
     """Продолжение прайса допустимо только после строки с единственным сайтом."""
     result: dict[str, list[str]] = {}
     active: str | None = None
-    for line in text.splitlines():
-        sites = list(_HOST.finditer(line))
+    for raw_line in text.splitlines():
+        sites = list(_HOST.finditer(raw_line))
+        line = _without_durations(raw_line)
         if not sites:
             if active is not None and _continues_price(line):
                 result.setdefault(active, []).append(line)

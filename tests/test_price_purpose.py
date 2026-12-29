@@ -53,6 +53,12 @@ async def _parse(
     ("text", "amount", "offers", "reason"),
     [
         (f"{details.DONOR} $150\nother.example $100", "100", (), "сайта"),
+        (f"{details.DONOR} 150 USD на 100 дней\nother.example $100", "100", (), "сайта"),
+        (f"{details.DONOR} $150 for 100 days\nother.example $100", "100", (), "сайта"),
+        (f"{details.DONOR} 150 на 100 дней\nother.example 100", "100", (), "сайта"),
+        (f"150 {details.DONOR} на 100 дней\n100 other.example", "100", (), "сайта"),
+        (f"{details.DONOR} $150 на 100 дн.\nother.example $100", "100", (), "сайта"),
+        (f"{details.DONOR} $150 на 100 недель\nother.example $100", "100", (), "сайта"),
         (f"$150 {details.DONOR}\n$100 other.example", "100", (), "сайта"),
         (f"150 {details.DONOR}\n100 other.example", "100", (), "сайта"),
         (f"$150 {details.DONOR} | $100 other.example", "100", (), "сайта"),
@@ -110,6 +116,7 @@ async def test_conflicting_price_waits_for_review(
     ("text", "reason"),
     [
         (f"{details.DONOR} $100\nother.example $150", "сайта"),
+        (f"{details.DONOR} $100 на 150 дней\nother.example $150", "сайта"),
         (f"$100 {details.DONOR}\n$150 other.example", "сайта"),
         (f"{details.DONOR} $150\nother.example $100", "сайта"),
         (f"{details.DONOR} $100, без пометки €150\nother.example $150", "валюта"),
@@ -152,6 +159,10 @@ async def test_conflicting_price_pair_waits_for_review(
     ("text", "grey"),
     [
         (f"{details.DONOR} $100", None),
+        (f"{details.DONOR} $100 на 100 дней\nother.example $150", None),
+        (f"{details.DONOR} 100 на 30 дней\nother.example 150", None),
+        (f"100 {details.DONOR} на 30 дней\n150 other.example", None),
+        (f"{details.DONOR} 30 days, price $100\nother.example $150", None),
         (f"$100 {details.DONOR}", None),
         (f"$100 {details.DONOR}\n$150 other.example", None),
         (f"$150 other.example | $100 {details.DONOR}", None),
