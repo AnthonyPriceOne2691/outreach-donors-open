@@ -189,6 +189,21 @@ def test_country_precedes_language_and_recognizes_titles() -> None:
     assert _prices([foreign], ("аудит", "германия")) == []
 
 
+def test_multiple_country_tags_preserve_service_order_until_lead_country_is_known() -> None:
+    entries = [US, DESIGN, DE, GENERAL]
+    tags = ("аудит", "de", "us")
+    assert _prices(entries, tags) == [US, DE, GENERAL]
+    situation = Situation(Label.ASKS_PRICE, tags=tags)
+    selected = facts.chosen(
+        entries,
+        move=moves.table().move(situation.label),
+        situation=situation,
+        language="ru",
+        country="de",
+    )
+    assert selected == [DE]
+
+
 def test_lead_country_takes_priority_over_model_country() -> None:
     situation = Situation(Label.ASKS_PRICE, tags=("аудит", "us"))
     selected = facts.chosen(

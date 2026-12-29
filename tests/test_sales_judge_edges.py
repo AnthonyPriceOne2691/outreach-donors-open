@@ -52,6 +52,24 @@ def test_discount_is_bound_to_its_own_percentage() -> None:
     assert judge_rules.foreign_numbers(draft, incoming=QUESTION, known=[link])
 
 
+@pytest.mark.parametrize(
+    "record",
+    [
+        "Рост трафика 15 % и скидка 10 %.",
+        "Скидка 10 % и рост трафика 15 %.",
+        "15 % роста и 10 % скидки.",
+        "10 % скидки и 15 % роста.",
+        "Traffic growth of 15% and a discount of 10%.",
+        "10% off and 15% growth.",
+    ],
+)
+def test_growth_cannot_authorize_a_discount(record: str) -> None:
+    reasons = judge_rules.foreign_numbers("Дадим 15 %.", incoming=QUESTION, known=[record])
+    assert len(reasons) == 1
+    assert reasons[0].startswith("скидка 15 % не из базы")
+    assert judge_rules.foreign_numbers("Дадим 10 %.", incoming="", known=[record]) == []
+
+
 async def test_discount_blocks_before_model(llm: Plug) -> None:
     model = llm(judge=[{"claims": [], "promises": [], "tone": {"ok": True, "problem": ""}}])
     verdict = await judge.verdict(check(f"Дадим 15 %. {INVITE}", letter=QUESTION))

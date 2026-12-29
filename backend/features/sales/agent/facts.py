@@ -178,19 +178,31 @@ def _local_prices(entries: Sequence[Fact], country: str, requested: set[str]) ->
     return local or general
 
 
+def _requested_services(entries: Sequence[Fact], tags: Sequence[str]) -> set[str]:
+    """Короткие метки услуг уточняем по базе, если нет однозначных меток."""
+    services = {tag for tag in tags if _country_tag(tag) is None}
+    if services:
+        return services
+    return {tag for entry in entries for tag in _service_tags(entry) if tag in tags}
+
+
+def _price_country(country: str | None, tags: Sequence[str], services: set[str]) -> str | None:
+    """При неизвестной стране лида учитываем одну однозначно названную страну."""
+    code = country_code(country or "")
+    if code is not None:
+        return code
+    mentioned = _countries([tag for tag in tags if tag not in services])
+    return next(iter(mentioned)) if len(mentioned) == 1 else None
+
+
 def _price_candidates(
     entries: list[Fact],
     tags: Sequence[str],
     country: str | None,
 ) -> list[Fact]:
     """Страна лида имеет приоритет. Совпадение страны не заменяет совпадение услуги."""
-    code = country_code(country or "")
-    services = {tag for tag in tags if _country_tag(tag) is None}
-    if not services:
-        services = {tag for entry in entries for tag in _service_tags(entry) if tag in tags}
-    mentioned = _countries([tag for tag in tags if tag not in services])
-    if code is None and len(mentioned) == 1:
-        code = next(iter(mentioned))
+    services = _requested_services(entries, tags)
+    code = _price_country(country, tags, services)
     matching = [
         entry for entry in entries if not tags or not services.isdisjoint(_service_tags(entry))
     ]

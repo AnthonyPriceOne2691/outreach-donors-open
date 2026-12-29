@@ -30,7 +30,7 @@ import re
 from collections.abc import Iterable
 from decimal import Decimal
 
-from backend.features.sales.agent import reading
+from backend.features.sales.agent import judge_cta, reading
 from backend.features.sales.agent.facts import Context
 from backend.features.sales.agent.moves import Cta
 
@@ -83,10 +83,13 @@ _QUESTION = re.compile(
 )
 
 
+_DISCOUNT_BOUNDARY = re.compile(r"[\d;,.!?%]|" + judge_cta.JOINS, re.I)
+
+
 def _discount_context(match: re.Match[str]) -> bool:
-    """Проверяем ближайшие слова, не перенося обещание через другое число."""
-    left = re.split(r"[\d;,.!?%]", match.string[: match.start()])[-1]
-    right = re.split(r"[\d;,.!?%]", match.string[match.end() :], maxsplit=1)[0]
+    """Союз разделяет показатели: рост и скидка имеют каждый свой процент."""
+    left = _DISCOUNT_BOUNDARY.split(match.string[: match.start()])[-1]
+    right = _DISCOUNT_BOUNDARY.split(match.string[match.end() :], maxsplit=1)[0]
     if _QUESTION.search(left) and not _DISCOUNT.search(right):
         return False
     return bool(_DISCOUNT.search(left[-64:]) or _DISCOUNT.search(right[:64]))
