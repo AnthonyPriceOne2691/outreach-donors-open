@@ -22,7 +22,9 @@ from backend.features.sales.segment_models import (
     SalesSegmentVerdictModel,
     Stage,
 )
+from backend.features.sales.segment_run import _judge_report
 from backend.features.sales.segment_spend import spend_rows
+from backend.features.sales.segment_window import JudgeTally
 from backend.features.serp.modes import SerpMode
 from backend.features.serp.protocol import SerpAnswer, SerpResult, SerpWatch
 from backend.shared import llm
@@ -51,6 +53,22 @@ from tests.test_sales_segment_run import (
 )
 
 __all__ = ["_network", "web"]
+
+
+def test_judge_report_accepts_base_tally_and_keeps_the_input_snapshot() -> None:
+    tally = JudgeTally(judged=1, tokens=1000, unsplit_tokens=1000, cut_off=1)
+    first = _judge_report(None, tally)
+    assert first["tokens"] == 1000
+    assert first["quote_retried"] == first["quote_retry_held"] == 0
+    before = {"tokens": 19_000, "judged": 19, "cut_off": 2, "quote_retried": 3}
+    snapshot = before.copy()
+    report = _judge_report(before, tally)
+    assert report["tokens"] == 20_000
+    assert report["judged"] == 20
+    assert report["cut_off"] == 3
+    assert report["quote_retried"] == 3
+    assert _judge_report(before, tally) == report
+    assert before == snapshot
 
 
 class CountedModel(Model):

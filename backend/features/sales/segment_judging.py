@@ -106,6 +106,7 @@ __all__ = [
     "PassTally",
     "Waiting",
     "cut",
+    "judge_report",
     "judge_run",
     "policy_of_run",
     "read_scope",
@@ -157,10 +158,12 @@ class PassTally(JudgeTally):
             "quote_retry_held": self.quote_retry_held,
         }
 
-    def accumulated(self, before: dict[str, Any]) -> dict[str, Any]:
-        """Счёт всех проходов от снимка на входе, причина остановки — текущего прохода."""
-        now = self.as_dict()
-        return {**now, **{key: int(before.get(key, 0)) + int(now[key]) for key in _SUMMED}}
+
+def judge_report(before: dict[str, Any] | None, tally: JudgeTally) -> dict[str, Any]:
+    """Счёт всех проходов от снимка на входе, причина остановки — текущего прохода."""
+    now = tally.as_dict()
+    earlier = before or {}
+    return {**now, **{key: int(earlier.get(key, 0)) + int(now.get(key, 0)) for key in _SUMMED}}
 
 
 def waiting_judge() -> ColumnElement[bool]:
@@ -183,7 +186,7 @@ class Waiting:
     def checkpoint(self) -> None:
         """Каждый раз прибавляем весь текущий проход к одному снимку прежних проходов."""
         if self.run is not None:
-            judge = self.tally.accumulated(self.before)
+            judge = judge_report(self.before, self.tally)
             self.run.report = {**(self.run.report or {}), "judge": judge}
 
     def take(self, site: Site, found: Landing) -> None:

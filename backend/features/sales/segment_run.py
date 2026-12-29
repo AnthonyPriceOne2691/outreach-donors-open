@@ -60,7 +60,7 @@ from backend.features.sales.segment_counts import counts as _counts
 from backend.features.sales.segment_counts import number as _number
 from backend.features.sales.segment_estimate import NO_SEGMENT
 from backend.features.sales.segment_judge import SegmentClient
-from backend.features.sales.segment_judging import JudgeTally, judge_run, unready
+from backend.features.sales.segment_judging import JudgeTally, judge_report, judge_run, unready
 from backend.features.sales.segment_leads import make_leads, put_off_waiting
 from backend.features.sales.segment_models import SalesSegmentRunModel, Stage
 from backend.features.sales.segment_progress import (
@@ -122,6 +122,10 @@ class RunDeps:
     #: Клиент для главных сайтов; пусто — судья судит по выдаче.
     home: httpx.AsyncClient | None
     verifier: EmailVerifier
+
+
+# Прежнее имя расчёта отчёта. Тот же расчёт применяется при сохранении вердиктов.
+_judge_report = judge_report
 
 
 def _cleaning(before: object, now: object) -> dict[str, Any]:
