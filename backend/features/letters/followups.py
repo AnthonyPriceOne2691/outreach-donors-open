@@ -54,19 +54,25 @@
 from __future__ import annotations
 
 import logging
-from dataclasses import dataclass, replace
+from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 
-from sqlalchemy import ColumnElement, func, select, update
+from sqlalchemy import ColumnElement, Update, func, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from backend.features.core import stages, window
-from backend.features.core.domain import MessageStatus, Stage
-from backend.features.core.models.domain import DomainModel
-from backend.features.core.models.outreach import CampaignModel, MessageModel
+from backend.features.core.domain import MessageStatus, ReplyKind, Stage, ThreadStatus
+from backend.features.core.models.outreach import (
+    CampaignModel,
+    MessageModel,
+    ReplyModel,
+    SenderModel,
+    ThreadModel,
+)
 from backend.features.core.stages import SALES_NOT_CONNECTED, SalesNotConnectedError
 from backend.features.letters import (
     compose,
+    followup_claim,
     followup_pace,
     followup_refusal,
     followup_window,
@@ -74,7 +80,7 @@ from backend.features.letters import (
     template,
     thread_first,
 )
-from backend.features.letters.building import attempt_of, followup_key, idempotency_key
+from backend.features.letters.building import followup_key, idempotency_key
 from backend.features.letters.followup_pace import POSTPONE
 from backend.features.letters.followup_report import PassReport
 from backend.features.letters.sending import (
@@ -86,52 +92,38 @@ from backend.features.letters.sending import (
 )
 from backend.features.letters.transport import ByStage, MaybeSentError, Transport
 from backend.features.outreach import followup_caps
-from backend.features.outreach.repository import followup_pending
 
 logger = logging.getLogger(__name__)
 
-
-class FollowupError(RuntimeError):
-    """Добивку отправить нельзя, и причина названа."""
-
-
-def _due(moment: datetime) -> tuple[ColumnElement[bool], ...]:
-    """Подошедшая добивка: письмо ждёт добивки (`followup_pending`), и срок наступил."""
-    return (*followup_pending(), MessageModel.next_action_at <= moment)
+_host = followup_claim._host
+FollowupError = followup_claim.FollowupError
+Claimed = followup_claim.Claimed
+_due = followup_claim.due
+_chained = followup_claim.chained
 
 
-def _chained(chained: tuple[Stage, ...]) -> ColumnElement[bool]:
-    """Письмо рассылки этапа, у которого есть цепочка (`chained`).
-
-    Подзапросом, а не соединением: захват блокирует строку письма, и
-    соединение заперло бы заодно строку рассылки — под всеми её письмами.
-    """
-    campaigns = select(CampaignModel.id).where(CampaignModel.stage.in_(chained))
-    return MessageModel.campaign_id.in_(campaigns)
+def _claim_due(pick: ColumnElement[int]) -> Update:
+    """Погасить срок выбранного письма одним запросом с подзапросом захвата."""
+    return update(MessageModel).where(MessageModel.id == pick).values(next_action_at=None)
 
 
-@dataclass(frozen=True, slots=True)
-class Claimed:
-    """Захваченная добивка: что слать, кому и от чьего имени."""
-
-    #: Письмо, после которого пришёл срок. Оно же — якорь треда.
-    previous_id: int
-    thread_id: int | None
-    campaign_id: int
-    domain_id: int
-    contact_id: int | None
-    sender_id: int | None
-    step: int
-    """Шаг, который предстоит отправить: у предыдущего письма плюс один."""
-    host: str
-    anchor: str | None
-    """Наш `Message-ID` первого письма — по нему добивка ложится в его ветку.
-    Пусто — у первого письма своего идентификатора нет (ушло до него)."""
-    attempt: int = 1
-    """Номер попытки цепочки — из ключа письма, после которого пришёл срок
-    (`building.attempt_of`). У того он свой от первого письма потока: каждая
-    добивка получает номер предыдущего письма, а первая — первого."""
-    previous_key: str = ""  # ключ письма, после которого пришёл срок: у продаж в нём контакт
+def _live_thread(claimed: Claimed) -> ColumnElement[bool]:
+    """После захвата ответ мог прийти с другого адреса в той же переписке."""
+    answered = select(ReplyModel.id).where(
+        ReplyModel.thread_id == ThreadModel.id,
+        ReplyModel.kind.in_((ReplyKind.HUMAN, ReplyKind.UNSUBSCRIBE)),
+        (ReplyModel.kind == ReplyKind.UNSUBSCRIBE)
+        | ReplyModel.id.not_in(claimed.prior_sales_answers),
+    )
+    return (
+        select(ThreadModel.id)
+        .where(
+            ThreadModel.id == claimed.thread_id,
+            ThreadModel.status == ThreadStatus.OPEN,
+            ~answered.exists(),
+        )
+        .exists()
+    )
 
 
 class Chain:
@@ -164,59 +156,7 @@ class Chain:
         """
         moment = self.moment()
         awake = () if self._rest is None else self._rest.free(moment)
-        pick = (
-            select(MessageModel.id)
-            .where(*_due(moment), self._take, *awake)
-            .order_by(MessageModel.next_action_at, MessageModel.id)  # равный срок — по номеру
-            .limit(1)
-            .with_for_update(skip_locked=True)
-            .scalar_subquery()
-        )
-        row = (
-            await self._session.execute(
-                update(MessageModel)
-                .where(MessageModel.id == pick)
-                .values(next_action_at=None)
-                .returning(
-                    MessageModel.id,
-                    MessageModel.thread_id,
-                    MessageModel.campaign_id,
-                    MessageModel.domain_id,
-                    MessageModel.contact_id,
-                    MessageModel.sender_id,
-                    MessageModel.step,
-                    MessageModel.internet_message_id,
-                    MessageModel.idempotency_key,
-                )
-            )
-        ).first()
-        if row is None:
-            return None
-
-        host = await self._host(row[3])
-        await followup_refusal.clear(self._session, row[1], row[6] + 1)  # новая попытка — без следа
-        anchor = await thread_first.anchor(self._session, row[1]) or row[7]
-        if anchor is None:
-            # Не отказ: напоминание без ветки лучше потерянного. Но и не
-            # молча — у донора оно ляжет отдельным письмом.
-            logger.warning(
-                "добивки: %s — у первого письма нет своего Message-ID, "
-                "добивка уйдёт без заголовков цепочки",
-                host,
-            )
-        return Claimed(
-            previous_id=row[0],
-            thread_id=row[1],
-            campaign_id=row[2],
-            domain_id=row[3],
-            contact_id=row[4],
-            sender_id=row[5],
-            step=row[6] + 1,
-            host=host,
-            anchor=anchor,
-            attempt=attempt_of(row[8]),
-            previous_key=row[8],
-        )
+        return await followup_claim.claim(self._session, moment, self._take, awake)
 
     async def unchained(self) -> int:
         """Сколько подошедших добивок ждут этапа без цепочки. Срок у них цел."""
@@ -258,7 +198,11 @@ class Chain:
         """
         await self._session.execute(
             update(MessageModel)
-            .where(MessageModel.id == claimed.previous_id)
+            .where(
+                MessageModel.id == claimed.previous_id,
+                MessageModel.thread_id == claimed.thread_id,
+                _live_thread(claimed),
+            )
             .values(next_action_at=self.moment() + delay)
         )
         await self._session.flush()
@@ -369,15 +313,21 @@ class Chain:
 
     async def day_wait(self, sender_id: int) -> timedelta | None:
         """Ящик выбрал суточный потолок добивок — сколько ждать до завтра; `None` — не выбрал."""
-        return await followup_caps.wait(self._session, sender_id, self.moment())
-
-    async def _host(self, domain_id: int) -> str:
-        host = await self._session.scalar(
-            select(DomainModel.host).where(DomainModel.id == domain_id)
-        )
-        if not host:
-            raise FollowupError(f"У домена №{domain_id} нет имени — добивку некому адресовать")
-        return str(host)
+        rule = self._rest.by_box.get(sender_id) if self._rest is not None else None
+        if rule is None:
+            # Отдельный вызов Chain без предварительной загрузки ящиков.
+            stage = await self._session.scalar(
+                select(SenderModel.stage).where(SenderModel.id == sender_id)
+            )
+            policy = (
+                stages.CURRENT
+                if stage is None
+                else await stages.mail_policy(self._session, stage, "Суточный лимит добивок")
+            )
+            cap = policy.followup_per_sender_per_day
+        else:
+            cap = rule.cap
+        return await followup_caps.wait(self._session, sender_id, self.moment(), cap=cap)
 
     async def stage_and_audience(self, campaign_id: int) -> tuple[Stage, str]:
         campaign = await self._session.get(CampaignModel, campaign_id)
@@ -388,6 +338,25 @@ class Chain:
 
 #: Сколько добивок проход откладывает сверх отданных почте: подошедшие все, но не без конца.
 DEFERRED = 1000
+
+
+async def _followup_policies(
+    session: AsyncSession,
+) -> tuple[dict[Stage, stages.MailPolicy], tuple[Stage, ...], bool]:
+    """Явный отказ сохраняет сроки. Сбой подключённого модуля требует отсрочки."""
+    broken = False
+    what = "Правила добивок"
+    policies: dict[Stage, stages.MailPolicy] = {}
+    for stage in template.CHAINED:
+        policies[stage] = await stages.mail_policy(session, stage, what)
+    if await stages.sales_connected(session):
+        try:
+            policies[Stage.SALES] = await stages.mail_policy(session, Stage.SALES, what)
+        except SalesNotConnectedError as exc:
+            broken = exc.__cause__ is not None
+            logger.warning("добивки: политика продаж недоступна — %s", exc)
+    sales = (Stage.SALES,) if Stage.SALES in policies or broken else ()
+    return policies, sales, broken
 
 
 async def send_due(
@@ -406,10 +375,9 @@ async def send_due(
     потолки ящика) в него не идут — до `deferred` за проход: 17.11.2026 добивки вне окна шли малыми
     порциями в минуту, и сторож назвал ящики молчащими. С ящика — не больше добивки за проход
     и пауза `gaps` после его последнего письма (по умолчанию — из настроек, `followup_pace.py`)."""
-    # Продажи — только подключённые: иначе срок их добивки цел и назван вслух.
-    sales = (Stage.SALES,) if await stages.sales_connected(session) else ()
-    found = gaps or followup_pace.gaps()
-    rest = await followup_pace.Rest.load(session, now or datetime.now(UTC), found)
+    policies, sales, broken = await _followup_policies(session)
+    moment = now or datetime.now(UTC)
+    rest = await followup_pace.Rest.load(session, moment, gaps, policies=policies)
     chain = Chain(session, now=now, extra=sales, rest=rest)
     postman = Sending(session, transport, now=now)
     report = PassReport()
@@ -421,6 +389,11 @@ async def send_due(
         # Срок погашен надёжно до вызова почты: упасть теперь можно
         # только в сторону «добивка не ушла», но не «ушла дважды».
         await session.commit()
+        if broken and (await chain.stage_and_audience(claimed.campaign_id))[0] is Stage.SALES:
+            await chain.restore(claimed, delay=POSTPONE)
+            await session.commit()
+            report.postponed += 1
+            continue
         await _deliver(session, chain, postman, claimed, report)
 
     report.resting, report.free_at = await chain.hold()
@@ -433,6 +406,27 @@ async def send_due(
             "добивки: %s подошли, срок не погашен — %s", report.waiting, SALES_NOT_CONNECTED
         )
     return report
+
+
+async def _prepare_followup(
+    session: AsyncSession, chain: Chain, claimed: Claimed
+) -> MessageModel | None:
+    """Подготовить добивку, пока переписка открыта и ответ не получен."""
+    letter = await chain.compose_letter(claimed)
+    if not await session.scalar(select(_live_thread(claimed))):
+        return None
+    message = await chain.materialize(claimed, letter)
+    await session.commit()
+    # Пока готовили и фиксировали шаг, другая сессия могла завершить переписку.
+    if await session.scalar(select(_live_thread(claimed))):
+        return message
+    await session.execute(
+        update(MessageModel)
+        .where(MessageModel.id == message.id, MessageModel.status == MessageStatus.QUEUED)
+        .values(status=MessageStatus.STOPPED)
+    )
+    await session.commit()
+    return None
 
 
 async def _deliver(
@@ -449,8 +443,11 @@ async def _deliver(
         return
     try:
         # Текст продаж собирается внутри: не подключены или цепочка неполна — срок вернётся.
-        message = await chain.materialize(claimed, await chain.compose_letter(claimed))
-        await session.commit()
+        prepared = await _prepare_followup(session, chain, claimed)
+        if prepared is None:
+            report.stopped += 1
+            return
+        message = prepared
         await postman.send(message.id, from_sender_id=claimed.sender_id, in_reply_to=claimed.anchor)
     except SuppressedError as exc:
         # Донор попросил не писать между первым письмом и сроком добивки.
@@ -491,9 +488,8 @@ async def _deliver(
         await session.commit()
         report.postponed += 1
         logger.warning("добивки: %s — отложена (%s)", claimed.host, exc)
-        return
-
-    await session.commit()
-    chain.rested(claimed, message.id)
-    report.sent += 1
-    logger.info("добивки: %s — ушёл шаг %s", claimed.host, claimed.step)
+    else:
+        await session.commit()
+        chain.rested(claimed, message.id)
+        report.sent += 1
+        logger.info("добивки: %s — ушёл шаг %s", claimed.host, claimed.step)

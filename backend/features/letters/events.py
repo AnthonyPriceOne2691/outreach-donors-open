@@ -80,10 +80,10 @@ from backend.features.core import stages
 from backend.features.core.domain import MessageStatus, Stage, SuppressionReason
 from backend.features.core.models.donor import ContactModel
 from backend.features.core.models.ops import SuppressionModel
-from backend.features.core.models.outreach import CampaignModel, MessageModel
+from backend.features.core.models.outreach import CampaignModel, MessageModel, SenderModel
 from backend.features.letters import deferrals, optout, unknown_outcome
 from backend.features.letters.delivery_trouble import Trouble, reason_of
-from backend.features.outreach import health
+from backend.features.outreach import domain_set, health
 from backend.features.outreach.autopause import AutoPause
 
 logger = logging.getLogger(__name__)
@@ -157,6 +157,8 @@ class EventReport:
     resolved: int = 0
     #: Ящики, вставшие на паузу сами: о каждой — тревога после фиксации (`autopause.tell`).
     pauses: list[AutoPause] = field(default_factory=list)
+    #: Только сопоставленные события для учёта после фиксации базы.
+    domain_events: dict[str, list[DeliveryEvent]] = field(default_factory=dict, repr=False)
 
     @property
     def paused_domains(self) -> list[str]:
@@ -209,6 +211,15 @@ async def _listen(
     уже откладывалось, нового мягкого сигнала не даёт: отсрочку у письма пишут после журнала."""
     if message.sender_id is None:
         return
+    sender = await session.get(SenderModel, message.sender_id)
+    if sender is not None and (
+        event.kind in BOUNCE_EVENTS or event.kind in {"deferred", "spamreport"}
+    ):
+        domain = domain_set.normalize(sender.domain)
+        if domain:
+            report.domain_events.setdefault(domain, []).append(event)
+        else:
+            logger.warning("Не определён домен отправителя №%s для учёта отказов", sender.id)
     repeat = message.deferred_since is not None
     paused = await health.listen(session, message.sender_id, event, moment, repeat=repeat)
     if paused is not None:

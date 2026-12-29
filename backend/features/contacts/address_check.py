@@ -247,13 +247,15 @@ class Checker:
         """Исход по каждому адресу пачки. Запросы к Hunter идут разом, отметки и расход
         пишутся после них по одному и фиксируются: вердикт пачки не теряется."""
         moment = self._now or datetime.now(UTC)
+        # Один номер занимает одно место в лимите. Приоритет задаёт первое появление.
+        unique_ids = list(dict.fromkeys(contact_ids))
         rows = await self._session.scalars(
-            select(ContactModel).where(ContactModel.id.in_(list(contact_ids)))
+            select(ContactModel).where(ContactModel.id.in_(unique_ids))
         )
         contacts = {contact.id: contact for contact in rows}
         done: dict[int, Checked] = {}
         asking: list[ContactModel] = []
-        for contact_id in contact_ids:
+        for contact_id in unique_ids:
             contact = contacts.get(contact_id)
             known = Kind.HELD if contact is None else kind_of(contact, moment)
             if contact is not None and known is None:

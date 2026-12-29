@@ -19,6 +19,7 @@
 
 from __future__ import annotations
 
+from collections import Counter
 from collections.abc import Sequence
 from dataclasses import dataclass
 from typing import Any, cast
@@ -72,6 +73,13 @@ async def candidates(session: AsyncSession) -> list[Relabel]:
         if verdict.kind is ReplyKind.AUTO_REPLY and verdict.rule is not None:
             found.append(Relabel(reply.id, stage, verdict.rule, reply.subject or ""))
     return found
+
+
+async def counts(session: AsyncSession) -> Counter[tuple[str, str]]:
+    """Посчитать кандидатов по этапу и правилу без записи и без данных отдельных писем."""
+    with session.no_autoflush:
+        found = await candidates(session)
+    return Counter((item.stage.value, item.rule) for item in found)
 
 
 async def apply(session: AsyncSession, found: Sequence[Relabel]) -> int:
