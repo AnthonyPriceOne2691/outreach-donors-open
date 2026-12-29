@@ -120,7 +120,13 @@ def _sends(n: Numbers) -> str:
 
 
 def _expense_rows(report: WeeklyReport) -> Iterator[tuple[str, Expense]]:
-    """Недельный итог и его части по Москве в календарном порядке."""
+    """Расход на разбор ответов за неделю и по месяцам в календарном порядке.
+
+    Без разборов и токенов достаточно строки отправок с письмами по шагам.
+    Экран, сообщение и CSV используют одно правило показа расхода.
+    """
+    if not report.expense.reply_calls and not report.expense.reply_tokens:
+        return
     yield "неделю", report.expense
     for month, expense in sorted(report.expense_by_month.items()):
         yield f"{month:%m.%Y}", expense
