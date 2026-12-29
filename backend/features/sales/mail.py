@@ -93,6 +93,7 @@ from backend.features.sales import (
     accept_all,
     autosend,
     chain,
+    company_hold,
     connection,
     followup_texts,
     handoff,
@@ -157,6 +158,7 @@ async def _dialog(session: AsyncSession, where: ColumnElement[bool]) -> Linked |
             .join(SalesLeadModel, SalesLeadModel.id == SalesThreadModel.lead_id)
             .join(DomainModel, DomainModel.id == SalesLeadModel.domain_id)
             .where(where)
+            .execution_options(populate_existing=True)
         )
     ).first()
     return None if found is None else Linked(*found._tuple())
@@ -278,7 +280,10 @@ async def stopped_by(
     reason = await session.scalar(
         select(SuppressionModel.reason)
         .where(
-            or_(SuppressionModel.domain_id == lead.domain_id, SuppressionModel.email == email),
+            or_(
+                SuppressionModel.domain_id == lead.domain_id,
+                func.lower(SuppressionModel.email) == email.strip().lower(),
+            ),
             holds_sales(now or datetime.now(UTC)),
         )
         .limit(1)
@@ -350,7 +355,7 @@ async def check(session: AsyncSession, message: MessageModel) -> None:
         raise LeadMissingError(f"{what}: у письма продаж нет лида — письмо стоит убрать из очереди")
     await _writable(session, dialog, what)
     await _colleague_writable(session, message, dialog, what)
-    if (refused := _chain_refused(dialog, message, what)) is not None:
+    if (refused := await _chain_refused(session, dialog, message, what)) is not None:
         raise refused
     shut = await accept_all.closed_for(session, [dialog.lead] if message.step == FIRST_STEP else [])
     if message.step == FIRST_STEP and (why := _first_problem(dialog, message, shut)) is not None:
@@ -362,15 +367,28 @@ async def check(session: AsyncSession, message: MessageModel) -> None:
         raise _text_refused(message, what, problem)
 
 
-def _chain_refused(dialog: Linked, message: MessageModel, what: str) -> SendError | None:
-    """Почему письмо цепочки не уходит, кому бы ни шло, — отказом; `None` — уходит. Лид в «кому
-    не пишем» (`not_writing.py`, решение владельца 13.10) — как стоп-лист: цепочка кончается.
-    Ответ в переписке — не письмо цепочки; первое письмо `check` судит ещё `_first_problem`."""
+async def _chain_refused(
+    session: AsyncSession, dialog: Linked, message: MessageModel, what: str
+) -> SendError | None:
+    """Первое письмо и добивка идут только прежнему адресату своей гипотезы.
+
+    Ключ добивки наследует адрес первого письма. Вердикт прежнего адреса нельзя
+    переносить на новый, даже если время правки лида не изменилось. Держателя
+    компании определяет то же правило, что при очистке. Ответы идут отдельно.
+    """
     if message.step >= ANSWER_STEP:
         return None
-    off = excluded(dialog.lead.email, dialog.host)
+    lead = dialog.lead
+    off = excluded(lead.email, dialog.host)
     if off is not None:
         return NotWritingError(f"{what}: {off} — письма продаж этому лиду не уходят")
+    if message.idempotency_key != letter.key(dialog.host, lead.email, message.step):
+        return LeadStoppedError(
+            f"{what}: адрес лида изменился после сборки цепочки — проверьте новый адрес"
+        )
+    holder = (await company_hold.holders(session, [lead.domain_id])).get(lead.domain_id)
+    if holder is not None and holder.hypothesis_id != lead.hypothesis_id:
+        return LeadStoppedError(f"{what}: {holder.words}")
     return None
 
 
