@@ -9,9 +9,10 @@
 для одного лида. Модель не зовётся.
 
 **Какой адрес годится — правило приёма** (`redirect.sort_out`): не отправитель (мёртвый ящик),
-не робот, не наш, не уже известный (лиды той же компании), годный по форме. Адрес компании
-лида (`mail.of_company`: сайт компании или домен адреса лида) — новый лид, первый из названных:
-«пишите на X» называет одного. Адрес на чужом домене — человеку словами: частный ящик бывшего
+не робот, не наш, годный по форме. Единственный новый адрес компании (`mail.of_company`)
+проходит очистку. Несколько адресов, известный лид или отписка требуют решения человека.
+Известный адрес сохраняем до выбора, чтобы его не заменил адрес из подвала письма.
+Адрес на чужом домене — человеку словами: частный ящик бывшего
 сотрудника — не адрес компании, и писать туда без человека нельзя (то же правило у доноров).
 Бесплатная почта — тоже не домен компании, даже если на ней сам лид (решение владельца 13.10):
 лид с gmail называет другой адрес на gmail — частный ящик, его заводит человек.
@@ -24,11 +25,14 @@
 from __future__ import annotations
 
 from collections.abc import Awaitable, Callable
+from datetime import UTC, datetime
 
-from sqlalchemy import select
+from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from backend.features.contacts.extract import EMAIL_RE
+from backend.features.core.domain import SuppressionReason
+from backend.features.core.models.ops import SuppressionModel
 from backend.features.core.models.outreach import ReplyModel, SenderModel
 from backend.features.replies import phrases, redirect
 from backend.features.replies.quoting import written_by_hand
@@ -36,6 +40,7 @@ from backend.features.sales.mail import Linked, linked, of_company
 from backend.features.sales.models import SalesLeadModel
 from backend.features.sales.referral import Referred
 from backend.features.sales.reply_routes import Decision, Route
+from backend.features.sales.suppressions import holds_sales
 
 #: Вид в снимке ответа: ответ разобран — повтор задачи его не берёт (`replies._not_ours`).
 KIND = "dead_mailbox"
@@ -64,33 +69,80 @@ async def colleague(
     if dialog is None:
         return Decision(Route.MANUAL, True, f"{DEAD}: у диалога нет лида продаж"), None
     found = await _usable(session, reply, body, dialog)
-    company = [address for address in found if of_company(address, dialog)]
-    if company:
-        referred = await refer(company[0], None)
-        said = f"{DEAD} — автоответ назвал {company[0]}: {referred.words}"
-        return Decision(Route.REFERRAL, referred.waits, said), referred.ready
     if found:
+        return await _choose(session, dialog, found, refer)
+    return Decision(Route.MANUAL, False, f"{DEAD} — другого адреса автоответ не назвал"), None
+
+
+async def _choose(
+    session: AsyncSession, dialog: Linked, found: tuple[str, ...], refer: Refer
+) -> tuple[Decision, tuple[int, int] | None]:
+    """Адрес из подвала не заменяет известного коллегу даже на другом домене."""
+    notes = await _restrictions(session, dialog, found)
+    company = [address for address in found if of_company(address, dialog)]
+    if len(company) > 1:
+        notes.insert(0, "названо несколько адресов компании")
+    if notes:
+        addresses = ", ".join(found)
+        why = "; ".join(notes)
+        said = f"{DEAD} — {addresses}: {why}; решает человек"
+        return Decision(Route.MANUAL, True, said), None
+    if not company:
         where = ", ".join(found)
         said = f"{DEAD} — автоответ называет адрес на чужом домене {where}: лида заводит человек"
         return Decision(Route.MANUAL, True, said), None
-    return Decision(Route.MANUAL, False, f"{DEAD} — другого адреса автоответ не назвал"), None
+    [address] = company
+    referred = await refer(address, None)
+    said = f"{DEAD} — автоответ назвал {address}: {referred.words}"
+    return Decision(Route.REFERRAL, referred.waits, said), referred.ready
+
+
+async def _restrictions(session: AsyncSession, dialog: Linked, found: tuple[str, ...]) -> list[str]:
+    """Проверяем названные адреса во всех гипотезах до создания лида."""
+    email = func.lower(SalesLeadModel.email)
+    rows = await session.execute(
+        select(email, SalesLeadModel.hypothesis_id).where(email.in_(found))
+    )
+    known: dict[str, set[int]] = {}
+    for address, hypothesis in rows.tuples():
+        known.setdefault(address, set()).add(hypothesis)
+    unsubscribed = await _unsubscribed(session, found)
+    notes: list[str] = []
+    for address in found:
+        if address in known:
+            other = known[address] - {dialog.lead.hypothesis_id}
+            where = " другой гипотезы" if other else ""
+            notes.append(f"{address} — уже лид{where}")
+        if address in unsubscribed:
+            notes.append(f"{address} — отписался, писать нельзя")
+    return notes
+
+
+async def _unsubscribed(session: AsyncSession, found: tuple[str, ...]) -> set[str]:
+    """Учитываем действующие отписки независимо от направления рассылки."""
+    email = func.lower(SuppressionModel.email)
+    rows = await session.scalars(
+        select(email).where(
+            email.in_(found),
+            SuppressionModel.reason == SuppressionReason.UNSUBSCRIBED,
+            holds_sales(datetime.now(UTC)),
+        )
+    )
+    return set(rows)
 
 
 async def _usable(
     session: AsyncSession, reply: ReplyModel, body: str, dialog: Linked
 ) -> tuple[str, ...]:
-    """Названные адреса, годные в лиды (`redirect.sort_out`): не мёртвый ящик, не робот, не наш,
-    не лид той же компании, годный по форме — по порядку в письме."""
+    """Общий фильтр убирает служебные адреса. Известных коллег проверяем после него."""
     named = tuple(dict.fromkeys(found.strip(".").lower() for found in EMAIL_RE.findall(body)))
     ours = await session.scalars(select(SenderModel.domain).distinct())
-    known = await session.scalars(
-        select(SalesLeadModel.email).where(SalesLeadModel.domain_id == dialog.lead.domain_id)
-    )
     found = redirect.sort_out(
         named,
         sender=reply.from_email or "",
         host=dialog.host,
         ours=ours.all(),
-        known=[email.lower() for email in known.all()],
+        known=[dialog.lead.email.lower()],
     )
-    return (*found.added, *found.elsewhere)
+    allowed = set(found.added) | set(found.elsewhere)
+    return tuple(address for address in named if address in allowed)

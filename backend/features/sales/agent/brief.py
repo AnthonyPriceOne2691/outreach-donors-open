@@ -36,6 +36,7 @@ from __future__ import annotations
 from collections.abc import Sequence
 from typing import Any
 
+from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from backend.config import sales as sales_cfg
@@ -46,6 +47,7 @@ from backend.features.sales import kb
 from backend.features.sales import sender as sales_sender
 from backend.features.sales.agent import facts, judge, moves, reading, safety, situation
 from backend.features.sales.agent.situation import Label, Situation
+from backend.features.sales.models import SalesLeadModel, SalesThreadModel
 
 #: Почему ответ не нужен — словами для человека.
 _SILENT_WHY = {
@@ -120,12 +122,22 @@ def _handed(found: Situation, meta: dict[str, Any]) -> Skip | None:
     return Skip(SkipKind.NO_REPLY, moves.LEAD_SKIP)
 
 
+async def _lead_country(session: AsyncSession, thread_id: int) -> str | None:
+    """Страна лида конкретного диалога, независимо от языка переписки."""
+    return await session.scalar(
+        select(SalesLeadModel.country)
+        .join(SalesThreadModel, SalesThreadModel.lead_id == SalesLeadModel.id)
+        .where(SalesThreadModel.thread_id == thread_id)
+    )
+
+
 def _answered(
     entries: Sequence[kb.Fact],
     found: Situation,
     *,
     language: str,
     sender: sales_sender.Sender,
+    country: str | None,
     conversation: Conversation,
     meta: dict[str, Any],
     sign_as: str,
@@ -139,12 +151,15 @@ def _answered(
         language=language,
         sender=sender,
         deferred=_deferred(conversation.turns),
+        country=country,
     )
     meta |= {
         "move": move.name,
         "lead": move.lead,
         "cta": selected.cta.value if selected.cta else None,
         "kb_ids": list(selected.kb_ids),
+        # После удаления записи менеджеру всё ещё нужно её название при отправке.
+        "kb_titles": {str(item.id): item.title for item in entries if item.id in selected.kb_ids},
     }
     if selected.no_cta_link and move.no_link_lead:
         # Ответить и позвать нечем, а лид спросил: письма нет, лида передают телемаркетологу тем
@@ -188,6 +203,7 @@ async def brief(session: AsyncSession, conversation: Conversation) -> Brief:
         found,
         language=language,
         sender=sender,
+        country=await _lead_country(session, conversation.thread_id),
         conversation=conversation,
         meta=meta,
         sign_as=sign_as,

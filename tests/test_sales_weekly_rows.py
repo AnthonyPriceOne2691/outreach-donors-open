@@ -12,6 +12,7 @@ from datetime import date, datetime
 from typing import Any
 from zoneinfo import ZoneInfo
 
+from backend.features.core import usage
 from backend.features.core.domain import MessageStatus, ReplyKind, SenderStatus, Stage
 from backend.features.core.models.domain import DomainModel
 from backend.features.core.models.outreach import (
@@ -21,6 +22,7 @@ from backend.features.core.models.outreach import (
     SenderModel,
     SendingDomainModel,
 )
+from backend.features.sales import weekly, weekly_counts, weekly_text
 from backend.features.sales.models import (
     LeadSource,
     LeadStatus,
@@ -196,3 +198,40 @@ class WeekRows:
     ) -> None:
         self.session.add(SenderHealthModel(sender_id=box.id, kind=kind, at=at, detail=detail))
         await self.session.flush()
+
+
+async def test_weekly_expense_requires_reply_usage(session: AsyncSession) -> None:
+    """Письмо видно в отправках, расход появляется после разбора ответа."""
+    rows = WeekRows(session)
+    hypothesis = await rows.hypothesis("Проверка расхода недели")
+    lead = await rows.lead(hypothesis, "lead@weekly-cost.example.test", at=msk(2))
+    await rows.letter(lead, step=0, status=MessageStatus.DELIVERED, at=msk(3))
+
+    report = await weekly.build(session, WEEK, now=BUILT)
+    assert report.expense == weekly_counts.Expense(letters=1)
+    sent = (
+        "лиды первого письма недели: отправлено — 1; "
+        "писем по шагам цепочки: 1-е — 1, 2-е — 0, 3-е — 0"
+    )
+    assert weekly_text.sections(report, fold=True)[1].lines == [sent]
+    message = weekly_text.message(report)
+    assert f"2. Отправки: {sent}\n3. Доставляемость:" in message
+    assert "Расход за" not in message
+    table = weekly_text.to_csv(report).decode("utf-8-sig").splitlines()
+    assert "отправки;Всего;писем, 1-й шаг;1" in table
+    assert not any(line.startswith("расход;") for line in table)
+
+    parsed = usage.model_row(session, operation="sales_reply_kind", tokens=17)
+    parsed.created_at = msk(4)
+    await session.flush()
+    report = await weekly.build(session, WEEK, now=BUILT)
+    assert report.expense == weekly_counts.Expense(1, 1, 17)
+    cost = "Расход за неделю — писем 1, разборов ответов 1, токенов 17"
+    assert weekly_text.sections(report, fold=True)[1].lines == [sent, cost]
+    assert weekly_text.message(report).count(cost) == 1
+    table = weekly_text.to_csv(report).decode("utf-8-sig").splitlines()
+    assert [line for line in table if line.startswith("расход;")] == [
+        "расход;Всего;писем за неделю;1",
+        "расход;Всего;разборов ответов за неделю;1",
+        "расход;Всего;токенов за неделю;17",
+    ]
