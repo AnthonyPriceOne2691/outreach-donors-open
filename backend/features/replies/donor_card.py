@@ -109,9 +109,7 @@ class DonorCardWrites:
             return False
         return put_answer(domain, donor, answer=answer, reply_id=reply_id, at=at)
 
-    async def _locked_card(
-        self, domain_id: int
-    ) -> tuple[DomainModel | None, DonorModel | None]:
+    async def _locked_card(self, domain_id: int) -> tuple[DomainModel | None, DonorModel | None]:
         """Оба пути захватывают сначала домен, затем донора до конца транзакции.
 
         У ожидавшего исполнителя обе записи могли остаться в кэше сессии.
@@ -119,7 +117,8 @@ class DonorCardWrites:
         При таймауте ошибку получает вызывающий для отката всей транзакции.
         """
         session = self._session
-        previous = await session.scalar(select(func.current_setting("lock_timeout")))
+        setting = await session.execute(select(func.current_setting("lock_timeout")))
+        previous: str = setting.scalar_one()
         limit = f"{LOCK_WAIT_MS}ms"
         if previous.endswith("ms") and 0 < int(previous[:-2]) < LOCK_WAIT_MS:
             limit = previous

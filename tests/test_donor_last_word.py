@@ -76,7 +76,8 @@ async def _assert_newest(session: AsyncSession, domain_id: int, reply_id: int) -
     assert donor.last_price_reply_id == reply_id
     assert donor.last_price_source == PriceSource.REPLY.value
     assert donor.last_offers == []
-    assert donor.last_price_note is None and donor.last_price_by is None
+    assert donor.last_price_note is None
+    assert donor.last_price_by is None
 
 
 @pytest.mark.parametrize("first", [0, 1])
@@ -84,30 +85,30 @@ async def test_two_parsers_keep_the_newer_price_and_details(first: int) -> None:
     """Первый фиксирует запись только после подтверждения ожидания в PostgreSQL."""
     found = (OLD, FULL)
     second = 1 - first
-    async with committed_sessions() as factory:
-        async with factory() as one, factory() as two:
-            domain_id, ids = await _seed(one)
-            cached_domain = await two.get(DomainModel, domain_id)
-            cached_donor = await _donor(two)
-            assert cached_domain is not None and cached_domain.seller_answer is None
-            assert cached_donor.last_price is None
-            owner = await one.scalar(select(func.pg_backend_pid()))
-            waiter = await two.scalar(select(func.pg_backend_pid()))
-            assert owner != waiter
-            initial = await _parse(one, ids[first], found[first])
-            assert initial.stored_price
-            await one.flush()
-            async with asyncio.timeout(8), asyncio.TaskGroup() as group:
-                pending = group.create_task(_parse(two, ids[second], found[second]))
-                while owner not in (await one.scalar(select(func.pg_blocking_pids(waiter)))):
-                    assert not pending.done(), "Второй разбор прошёл без ожидания строки"
-                    await asyncio.sleep(0.01)
-                await one.commit()
-            assert pending.result().stored_price is (second == 1)
-            assert cached_domain.seller_answer_reply_id == ids[1]
-            assert cached_donor.last_price == Decimal("150")
-            await two.commit()
-            await _assert_newest(one, domain_id, ids[1])
+    async with committed_sessions() as factory, factory() as one, factory() as two:
+        domain_id, ids = await _seed(one)
+        cached_domain = await two.get(DomainModel, domain_id)
+        cached_donor = await _donor(two)
+        assert cached_domain is not None
+        assert cached_domain.seller_answer is None
+        assert cached_donor.last_price is None
+        owner = await one.scalar(select(func.pg_backend_pid()))
+        waiter = await two.scalar(select(func.pg_backend_pid()))
+        assert owner != waiter
+        initial = await _parse(one, ids[first], found[first])
+        assert initial.stored_price
+        await one.flush()
+        async with asyncio.timeout(8), asyncio.TaskGroup() as group:
+            pending = group.create_task(_parse(two, ids[second], found[second]))
+            while owner not in (await one.scalar(select(func.pg_blocking_pids(waiter)))):
+                assert not pending.done(), "Второй разбор прошёл без ожидания строки"
+                await asyncio.sleep(0.01)
+            await one.commit()
+        assert pending.result().stored_price is (second == 1)
+        assert cached_domain.seller_answer_reply_id == ids[1]
+        assert cached_donor.last_price == Decimal("150")
+        await two.commit()
+        await _assert_newest(one, domain_id, ids[1])
 
 
 @pytest.mark.parametrize("order", list(permutations((1, 2, 3))))
@@ -182,32 +183,31 @@ async def test_message_without_thread_only_counts_for_donors(
 
 @pytest.mark.parametrize("lock_domain", [True, False])
 async def test_wait_for_each_row_is_bounded(lock_domain: bool) -> None:
-    async with committed_sessions() as factory:
-        async with factory() as holder, factory() as writer:
-            domain_id, _ = await _seed(holder)
-            if lock_domain:
-                row = select(DomainModel.id).where(DomainModel.id == domain_id)
-            else:
-                row = select(DonorModel.id).where(DonorModel.domain_id == domain_id)
-            assert await holder.scalar(row.with_for_update()) is not None
-            await writer.execute(select(func.set_config("lock_timeout", "0", True)))
-            repo = ReplyRepository(writer)
-            async with asyncio.timeout(6):
-                with pytest.raises(DBAPIError) as error:
-                    await repo.record_seller_answer(
-                        domain_id=domain_id, answer="declines", reply_id=None, at=DAY
-                    )
-            assert getattr(error.value.orig, "sqlstate", None) == "55P03"
-            await writer.rollback()
-            await holder.rollback()
+    async with committed_sessions() as factory, factory() as holder, factory() as writer:
+        domain_id, _ = await _seed(holder)
+        if lock_domain:
+            row = select(DomainModel.id).where(DomainModel.id == domain_id)
+        else:
+            row = select(DonorModel.id).where(DonorModel.domain_id == domain_id)
+        assert await holder.scalar(row.with_for_update()) is not None
+        await writer.execute(select(func.set_config("lock_timeout", "0", True)))
+        repo = ReplyRepository(writer)
+        async with asyncio.timeout(6):
+            with pytest.raises(DBAPIError) as error:
+                await repo.record_seller_answer(
+                    domain_id=domain_id, answer="declines", reply_id=None, at=DAY
+                )
+        assert getattr(error.value.orig, "sqlstate", None) == "55P03"
+        await writer.rollback()
+        await holder.rollback()
 
 
-@pytest.mark.parametrize("timeout", ["100ms", "1s", "9s"])
-async def test_lock_timeout_is_restored(session: AsyncSession, timeout: str) -> None:
+@pytest.mark.parametrize("original", ["100ms", "1s", "9s"])
+async def test_lock_timeout_is_restored(session: AsyncSession, original: str) -> None:
     thread = await _thread(session)
-    await session.execute(select(func.set_config("lock_timeout", timeout, True)))
+    await session.execute(select(func.set_config("lock_timeout", original, True)))
     await _answer(session, thread, 1, OLD)
-    assert await session.scalar(select(func.current_setting("lock_timeout"))) == timeout
+    assert await session.scalar(select(func.current_setting("lock_timeout"))) == original
 
 
 async def test_missing_domain_has_no_card(session: AsyncSession) -> None:
