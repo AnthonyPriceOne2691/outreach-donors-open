@@ -118,14 +118,12 @@ class _Day:
         )
         return None if spot is None else spot.sender.id
 
-    def first_times(
-        self, supply: int, rests: dict[int, datetime]
-    ) -> dict[int, list[datetime]]:
+    def first_times(self, supply: int, rests: dict[int, datetime]) -> dict[int, list[datetime]]:
         """По одной полной паузе на письмо, как у дневного плана."""
         start, end = self.span.start, self.span.end
         if start is None or end is None or not supply:
             return {}
-        gap = autosend.pace().gap
+        pace = autosend.pace()
         ready = {
             box.id: max(start, rests.get(box.id, start))
             for box in self.every
@@ -135,7 +133,7 @@ class _Day:
         result: defaultdict[int, list[datetime]] = defaultdict(list)
         while ready and supply:
             at = min(ready.values())
-            if at + gap > end:
+            if forecast_plan._per_box(pace, capacity.Span(at, end)) == 0:
                 break
             free = {box for box, when in ready.items() if when <= at}
             chosen = self.choose(at, free, used)
@@ -145,7 +143,7 @@ class _Day:
                 continue
             result[chosen].append(at)
             used[chosen] += 1
-            ready[chosen] = at + gap
+            ready[chosen] = at + pace.gap
             supply -= 1
         return dict(result)
 
@@ -162,7 +160,8 @@ async def _history(session: AsyncSession, stage: Stage) -> dict[int, datetime]:
 
 
 def _arrivals(
-    review: due_review.DueReview, stage: Stage
+    review: due_review.DueReview,
+    stage: Stage,
 ) -> dict[int, list[tuple[datetime, int]]]:
     arrivals: defaultdict[int, list[tuple[datetime, int]]] = defaultdict(list)
     for row in review.rows:
@@ -267,10 +266,8 @@ async def restart_plan(session: AsyncSession, stage: Stage, *, start: date) -> R
         )
         today = day.today()
         queue = await queue_review.queue_review(session, now=now)
-        supply = sum(
-            row.stage is stage and row.reason in (queue_review.Reason.READY, queue_review.Reason.WINDOW)
-            for row in queue.rows
-        )
+        eligible = (queue_review.Reason.READY, queue_review.Reason.WINDOW)
+        supply = sum(row.stage is stage and row.reason in eligible for row in queue.rows)
         first = day.first_times(supply, await autosend.rests(session, stage, now))
         # Включаем и те сроки, которые наступят позднее в пределах первых суток.
         due = await due_review.due_review(session, now=tomorrow - timedelta(microseconds=1))

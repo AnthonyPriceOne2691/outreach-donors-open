@@ -8,6 +8,7 @@ import pytest
 from backend.config import outreach as cfg
 from backend.features.core.domain import MessageStatus, SenderStatus, Stage
 from backend.features.core.models.outreach import MessageModel, SenderModel, SendingDomainModel
+from backend.features.letters import queue_review
 from backend.features.letters.restart_plan import RestartPlan, restart_plan
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -69,9 +70,14 @@ async def test_twelve_boxes_by_hand(session: AsyncSession, filled_legal: None) -
     Из двух полных только первый молчал с начала 16 декабря.
     """
     letters = await _letters(session, 84, 12)
+    assert len(letters) == 84
     boxes = list(await session.scalars(select(SenderModel).order_by(SenderModel.id)))
     assert len(boxes) == 12
     for i, box in enumerate(boxes):
+        box.stage = STAGE
+        box.enabled = True
+        box.status = SenderStatus.FREE
+        box.daily_cap = 20
         box.warmup_started_at = START - timedelta(days=60)
         box.warmup_first_sent_at = START - timedelta(days=30)
         if i < 2:
@@ -89,9 +95,16 @@ async def test_twelve_boxes_by_hand(session: AsyncSession, filled_legal: None) -
     _sent(letters[1], boxes[5], boundary)
     _sent(letters[2], boxes[6], boundary - timedelta(days=1))
     _sent(letters[3], boxes[8], boundary - timedelta(days=1))
+    await session.flush()
+    midnight = START.replace(hour=0)
+    review = await queue_review.queue_review(session, now=midnight)
+    assert review.total == 80
+    assert review.counts[queue_review.Audience.DONORS] == {queue_review.Reason.READY: 80}
     result = await _plan(session, START.date())
     assert result.start == datetime(2026, 12, 29, tzinfo=UTC)
     assert [row.sender_id for row in result.boxes] == [box.id for box in boxes[:10]]
+    assert [row.allowance for row in result.boxes[:6]] == [5, 5, 15, 15, 20, 20]
+    assert [row.sent for row in result.boxes] == [0] * 10
     assert [row.first for row in result.boxes] == [5, 5, 15, 15, 20, 20, 0, 0, 0, 0]
     assert result.first == 80
     assert result.followups == 0
@@ -121,9 +134,7 @@ async def test_limits_and_spent(
 
 
 @pytest.mark.parametrize("start", [date(2027, 1, 2), START.replace(hour=17)])
-async def test_closed_day_or_hour(
-    session: AsyncSession, filled_legal: None, start: date
-) -> None:
+async def test_closed_day_or_hour(session: AsyncSession, filled_legal: None, start: date) -> None:
     await _letters(session, 2, 1)
     first, _ = await _chain_start(session, followup_days=[1])
     first.next_action_at = START - timedelta(days=1)
@@ -142,6 +153,28 @@ async def test_last_hour_and_utc(session: AsyncSession, filled_legal: None) -> N
     assert result.silent_full == ()
 
 
+async def test_window_ends_at_utc_midnight(
+    session: AsyncSession, filled_legal: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """В Лос-Анджелесе окно ещё открыто. Вторая добивка поместится только завтра."""
+    monkeypatch.setattr(cfg, "AUTOSEND_ZONE", "America/Los_Angeles")
+    first, _ = await _chain_start(session, followup_days=[1])
+    second, _ = await _chain_start(session, host="second.example.test", followup_days=[1])
+    assert first.sender_id is not None
+    second.sender_id = first.sender_id
+    midnight = datetime(2026, 12, 30, tzinfo=UTC)
+    first.next_action_at = midnight - timedelta(minutes=10)
+    second.next_action_at = midnight - timedelta(minutes=5)
+    late = midnight - timedelta(minutes=30)
+    result = await _plan(session, late)
+    assert result.closed is None
+    assert result.followups == 1
+    assert result.first == 0
+    first.next_action_at = midnight
+    second.next_action_at = midnight + timedelta(seconds=1)
+    assert (await _plan(session, late)).followups == 0
+
+
 async def test_actual_first_pause(session: AsyncSession, filled_legal: None) -> None:
     letters = await _letters(session, 4, 1)
     [box] = list(await session.scalars(select(SenderModel)))
@@ -156,9 +189,7 @@ async def test_followups_keep_their_box_and_due_time(
     first, _ = await _chain_start(session, followup_days=[1])
     assert first.sender_id is not None
     for i in range(4):
-        message, _ = await _chain_start(
-            session, host=f"due-{i}.example.test", followup_days=[1]
-        )
+        message, _ = await _chain_start(session, host=f"due-{i}.example.test", followup_days=[1])
         message.sender_id = first.sender_id
         message.next_action_at = START + timedelta(minutes=i)
     first.next_action_at = START - timedelta(days=13)
