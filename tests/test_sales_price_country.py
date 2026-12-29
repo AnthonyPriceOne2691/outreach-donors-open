@@ -5,13 +5,15 @@ from __future__ import annotations
 from dataclasses import replace
 
 import pytest
+from backend.features.core.domain import MessageStatus
 from backend.features.sales import kb
 from backend.features.sales.agent import brief, facts, judge_rules, moves
 from backend.features.sales.agent.situation import Label, Situation
-from backend.features.sales.models import KbKind
+from backend.features.sales.models import KbKind, SalesLeadModel, SalesThreadModel
 from sqlalchemy.ext.asyncio import AsyncSession
 from tests.test_sales_agent_brief import CALL, world
 from tests.test_sales_agent_situation import Plug, bills_in_the_journal, llm, talk
+from tests.test_sales_stage_mail import sales_world
 
 __all__ = ["bills_in_the_journal", "llm"]
 
@@ -49,6 +51,22 @@ def test_unknown_country_preserves_service_selection() -> None:
     assert _prices([US, DE, DESIGN], ()) == [US, DE, DESIGN]
 
 
+def test_numeric_service_tag_is_not_a_country() -> None:
+    general = replace(GENERAL, title="Аудит, B2B", tags=("b2b",))
+    foreign = replace(US, tags=("b2b", "us"))
+    assert _prices([general, foreign, DESIGN], ("b2b", "de")) == [general]
+    assert _prices([general, foreign, DESIGN], ("b2b",)) == [general, foreign]
+    situation = Situation(Label.ASKS_PRICE, tags=("b2b",))
+    selected = facts.chosen(
+        [foreign, general, DESIGN],
+        move=moves.table().move(situation.label),
+        situation=situation,
+        language="ru",
+        country="de",
+    )
+    assert selected == [general]
+
+
 def test_country_precedes_language_and_recognizes_titles() -> None:
     local = replace(DE, language="en", tags=("аудит",))
     foreign = replace(US, tags=("аудит",))
@@ -77,9 +95,7 @@ def test_promised_price_uses_same_filter_and_preserves_case() -> None:
     assert selected == [case]
 
 
-async def test_brief_excludes_foreign_price_from_writer_and_judge(
-    session: AsyncSession, llm: Plug
-) -> None:
+async def _price_world(session: AsyncSession) -> dict[int, int]:
     await world(session)
     ids = {}
     for item in (DE, US, DESIGN):
@@ -92,6 +108,45 @@ async def test_brief_excludes_foreign_price_from_writer_and_judge(
         )
         row = await kb.add(session, entry, author="тест", author_id=None)
         ids[item.id] = row.id
+    return ids
+
+
+@pytest.mark.parametrize(("country", "expected", "foreign"), [("de", DE, US), ("us", US, DE)])
+async def test_brief_reads_country_from_linked_lead(
+    session: AsyncSession, llm: Plug, country: str, expected: kb.Fact, foreign: kb.Fact
+) -> None:
+    ids = await _price_world(session)
+    data = await sales_world(session, status=MessageStatus.SENT)
+    thread_id = data.reply.thread_id
+    thread = await session.get(SalesThreadModel, thread_id)
+    assert thread is not None
+    lead = await session.get(SalesLeadModel, thread.lead_id)
+    assert lead is not None
+    lead.country = country
+    await session.flush()
+    conversation = replace(
+        talk((False, "Сколько стоит аудит?")), thread_id=thread_id, reply_id=data.reply.id
+    )
+    llm(situation=[{"situation": "asks_price", "confidence": 0.95, "tags": ["аудит"]}])
+
+    found = await brief.brief(session, conversation)
+
+    assert found.skip is None
+    assert found.meta["tags"] == ["аудит"]
+    context = facts.read(found.facts)
+    assert context.kb[ids[expected.id]] == f"{expected.title}: {expected.text}"
+    assert ids[expected.id] in found.meta["kb_ids"]
+    assert ids[foreign.id] not in found.meta["kb_ids"]
+    assert str(ids[foreign.id]) not in found.meta["kb_titles"]
+    assert ids[foreign.id] not in context.kb
+    assert ids[DESIGN.id] not in context.kb
+    assert all(foreign.text not in line for line in found.facts)
+
+
+async def test_brief_excludes_foreign_price_from_writer_and_judge(
+    session: AsyncSession, llm: Plug
+) -> None:
+    ids = await _price_world(session)
     llm(situation=[{"situation": "asks_price", "confidence": 0.95, "tags": ["аудит", "de"]}])
     question = "Сколько стоит аудит в Германии?"
     found = await brief.brief(session, talk((False, question)))

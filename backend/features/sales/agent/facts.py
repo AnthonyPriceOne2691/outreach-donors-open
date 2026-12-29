@@ -131,8 +131,15 @@ def _tagged(entries: Sequence[Fact], tags: Sequence[str]) -> list[Fact]:
     return [entry for entry in entries if not wanted.isdisjoint(entry.tags)]
 
 
+def _country_tag(value: str) -> str | None:
+    """Цифры в метках услуг сохраняют смысл. Например, b2b нельзя сокращать до bb."""
+    if any(char.isdigit() for char in value):
+        return None
+    return country_code(value)
+
+
 def _countries(values: Sequence[str]) -> set[str]:
-    return {code for value in values if (code := country_code(value)) is not None}
+    return {code for value in values if (code := _country_tag(value)) is not None}
 
 
 def _price_countries(entry: Fact) -> set[str]:
@@ -154,7 +161,9 @@ def _local_prices(entries: Sequence[Fact], country: str) -> list[Fact]:
 
 
 def _price_candidates(
-    entries: list[Fact], tags: Sequence[str], country: str | None
+    entries: list[Fact],
+    tags: Sequence[str],
+    country: str | None,
 ) -> list[Fact]:
     """Страна лида имеет приоритет. Совпадение страны не заменяет совпадение услуги."""
     code = country_code(country or "")
@@ -163,7 +172,7 @@ def _price_candidates(
         code = next(iter(mentioned))
     if code is None:
         return _tagged(entries, tags) if tags else entries
-    services = [tag for tag in tags if country_code(tag) is None]
+    services = [tag for tag in tags if _country_tag(tag) is None]
     matching = _tagged(entries, services) if tags else entries
     return _local_prices(matching, code)
 
