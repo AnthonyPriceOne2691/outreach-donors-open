@@ -107,8 +107,10 @@ from backend.features.sales import (
     accept_all,
     autobuild_alarm,
     autosend,
+    chain,
     connection,
     letter,
+    letter_price,
     queue_plan,
     sender,
 )
@@ -166,6 +168,8 @@ class Plan:
     day: date | None = None
     #: Первые письма, для которых пока нельзя определить окно получателя.
     zoneless: int = 0
+    #: Первые письма с подтверждённым расхождением цены.
+    stale_price: int = 0
 
     @property
     def stuck(self) -> bool:
@@ -198,7 +202,7 @@ class Queued:
 
     #: Письма, которые уйдут как есть.
     ready: frozenset[int] = frozenset()
-    #: Письма, собранные с прежними подписью и адресом или до правки лида: их соберёт сборка.
+    #: Письма с прежней подписью, адресом, ценой или данными лида — к пересборке.
     redo: frozenset[int] = frozenset()
     #: Гипотезы этих писем.
     stale: frozenset[int] = frozenset()
@@ -208,6 +212,8 @@ class Queued:
     held: frozenset[int] = frozenset()
     #: Без пояса получателя письмо ждёт определения пояса, пересборка его не даст.
     zoneless: frozenset[int] = frozenset()
+    #: Часть redo, которую отправка остановит из-за старой цены.
+    stale_price: frozenset[int] = frozenset()
 
     @property
     def going(self) -> int:
@@ -224,7 +230,8 @@ async def queued(session: AsyncSession) -> Queued:
     Адрес — раньше правки, как у отправки (`mail._first_problem`)."""
     found = await sender.read(session)
     rows = await session.execute(
-        select(MessageModel, SalesLeadModel, DomainModel.host, SalesThreadModel.language)
+        select(MessageModel, SalesLeadModel, DomainModel.host, SalesThreadModel)
+        .select_from(MessageModel)
         .join(SalesThreadModel, SalesThreadModel.thread_id == MessageModel.thread_id)
         .join(SalesLeadModel, SalesLeadModel.id == SalesThreadModel.lead_id)
         .join(DomainModel, DomainModel.id == SalesLeadModel.domain_id)
@@ -236,15 +243,20 @@ async def queued(session: AsyncSession) -> Queued:
     zoneless: set[int] = set()
     queue = rows.tuples().all()
     shut = await accept_all.closed_for(session, [lead for _, lead, _, _ in queue])
-    for message, lead, host, language in queue:
+    prices: set[int] = set()
+    chains: dict[tuple[int | None, str], chain.Chain] = {}
+    for message, lead, host, link in queue:
         if _closed(lead, host):
             continue
-        signer = found.in_language(language)  # письмо подписано набором языка его цепочки
+        signer = found.in_language(link.language)
         if accept_all.first_letter(lead, shut) is not None:
             held.add(message.id)
         elif window.zone_of(zones_of(lead)) is None:
             zoneless.add(message.id)
         elif _needs_rebuild(message, lead, signer):
+            redo[message.id] = lead.hypothesis_id
+        elif await _old_price(session, chains, message, lead, host, link, signer):
+            prices.add(message.id)
             redo[message.id] = lead.hypothesis_id
         else:
             ready.add(message.id)
@@ -254,7 +266,27 @@ async def queued(session: AsyncSession) -> Queued:
         stale=frozenset(redo.values()),
         held=frozenset(held),
         zoneless=frozenset(zoneless),
+        stale_price=frozenset(prices),
     )
+
+
+async def _old_price(
+    session: AsyncSession,
+    chains: dict[tuple[int | None, str], chain.Chain],
+    message: MessageModel,
+    lead: SalesLeadModel,
+    host: str,
+    link: SalesThreadModel,
+    signer: sender.Sender,
+) -> bool:
+    """Правило отправки для первого письма. Цепочка читается один раз на набор и язык."""
+    if message.answers_reply_id is not None:
+        return False
+    key = (link.chain_hypothesis_id, link.language)
+    if key not in chains:
+        chains[key] = await chain.of_set(session, *key)
+    values = letter.values_of(lead, host)
+    return letter_price.first_matches(message, signer, chains[key], values) is False
 
 
 def _needs_rebuild(message: MessageModel, lead: SalesLeadModel, signer: sender.Sender) -> bool:
@@ -330,7 +362,13 @@ async def plan(session: AsyncSession, jobs: Queue, *, now: datetime) -> Plan:
     """Хватает ли очереди и кого собрать — без записи и без постановки."""
     queue = await queued(session)
     day, need = await needed(session, now)
-    base = Plan(need, queue.going, day=day, zoneless=len(queue.zoneless))
+    base = Plan(
+        need,
+        queue.going,
+        day=day,
+        zoneless=len(queue.zoneless),
+        stale_price=len(queue.stale_price),
+    )
     if not base.short:
         return base
     found = await _choose(session, jobs, now, queue.stale)
