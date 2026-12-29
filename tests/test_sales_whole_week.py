@@ -18,12 +18,14 @@ import pytest
 from backend.config import outreach as outreach_cfg
 from backend.config import sales as sales_cfg
 from backend.features.core import usage
-from backend.features.core.domain import MessageStatus
-from backend.features.core.models.outreach import MessageModel, ThreadModel
+from backend.features.core.domain import MessageStatus, ReplyKind
+from backend.features.core.models.outreach import MessageModel, ReplyModel, ThreadModel
 from backend.features.letters import followups
 from backend.features.letters.compose import Rendered
 from backend.features.letters.rewrite import Personalization, RewriteResult
 from backend.features.letters.sending import NotReadyError
+from backend.features.replies.inbound import Incoming
+from backend.features.replies.pipeline import Inbox
 from backend.features.sales import (
     autobuild,
     autosend,
@@ -61,7 +63,6 @@ from tests import test_sales_resume_replay as replay
 from tests import test_sales_send_world as w
 from tests.test_sales_cap_refusal import WORDS
 from tests.test_sales_handoff import Alerts, alerts, api, deps, http
-from tests.test_sales_handoff_rows import answer
 from tests.test_sales_reply_routing import FakeClassifier
 from tests.test_sales_segment_place import AUSTRIA
 from tests.test_sales_send import _seen, _transports
@@ -343,7 +344,28 @@ async def _reply(
     assert message.sent_at < at
     thread = await session.get(ThreadModel, message.thread_id)
     assert thread is not None
-    reply = await answer(session, thread, message, words, at=at, sender=_email(number))
+    assert message.next_action_at is not None, number
+    assert message.internet_message_id is not None, number
+    incoming = Incoming(
+        message_id=f"<week-reply-{number}@firm{number}.example.test>",
+        to=("sales@sender.example.test",),
+        from_email=_email(number),
+        subject=f"Re: {message.subject}",
+        text=words,
+        in_reply_to=message.internet_message_id,
+    )
+    accepted = await Inbox(session, now=at).accept(incoming)
+    assert accepted.bound, (number, accepted.as_report)
+    assert accepted.kind is ReplyKind.HUMAN
+    assert accepted.to_sales is not None
+    reply = await session.get(ReplyModel, accepted.to_sales)
+    assert reply is not None
+    assert (reply.thread_id, reply.message_id) == (thread.id, message.id)
+    # PostgreSQL задаёт время вставки ответа по своим часам.
+    reply.created_at = at
+    await session.commit()
+    await session.refresh(message)
+    assert message.next_action_at is None, (number, message.next_action_at)
     queued: list[int] = []
     sales = SalesReplies(
         session,
@@ -375,9 +397,8 @@ async def _responses(
     session: AsyncSession, ids: dict[str, int], http: httpx.AsyncClient, api: Recorder, alerts: Alerts
 ) -> None:
     at = MONDAY + timedelta(hours=6)
-    [job] = await _reply(
-        session, ids[_email(6)], 6, SalesKind.WANTS_TO_TALK, "Ring me on Thursday", at
-    )
+    talk = SalesKind.WANTS_TO_TALK
+    [job] = await _reply(session, ids[_email(6)], 6, talk, "Ring me on Thursday", at)
     crm = KommoFixture()
     result = await handoff.process(session, job, deps(http, alerts, crm, at=at))
     assert result["kommo"] == HandoffKommo.DONE.value
@@ -385,9 +406,7 @@ async def _responses(
     assert len(crm.leads) == 1
     assert api.seen
     assert not alerts
-    await _reply(
-        session, ids[_email(7)], 7, SalesKind.QUESTION, "How much does it cost?", at
-    )
+    await _reply(session, ids[_email(7)], 7, SalesKind.QUESTION, "How much does it cost?", at)
     await _close_address(session, 8)
     assert await handoff.due(session, now=REPORT_AT) == []
 
@@ -410,6 +429,9 @@ async def _check_week(session: AsyncSession, first: int, second: int) -> None:
     expected = {_email(n): [0, 1] for n in SILENT}
     expected.update({_email(n): [0] for n in (6, 7, 8)})
     expected.update({_email(n): [] for n in (4, 5)})
+    for number in NUMBERS:
+        email = _email(number)
+        assert actual[email] == expected[email], (number, actual[email], expected[email])
     assert actual == expected
     report = await weekly.build(session, week, now=REPORT_AT)
     rows = {row.hypothesis_id: row.numbers for row in report.rows}
@@ -457,7 +479,7 @@ async def test_whole_week_by_lead_and_hypothesis(
             report = await followups.send_due(session, transport=source, limit=12, now=at)
             assert report.unknown == 0, (at, report)
             later += report.sent
-    assert later == 7
+    await _check_week(session, first, second)
     expected = Counter(_email(n) for n in (*FIRSTS, *SILENT))
     assert Counter(item.to for item in _seen(source)) == expected
-    await _check_week(session, first, second)
+    assert later == 7
