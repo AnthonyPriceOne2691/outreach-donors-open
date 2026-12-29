@@ -205,6 +205,98 @@ async def test_first_gap_is_shared_between_zones(session: AsyncSession, world: w
     ]
 
 
+async def test_postponed_attempt_does_not_reserve_last_place(
+    session: AsyncSession, world: w.World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(cfg, "FOLLOWUP_PER_SENDER_PER_HOUR", 1)
+    now = NOW.replace(hour=15, minute=30)
+    previous = NOW.replace(hour=14, minute=40)
+    await _history(session, world, 40, world.sales_box, previous, 1)
+    west, lead = await queue._make(session, world, 41, followup=True)
+    lead.timezone = "America/New_York"
+    west.next_action_at = now
+    berlin, lead = await queue._make(session, world, 42, followup=True)
+    lead.timezone = "Europe/Berlin"
+    berlin.next_action_at = NOW.replace(hour=15, minute=45)
+    await session.flush()
+    before = await sample._snapshot(session)
+    decisions = await resume_reasons.reasons(session, now=now)
+    assert [item.row.message_id for item in decisions] == [west.id, berlin.id]
+    assert all(item.reason is resume_reasons.Reason.READY for item in decisions)
+    day = await resume_day.plan(session, now=now, decisions=decisions)
+    assert (day.first, day.followups) == (0, 1)
+    [letter] = day.letters
+    assert letter.row.message_id == berlin.id
+    assert letter.sender_id == world.sales_box.id
+    assert letter.at == NOW.replace(hour=15, minute=45)
+    assert await sample._snapshot(session) == before
+
+
+async def test_lost_zone_and_link_after_classification(
+    session: AsyncSession, world: w.World
+) -> None:
+    _, lead = await queue._make(session, world, 50)
+    unlinked, _ = await queue._make(session, world, 51)
+    decisions = await resume_reasons.reasons(session, now=NOW)
+    assert len(decisions) == 2
+    assert all(item.reason is resume_reasons.Reason.READY for item in decisions)
+    lead.timezone = None
+    lead.country = None
+    unlinked.thread_id = None
+    await session.flush()
+    day = await resume_day.plan(session, now=NOW, decisions=decisions)
+    assert day.blocked is None
+    assert day.letters == ()
+
+
+async def test_pick_refuses_after_cap_reduction(session: AsyncSession, world: w.World) -> None:
+    world.sales_box.daily_cap = 2
+    await _history(session, world, 60, world.sales_box, NOW - timedelta(hours=2), 0)
+    await queue._make(session, world, 61)
+    await session.flush()
+    decisions = await resume_reasons.reasons(session, now=NOW)
+    frame = resume_day.window.SendWindow(frozenset(range(5)), time(9), time(17))
+    [slot] = await resume_day._slots(session, NOW, frame, decisions)
+    today = await resume_day._today(session, NOW)
+    assert today.left.total() == 1
+    plan = resume_day._First(today, timedelta(minutes=15))
+    # Остаток рассчитан до снижения лимита. Выбор заново проверяет текущий кап.
+    world.sales_box.daily_cap = 1
+    assert plan.take(slot) is None
+    assert plan.sent[world.sales_box.id] == 1
+    assert not plan.used
+    assert not plan.free
+
+
+async def test_future_first_does_not_delay_followup(session: AsyncSession, world: w.World) -> None:
+    first, lead = await queue._make(session, world, 70)
+    lead.timezone = "America/New_York"
+    lead.updated_at = sample.BEFORE
+    first.updated_at = sample.OVERDUE
+    follow, lead = await queue._make(session, world, 71, followup=True)
+    lead.timezone = "Europe/Berlin"
+    await session.flush()
+    day = await resume_day.plan(session, now=NOW)
+    assert (day.first, day.followups) == (1, 1)
+    assert [(item.row.message_id, item.at) for item in day.letters] == [
+        (follow.id, NOW),
+        (first.id, NOW.replace(hour=14)),
+    ]
+    assert {item.sender_id for item in day.letters} == {world.sales_box.id}
+
+
+async def test_disconnected_sales_has_no_plan(
+    session: AsyncSession, world: w.World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    await queue._make(session, world, 80)
+    assert (await resume_day.plan(session, now=NOW)).first == 1
+    monkeypatch.setattr(sales_cfg, "ENABLED", False)
+    day = await resume_day.plan(session, now=NOW)
+    assert day.blocked
+    assert day.letters == ()
+    assert day.quiet_full == ()
+
+
 async def test_empty_and_naive_time(session: AsyncSession, world: w.World) -> None:
     day = await resume_day.plan(session, now=NOW)
     assert (day.first, day.followups, day.quiet_full) == (0, 0, ())

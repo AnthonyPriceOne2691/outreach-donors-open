@@ -12,6 +12,7 @@ from collections import Counter, defaultdict
 from collections.abc import Sequence
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
+from heapq import heapify, heappop, heappush
 from zoneinfo import ZoneInfo
 
 from sqlalchemy import func, select
@@ -195,19 +196,16 @@ class _Chain:
     recent: list[datetime]
     firsts: list[datetime]
 
-    def take(self, slot: _Slot) -> Planned | None:
+    def take(self, slot: _Slot, at: datetime) -> Planned | datetime | None:
+        """Одна попытка. Время повтора не занимает место в суточном пределе."""
         cap = cfg.FOLLOWUP_PER_SENDER_PER_HOUR
         if not cap or self.room == 0 or slot.box is None:
             return None
-        at = max(slot.start, self.free)
-        while at < slot.end:
-            at = self._after_firsts(at)
-            if len(self.recent) < cap or self.recent[-cap] < at - followup_caps.HOUR:
-                break
-            # Проход переносит срок от попытки, даже если место освободится раньше.
-            at += followup_pace.POSTPONE
-        if at >= slot.end:
-            return None
+        free = self._after_firsts(max(at, self.free))
+        if free > at:
+            return free
+        if len(self.recent) >= cap and self.recent[-cap] >= at - followup_caps.HOUR:
+            return at + followup_pace.POSTPONE
         self.recent.append(at)
         self.free = at + self.gap
         if self.room is not None:
@@ -249,12 +247,24 @@ async def _followups(
         for box in today.boxes
         if box.sender.enabled and box.sender.status is not SenderStatus.PAUSED
     }
+    return _schedule(slots, chains)
+
+
+def _schedule(slots: list[_Slot], chains: dict[int, _Chain]) -> list[Planned]:
+    """При равном времени сохраняем исходный порядок сроков и номеров писем."""
+    waiting = [(slot.start, i) for i, slot in enumerate(slots) if not slot.row.first]
+    heapify(waiting)
     result: dict[int, Planned] = {}
-    for slot in slots:
-        if slot.row.first or slot.box not in chains or slot.row.message_id in result:
+    while waiting:
+        at, index = heappop(waiting)
+        slot = slots[index]
+        if slot.box is None or slot.box not in chains or slot.row.message_id in result:
             continue
-        if (planned := chains[slot.box].take(slot)) is not None:
-            result[slot.row.message_id] = planned
+        attempt = chains[slot.box].take(slot, at)
+        if isinstance(attempt, datetime) and attempt < slot.end:
+            heappush(waiting, (attempt, index))
+        elif isinstance(attempt, Planned):
+            result[slot.row.message_id] = attempt
     return list(result.values())
 
 
