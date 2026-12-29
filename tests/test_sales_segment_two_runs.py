@@ -8,6 +8,7 @@ from backend.features.contacts.ladder import LadderResult
 from backend.features.contacts.quality import Candidate as Address
 from backend.features.core.domain import ContactSource, ContactStatus
 from backend.features.core.models.donor import ContactModel
+from backend.features.sales.models import SalesHypothesisModel
 from backend.features.sales.segment_models import Lane, SalesSegmentCandidateModel
 from backend.features.sales.segment_queue import SegmentContactQueue
 from sqlalchemy import select
@@ -21,7 +22,12 @@ Candidate = SalesSegmentCandidateModel
 
 async def _pair(session: AsyncSession) -> tuple[Candidate, Candidate]:
     first_run = await make_run(session, await hypothesis(session))
+    first_hypothesis = await session.get(SalesHypothesisModel, first_run.hypothesis_id)
+    assert first_hypothesis is not None
+    first_hypothesis.name = "Поиск адреса — первая гипотеза 2759"
+    await session.flush()
     second_run = await make_run(session, await hypothesis(session))
+    assert first_run.id != second_run.id
     assert first_run.hypothesis_id != second_run.hypothesis_id
     first = await site(
         session,
@@ -42,6 +48,8 @@ async def _pair(session: AsyncSession) -> tuple[Candidate, Candidate]:
     )
     session.add(second)
     await session.flush()
+    assert first.domain_id == second.domain_id
+    assert (first.contact_tries, second.contact_tries) == (3, 0)
     return first, second
 
 
