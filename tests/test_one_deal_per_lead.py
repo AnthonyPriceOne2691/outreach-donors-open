@@ -4,8 +4,11 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import runpy
+import sys
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
+from unittest.mock import AsyncMock, Mock
 
 import httpx
 import pytest
@@ -21,7 +24,9 @@ from backend.features.replies import lead_auto
 from backend.features.replies.advertiser_reply import Kind, Read
 from backend.features.replies.lead_decision import MODEL_BY
 from backend.features.replies.repository import LeadError, ReplyRepository
+from backend.shared import logs
 from sqlalchemy import select
+from sqlalchemy.ext import asyncio as sqlalchemy_asyncio
 from tests import test_d03_rollback as rollback
 from tests import test_sales_kommo_gateway as gateway
 from tests.test_lead_auto_price import NOW, PRICE
@@ -525,6 +530,55 @@ async def test_gateway_confirms_one_number(
     assert (await jobs.run(row_id))["kommo_lead_id"] == 703
     assert len(requests) == 1
     stand.alert.assert_not_awaited()
+
+
+async def test_manual_check_module_entrypoint(
+    stand: rollback._Case, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Консоль закрывает передачу в отдельном цикле событий на временной базе Д03."""
+    requests = _wire(stand, monkeypatch, b"")
+    row_id = await stand.hand()
+    result = await jobs.run(row_id)
+    assert result["state"] == handoff.State.UNCONFIRMED.value
+    thread_id = await _unconfirmed_card(stand, row_id)
+    assert len(requests) == 1
+    argv = [
+        jobs.__file__,
+        "--thread",
+        str(thread_id),
+        "--reply",
+        str(stand.reply_id),
+        "--checked-deal",
+        "704",
+    ]
+    configure_logs = Mock()
+    unexpected_http = AsyncMock(side_effect=AssertionError("Сверка не отправляет HTTP"))
+    with monkeypatch.context() as patch:
+        patch.setattr(sys, "argv", argv)
+        patch.setattr(logs, "setup_logging", configure_logs)
+        # При запуске файла заново импортируется фабрика движка. Берём фабрику стенда.
+        patch.setattr(sqlalchemy_asyncio, "create_async_engine", jobs.create_async_engine)
+        patch.setattr(httpx.AsyncClient, "send", unexpected_http)
+        await asyncio.to_thread(runpy.run_path, jobs.__file__, run_name="__main__")
+    configure_logs.assert_called_once_with()
+    unexpected_http.assert_not_called()
+    async with stand.factory() as fresh:
+        saved = (await fresh.scalars(select(LeadKommoModel))).one()
+        assert saved.id == row_id
+        assert saved.reply_id == stand.reply_id
+        assert saved.state == handoff.State.DONE.value
+        assert saved.kommo_lead_id == 704
+        assert saved.done_at is not None
+        assert saved.last_error is None
+        assert saved.due_at is None
+        assert saved.attempts == 1
+        view = await threads.one_thread(thread_id, UserModel(email=SECOND), fresh)
+        assert view.lead_kommo is not None
+        assert view.lead_kommo.kommo_lead_id == 704
+    assert (await jobs.run(row_id))["kommo_lead_id"] == 704
+    assert len(requests) == 1
+    assert stand.queued == [row_id]
+    stand.alert.assert_awaited_once()
 
 
 async def test_manual_check_rejects_wrong_numbers_and_active_attempt(
