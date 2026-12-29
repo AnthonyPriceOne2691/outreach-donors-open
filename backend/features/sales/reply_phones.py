@@ -22,6 +22,8 @@ _FAX_AFTER = re.compile(
 _BREAK = re.compile(r"[,;|\n]+")
 _NUMBER_BREAK = re.compile(r"\s*/\s*|\s+(?=\+)")
 _SEPARATOR = r"[ \-‐‑‒–—.()\[\]]"
+_NUMBER_BEFORE = re.compile(rf"[\d+]{_SEPARATOR}*\Z")
+_NUMBER_AFTER = re.compile(rf"{_SEPARATOR}*\d")
 
 
 def without_extension(value: str) -> str:
@@ -74,9 +76,18 @@ def _not_a_phone(phone: str, text: str) -> str | None:
 
 def whole_matches(phone: str, text: str) -> list[re.Match[str]]:
     """У целого номера не потеряны начальный плюс, код города или последние цифры."""
-    left = r"(?<![\d+])" if phone.startswith("+") else rf"(?<![\d+])(?<![\d+]{_SEPARATOR})"
-    pattern = rf"{left}{re.escape(phone)}(?!\d)(?!{_SEPARATOR}\d)"
-    return [match for match in re.finditer(pattern, text) if _slash_boundary(match)]
+    pattern = rf"(?<![\d+]){re.escape(phone)}"
+    return [match for match in re.finditer(pattern, text) if _whole_number(match)]
+
+
+def _whole_number(match: re.Match[str]) -> bool:
+    """Скобки, пробелы и тире вместе могут разделять части одного номера."""
+    text = match.string
+    if not match.group().startswith("+") and _NUMBER_BEFORE.search(text, 0, match.start()):
+        return False
+    if _NUMBER_AFTER.match(text, match.end()):
+        return False
+    return _slash_boundary(match)
 
 
 def _short_prefix(before: str) -> bool:

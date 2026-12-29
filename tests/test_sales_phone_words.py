@@ -41,6 +41,32 @@ def test_fax_prefix_after_phone_does_not_hide_phone() -> None:
     assert notes
 
 
+@pytest.mark.parametrize("prefix", ["+49 (30) ", "+49 [30] ", "+49 (30) - "])
+def test_fax_subscriber_part_is_not_a_contact(prefix: str) -> None:
+    subscriber = "12345678"
+    fax = prefix + subscriber
+    text = f"Fax: {fax} | Phone: {SECOND}"
+    numbers, notes = phones_of((subscriber, SECOND), text)
+    assert numbers == (SECOND,)
+    assert notes
+    assert phones_of((subscriber,), text)[0] == ()
+    assert phones_of((fax, SECOND), text)[0] == (SECOND,)
+    assert phones_of((fax,), f"Phone: {fax}") == ((fax,), ())
+
+
+def test_multiple_separators_do_not_hide_missing_digits() -> None:
+    number = "+49 (30) 12345678 - 42"
+    assert phones_of(("+49 (30) 12345678",), number)[0] == ()
+    assert phones_of(("12345678 - 42",), number)[0] == ()
+    assert phones_of((number,), number) == ((number,), ())
+
+
+def test_subscriber_part_can_be_given_separately() -> None:
+    subscriber = "12345678"
+    text = f"Fax: +49 (30) {subscriber}\nPhone: {subscriber} ext. 32"
+    assert phones_of((subscriber,), text) == ((f"{subscriber} ext. 32",), ())
+
+
 def test_fax_label_belongs_to_one_occurrence() -> None:
     text = f"Fax: {FIRST}\nPhone: {FIRST} ext. 32"
     assert phones_of((FIRST,), text) == ((f"{FIRST} ext. 32",), ())
