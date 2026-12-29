@@ -11,12 +11,13 @@ from datetime import timedelta
 import pytest
 from backend.features.core.domain import DraftStatus, ReplyKind, Stage
 from backend.features.core.models.agent import AgentDraftModel, AgentSettingsModel
-from backend.features.core.models.outreach import ReplyModel
+from backend.features.core.models.outreach import MessageModel, ReplyModel
 from backend.features.letters.answers import answer_reply
+from backend.features.letters.chain import ANSWER_STEP
 from backend.features.letters.sending import NotReadyError, Sending
-from backend.features.sales import kb
+from backend.features.sales import kb, mail
 from backend.features.sales.models import SalesKbEntryModel
-from sqlalchemy import update
+from sqlalchemy import select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 from tests import test_sales_send_world as w
 from tests.test_sales_last_look import ADDRESS, _prepared
@@ -125,6 +126,31 @@ async def test_old_facts_stop_unchanged_answer_before_transport(
     assert draft.status is DraftStatus.DRAFTED
     assert draft.decided_at is None
     assert draft.sent_message_id is None
+    # Общий агент разрешает повторную генерацию, пока у ответа нет строки письма.
+    queued = await session.scalar(
+        select(MessageModel.id).where(MessageModel.answers_reply_id == draft.reply_id)
+    )
+    assert queued is None
+
+
+async def test_fact_changed_after_answer_preparation_is_checked_again(
+    session: AsyncSession, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Цена исправлена между подготовкой текста и последней сверкой отправки."""
+    thread_id, draft, price = await _draft(session, monkeypatch)
+    text = await mail.answer(session, thread_id, BODY, "Ответ")
+    message = MessageModel(
+        thread_id=thread_id,
+        answers_reply_id=draft.reply_id,
+        step=ANSWER_STEP,
+        body=text,
+    )
+    await _change(session, draft, price, "price")
+
+    with pytest.raises(NotReadyError) as refused:
+        await mail.check(session, message)
+
+    assert str(refused.value) == REASON
 
 
 @pytest.mark.parametrize(

@@ -38,7 +38,6 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from backend.features.contacts.known_addresses import FREE_MAILBOX_DOMAINS
 from backend.features.core.domain import Stage
-from backend.features.core.models.agent import AgentDraftModel
 from backend.features.core.models.domain import DomainModel
 from backend.features.core.models.ops import SuppressionModel
 from backend.features.core.models.outreach import MessageModel, ReplyModel
@@ -64,6 +63,7 @@ from backend.features.sales import (
     chain,
     company_hold,
     connection,
+    draft_facts,
     followup_texts,
     handoff,
     lead_addresses,
@@ -74,7 +74,6 @@ from backend.features.sales.intake import host_key
 from backend.features.sales.lead_edit import EDITED, edited
 from backend.features.sales.models import (
     LeadStatus,
-    SalesKbEntryModel,
     SalesLeadModel,
     SalesStoplistModel,
     SalesThreadModel,
@@ -93,10 +92,7 @@ class LeadStoppedError(SuppressedError):
 
 
 class LeadMissingError(NotReadyError):
-    """У письма продаж нет лида: его собрала не сборка очереди продаж, или связь с лидом
-    пропала. Письмо не уйдёт, пока его не уберут из очереди. Наследник «не готово», а не
-    просто отказ: итог пачки называет его «письмо не готово к отправке» (`letters/batch.why`),
-    а не «почта отказала» — почта тут ни при чём (ревью стыков, хвост R1 5.3)."""
+    """Письмо без связи с лидом остаётся в очереди с причиной «не готово»."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -335,47 +331,7 @@ async def check(session: AsyncSession, message: MessageModel) -> None:
     problem = rule(message.body or "", signer)
     if problem is not None:
         raise _text_refused(message, what, problem)
-    await _check_draft_facts(session, message, signer)
-
-
-async def _check_draft_facts(
-    session: AsyncSession, message: MessageModel, signer: sender.Sender
-) -> None:
-    """Сверяем факты только у прежнего текста агента с подписью отправителя.
-
-    Повторная генерация обновляет ту же строку черновика, поэтому берём updated_at.
-    Название удалённой записи остаётся в брифе новых черновиков.
-    """
-    if message.step < ANSWER_STEP or message.answers_reply_id is None:
-        return
-    draft = await session.scalar(
-        select(AgentDraftModel)
-        .where(AgentDraftModel.reply_id == message.answers_reply_id)
-        .execution_options(populate_existing=True)
-    )
-    if draft is None or not draft.body.strip():
-        return
-    ids = draft.meta.get("kb_ids")
-    if not ids or letter.answered(draft.body.strip(), signer) != message.body:
-        return
-    rows = await session.execute(
-        select(
-            SalesKbEntryModel.id,
-            SalesKbEntryModel.title,
-            SalesKbEntryModel.active,
-            SalesKbEntryModel.updated_at,
-        ).where(SalesKbEntryModel.id.in_(ids))
-    )
-    current = {row.id: row for row in rows}
-    titles = draft.meta.get("kb_titles", {})
-    for entry_id in ids:
-        entry = current.get(entry_id)
-        if entry is not None and entry.active and entry.updated_at <= draft.updated_at:
-            continue
-        title = entry.title if entry is not None else titles.get(str(entry_id), f"№{entry_id}")
-        raise NotReadyError(
-            f"Запись «{title}» изменена после черновика, поправьте ответ или запросите новый"
-        )
+    await draft_facts.check(session, message, signer)
 
 
 async def _chain_refused(
@@ -437,6 +393,7 @@ async def answer(session: AsyncSession, thread_id: int, body: str, what: str) ->
     problem = letter.answer_problem(text, found)
     if problem is not None:
         raise NotReadyError(f"{what} не уходит: {problem}")
+    await draft_facts.before_queue(session, thread_id, text, found)
     return text
 
 
