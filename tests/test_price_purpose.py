@@ -62,7 +62,7 @@ async def _parse(
         (f"https://{details.DONOR}:100/ $150\nother.example $100", "100", (), "сайта"),
         (f"https://{details.DONOR}:100 $150\nother.example $100", "100", (), "сайта"),
         (f"{details.DONOR}:100/path $150\nother.example $100", "100", (), "сайта"),
-        (f"{details.DONOR}:100?id=2 $150\nother.example $100", "100", (), "сайта"),
+        (f"{details.DONOR}:100?id=2 — $150\nother.example $100", "100", (), "сайта"),
         (f"{details.DONOR}:100#page $150\nother.example $100", "100", (), "сайта"),
         (f"{details.DONOR}:150 USD\nother.example:100 USD", "100", (), "сайта"),
         (f"{details.DONOR}:100 €", "100", (), "валюта"),
