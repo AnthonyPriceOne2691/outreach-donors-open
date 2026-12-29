@@ -2,10 +2,13 @@
 
 from __future__ import annotations
 
-from datetime import timedelta
+from dataclasses import replace
+from datetime import time, timedelta
+from unittest.mock import AsyncMock
 
 import pytest
 from backend.config import outreach as cfg
+from backend.features.core import stages, window
 from backend.features.core.domain import MessageStatus, Stage, SuppressionReason
 from backend.features.core.models.advertisers import AdvertiserModel
 from backend.features.core.models.domain import DomainModel
@@ -191,3 +194,73 @@ async def test_missing_contact_is_visible(session: AsyncSession, filled_legal: N
     letter.contact_id = None
     [row] = (await _review(session)).rows
     assert row.reason is Reason.ADDRESS
+
+
+async def test_unread_direction_limit_requires_configuration(
+    session: AsyncSession, filled_legal: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    await _queue(session, 1, [BOX])
+    await session.execute(update(MessageModel).values(uniqueness_pct=20))
+    monkeypatch.setitem(cfg.DIRECTION_LIMITS, Stage.DONORS.value, 0)
+    monkeypatch.setattr(cfg, "UNREAD_LIMITS", frozenset({"OUTREACH_DONORS_DAILY_LIMIT"}))
+    [row] = (await _review(session)).rows
+    assert row.reason is Reason.CONFIG
+    assert row.next_step == "Проверить настройку дневного лимита направления"
+
+
+@pytest.mark.parametrize(
+    ("body", "reason", "action"),
+    [
+        (
+            "Regards, «ИМЯ ОТПРАВИТЕЛЯ НЕ ЗАДАНО»",
+            Reason.INCOMPLETE,
+            "Заполнить пропуски в письме и проверить подпись",
+        ),
+        (
+            "Regards, Alex",
+            Reason.UNSUBSCRIBE,
+            "Проверить ссылку отписки и пересобрать письмо",
+        ),
+    ],
+)
+async def test_content_and_unsubscribe_precede_template(
+    session: AsyncSession,
+    filled_legal: None,
+    monkeypatch: pytest.MonkeyPatch,
+    body: str,
+    reason: Reason,
+    action: str,
+) -> None:
+    await _queue(session, 1, [])
+    await session.execute(update(MessageModel).values(body=body, uniqueness_pct=0))
+    monkeypatch.setattr(cfg, "UNSUBSCRIBE_URL", "")
+    [row] = (await _review(session)).rows
+    assert row.reason is reason
+    assert row.next_step == action
+
+
+@pytest.mark.parametrize(
+    ("zones", "reason", "action"),
+    [
+        ((), Reason.ZONE, "Уточнить часовой пояс получателя"),
+        (("UTC",), Reason.WINDOW, "Дождаться рабочего окна получателя"),
+    ],
+)
+async def test_recipient_window_precedes_missing_box(
+    session: AsyncSession,
+    filled_legal: None,
+    monkeypatch: pytest.MonkeyPatch,
+    zones: tuple[str, ...],
+    reason: Reason,
+    action: str,
+) -> None:
+    await _queue(session, 1, [])
+    await session.execute(update(MessageModel).values(uniqueness_pct=20))
+    frame = window.SendWindow(frozenset(range(7)), time(13), time(17), spread=timedelta(0))
+    policy = replace(stages.CURRENT, window=frame)
+    target = stages.Recipient(Stage.DONORS, "info@donor0.example.test", zones=zones)
+    monkeypatch.setattr(stages, "mail_policy", AsyncMock(return_value=policy))
+    monkeypatch.setattr(stages, "recipient", AsyncMock(return_value=target))
+    [row] = (await _review(session)).rows
+    assert row.reason is reason
+    assert row.next_step == action
