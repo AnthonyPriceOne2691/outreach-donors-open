@@ -178,13 +178,17 @@ def _price_candidates(
 ) -> list[Fact]:
     """Страна лида имеет приоритет. Совпадение страны не заменяет совпадение услуги."""
     code = country_code(country or "")
-    known_services = {tag for entry in entries for tag in _service_tags(entry)}
-    mentioned = _countries([tag for tag in tags if tag not in known_services])
+    services = {tag for tag in tags if _country_tag(tag) is None}
+    if not services:
+        services = {tag for entry in entries for tag in _service_tags(entry) if tag in tags}
+    mentioned = _countries([tag for tag in tags if tag not in services])
     if code is None and len(mentioned) == 1:
         code = next(iter(mentioned))
+    matching = [
+        entry for entry in entries if not tags or not services.isdisjoint(_service_tags(entry))
+    ]
     if code is None:
-        return _tagged(entries, tags) if tags else entries
-    matching = [entry for entry in entries if not tags or _service_tags(entry).intersection(tags)]
+        return matching
     return _local_prices(matching, code)
 
 

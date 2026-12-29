@@ -84,13 +84,31 @@ def test_short_service_tag_preserves_prices(tag: str) -> None:
         country="de",
     )
     assert selected == [general]
-    assert facts.chosen([foreign], move=move, situation=situation, language="ru", country="de") == []
+    remaining = facts.chosen(
+        [foreign],
+        move=move,
+        situation=situation,
+        language="ru",
+        country="de",
+    )
+    assert remaining == []
 
 
 def test_short_country_tag_still_filters_another_service() -> None:
     italian = replace(DE, title="Аудит", tags=("аудит", "it"))
     assert _prices([italian, US, GENERAL], ("аудит", "it")) == [italian]
     assert _prices([italian, GENERAL], ("аудит", "de")) == [GENERAL]
+
+
+def test_country_code_and_service_share_tag_in_same_base() -> None:
+    it_service = kb.Fact(6, PRICE, "ru", "IT", "€850", ("it",))
+    italian = kb.Fact(7, PRICE, "ru", "Аудит, Италия", "€450", ("аудит", "it"))
+    entries = [it_service, US, italian, GENERAL]
+    assert _prices(entries, ("аудит", "it")) == [italian]
+    assert _prices(entries, ("it", "аудит")) == [italian]
+    assert _prices([it_service, US, GENERAL], ("аудит", "it")) == [GENERAL]
+    assert _prices([it_service, US], ("аудит", "it")) == []
+    assert _prices(entries, ("it",)) == [it_service]
 
 
 def test_country_precedes_language_and_recognizes_titles() -> None:
