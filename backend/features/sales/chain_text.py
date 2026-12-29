@@ -72,6 +72,8 @@ IN_LANGUAGE = {found.code: f"на {found.after_na}" for found in segment_alphabe
 UNFILLED = re.compile(
     r"\{\{[^{}]*\}\}|«[^«»]*НЕ ЗАДАН[^«»]*»"
     r"|(?i:\{(?:name|company|site)\}|\[(?:name|company|site)\]"
+    # Подпись Markdown-ссылки допустима. Сам адрес проверяется дальше.
+    r"(?!\([ \t]*https?://[^\s()/?#][^\s)]*[ \t]*\))"
     r"|<(?:name|company|site)>|%(?:name|company|site)%)"
     r"|\bYOUR_(?:NAME|COMPANY|SITE)\b"
 )

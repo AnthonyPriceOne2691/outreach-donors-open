@@ -39,6 +39,22 @@ def test_ordinary_text_and_links_are_allowed(text: str) -> None:
     assert chain_text.UNFILLED.search(text) is None
 
 
+@pytest.mark.parametrize("label", ["Site", "Name", "Company"])
+def test_link_label_and_standalone_placeholder(label: str) -> None:
+    marker = f"[{label}]"
+    link = f"{marker}(https://example.test/Book?ref=1)"
+    assert chain_text.UNFILLED.search(link) is None
+    assert chain_text.UNFILLED.fullmatch(marker) is not None
+    assert chain_text.UNFILLED.findall(f"See {link}, then {marker}.") == [marker]
+
+
+def test_link_does_not_hide_unfilled_values() -> None:
+    assert chain_text.UNFILLED.findall("[Site](https://example.test/{name})") == ["{name}"]
+    assert chain_text.UNFILLED.findall("[Site](https://example.test") == ["[Site]"]
+    assert chain_text.UNFILLED.findall("[Name](see below)") == ["[Name]"]
+    assert chain_text.UNFILLED.findall("[Site](https://)") == ["[Site]"]
+
+
 @pytest.mark.parametrize("field", ["subject", "body", "followup"])
 async def test_queue_rejects_unfilled_before_storage(
     session: AsyncSession, monkeypatch: pytest.MonkeyPatch, field: str
