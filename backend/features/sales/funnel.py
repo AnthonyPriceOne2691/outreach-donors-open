@@ -124,7 +124,8 @@ def _gone_at() -> ColumnElement[datetime]:
 def journey() -> Subquery:
     """Путь лида одной строкой: диалог, гипотеза лида, когда ушло первое письмо цепочки
     (`_gone_at`), когда письмо встало в очередь, дошло ли и вернулось ли хоть одно."""
-    # Добивка может изменить исход доставки, но не открывает воронку первого письма.
+    # Воронка открывается первым письмом. Для «Рассылки» учитываем уход любого письма
+    # цепочки отдельно, даже если в диалоге сохранилась только добивка.
     first = MessageModel.step == FIRST_STEP
     gone = MessageModel.status.in_(GONE)
     return (
@@ -133,6 +134,7 @@ def journey() -> Subquery:
             SalesThreadModel.thread_id.label("thread_id"),
             SalesLeadModel.hypothesis_id.label("hypothesis_id"),
             func.min(_gone_at()).filter(first, gone).label("gone_at"),
+            func.bool_or(gone).label("any_gone"),
             func.min(MessageModel.created_at)
             .filter(first, MessageModel.status == MessageStatus.QUEUED)
             .label("queued_at"),

@@ -10,6 +10,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 
+import pytest
 from backend.features.core.domain import MessageStatus, ReplyKind, Stage
 from backend.features.core.models.domain import DomainModel
 from backend.features.core.models.outreach import (
@@ -18,6 +19,7 @@ from backend.features.core.models.outreach import (
     ReplyModel,
     ThreadModel,
 )
+from backend.features.sales import funnel, mailing
 from backend.features.sales.models import (
     LeadSource,
     LeadStatus,
@@ -177,3 +179,22 @@ class Rows:
             )
         )
         await self.session.flush()
+
+
+@pytest.mark.asyncio
+async def test_mailing_counts_followups_without_first_letter(session: AsyncSession) -> None:
+    """Добивки определяют часть рассылки, сохраняя один учёт каждого лида."""
+    rows = Rows(session)
+    hypothesis = await rows.hypothesis("Добивки без первого письма")
+    sent = await rows.lead(hypothesis, "one@sent.example.test")
+    waiting = await rows.lead(hypothesis, "two@waiting.example.test")
+    await rows.letter(sent, step=1, status=MessageStatus.DELIVERED, days_ago=3)
+    await rows.letter(sent, step=2, status=MessageStatus.QUEUED, days_ago=1)
+    await rows.letter(waiting, step=1, status=MessageStatus.QUEUED, days_ago=1)
+
+    board = await mailing.board(session, now=NOW)
+    parts = next(row.parts for row in board.rows if row.hypothesis_id == hypothesis)
+    assert parts == mailing.Parts(sent=1, queued=1)
+    assert parts.total == 2
+    report = await funnel.board(session, funnel.Period(), hypothesis_id=hypothesis)
+    assert report.total == funnel.Funnel()
