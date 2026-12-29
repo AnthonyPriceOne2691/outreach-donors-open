@@ -288,7 +288,10 @@ def _filled(lead: Lead, row: dict[LeadField, str], given: Defaults, used: Counte
 def _lead(line: int, row: dict[LeadField, str]) -> tuple[Lead | None, list[Problem]]:
     """Строка файла → лид с замечаниями или отказ строки."""
     raw = row.get(LeadField.EMAIL, "")
-    email = "".join(raw.split()).lower()
+    # Края уже очищены в _rows. Склейка частей может дать чужой адрес.
+    if re.search(r"\s", raw):
+        return None, [Problem(line, "в адресе пробел", raw)]
+    email = raw.lower()
     mailbox = email.rpartition("@")[2]
     if len(email) > EMAIL_LENGTH or not EMAIL_RE.fullmatch(email) or not host_key(mailbox):
         return None, [Problem(line, "не адрес почты" if email else NO_ADDRESS, raw)]
