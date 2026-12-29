@@ -133,6 +133,7 @@ from backend.features.letters.chain import ANSWER_STEP, FIRST_STEP
 from backend.features.letters.donor_standing import stop_for_good
 from backend.features.letters.niche_recipients import NicheRecipients, run_hosts
 from backend.features.runs.exclusions import not_writing_reason, site_not_writing_reason
+from backend.shared.net.idn import ascii_host, shown_host
 
 
 class OfferRefused(StrEnum):
@@ -425,9 +426,12 @@ def _stale_example(message: MessageModel, host: str) -> OfferRefusal:
 
 
 def _named(host: str, text: str) -> bool:
-    """Площадка `host` названа в тексте целым именем, а не куском другого."""
-    pattern = rf"(?<![\w.-]){re.escape(host)}(?!\.?[\w-])"
-    return re.search(pattern, text, re.IGNORECASE) is not None
+    """Целое имя площадки в записи базы или письменностью сайта, как в письме."""
+    stored = ascii_host(host)
+    names = dict.fromkeys((stored, shown_host(stored)))
+    choices = "|".join(map(re.escape, names))
+    pattern = rf"(?<![\w.-])(?:{choices})(?!\.?[\w-])"
+    return bool(host) and re.search(pattern, text, re.IGNORECASE) is not None
 
 
 def _removed(host: str, message: MessageModel) -> str:
