@@ -18,6 +18,8 @@
 письмо цепочки ушло в период; дальше считается всё, что с ним было потом, и после конца
 периода: у шагов одна основа, и доли не выходят за сто процентов. У лида в очереди ничего
 ещё не ушло — его период по тому, когда письмо встало в очередь.
+Без обеих границ воронка учитывает любое письмо цепочки, как экран «Рассылка».
+Ушедшее письмо имеет приоритет над ожидающим. Лид учитывается один раз.
 
 **Отказ сильнее доставки.** Письмо с отказом — ушедшее, но не дошедшее (как у сводки
 доноров). Лид, у которого вернулось хоть одно письмо цепочки, — в «отказ», а не в
@@ -124,8 +126,8 @@ def _gone_at() -> ColumnElement[datetime]:
 def journey() -> Subquery:
     """Путь лида одной строкой: диалог, гипотеза лида, когда ушло первое письмо цепочки
     (`_gone_at`), когда письмо встало в очередь, дошло ли и вернулось ли хоть одно."""
-    # Воронка открывается первым письмом. Для «Рассылки» учитываем уход любого письма
-    # цепочки отдельно, даже если в диалоге сохранилась только добивка.
+    # Для отчётного периода нужны даты первого письма. За всё время учитываем
+    # любое письмо цепочки, даже если в диалоге сохранилась только добивка.
     first = MessageModel.step == FIRST_STEP
     gone = MessageModel.status.in_(GONE)
     return (
@@ -135,6 +137,7 @@ def journey() -> Subquery:
             SalesLeadModel.hypothesis_id.label("hypothesis_id"),
             func.min(_gone_at()).filter(first, gone).label("gone_at"),
             func.bool_or(gone).label("any_gone"),
+            func.bool_or(MessageModel.status == MessageStatus.QUEUED).label("any_queued"),
             func.min(MessageModel.created_at)
             .filter(first, MessageModel.status == MessageStatus.QUEUED)
             .label("queued_at"),
@@ -154,12 +157,16 @@ Rule = Callable[[Subquery, Period], ColumnElement[bool]]
 
 
 def queued(path: Subquery, period: Period) -> ColumnElement[bool]:
-    """В очереди: первое письмо ждёт отправки и ещё не ушло."""
+    """За всё время ждёт любое письмо цепочки без ушедших, за период — первое."""
+    if period == Period():
+        return and_(~path.c.any_gone, path.c.any_queued)
     return and_(path.c.gone_at.is_(None), period.holds(path.c.queued_at))
 
 
 def sent(path: Subquery, period: Period) -> ColumnElement[bool]:
-    """Отправлено: первое письмо цепочки ушло в период. Лид — один, сколько бы писем ни ушло."""
+    """За всё время учитываем любое ушедшее письмо, за период — первое письмо цепочки."""
+    if period == Period():
+        return path.c.any_gone.is_(True)
     return period.holds(path.c.gone_at)
 
 

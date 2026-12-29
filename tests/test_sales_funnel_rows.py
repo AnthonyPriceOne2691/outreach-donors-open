@@ -196,5 +196,16 @@ async def test_mailing_counts_followups_without_first_letter(session: AsyncSessi
     parts = next(row.parts for row in board.rows if row.hypothesis_id == hypothesis)
     assert parts == mailing.Parts(sent=1, queued=1)
     assert parts.total == 2
-    report = await funnel.board(session, funnel.Period(), hypothesis_id=hypothesis)
+    week = funnel.Period(NOW - timedelta(days=7), NOW)
+    report = await funnel.board(session, week, hypothesis_id=hypothesis)
     assert report.total == funnel.Funnel()
+
+    lifetime = funnel.Period()
+    overall = await funnel.board(session, lifetime, hypothesis_id=hypothesis)
+    assert overall.total == funnel.Funnel(sent=1, delivered=1, queued=1)
+    assert overall.total.sent == parts.sent - parts.in_flight
+    assert overall.total.queued == parts.queued
+    sent_ids = await funnel.leads(session, funnel.Step.SENT, lifetime, hypothesis_id=hypothesis)
+    queued_ids = await funnel.leads(session, funnel.Step.QUEUED, lifetime, hypothesis_id=hypothesis)
+    assert sent_ids == [sent.lead_id]
+    assert queued_ids == [waiting.lead_id]
