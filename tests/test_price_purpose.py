@@ -113,6 +113,11 @@ async def test_conflicting_price_waits_for_review(
         (f"$100 {details.DONOR}\n$150 other.example", "сайта"),
         (f"{details.DONOR} $150\nother.example $100", "сайта"),
         (f"{details.DONOR} $100, без пометки €150\nother.example $150", "валюта"),
+        (f"{details.DONOR} $100\nother.example $200\nбез пометки $150", "сайта"),
+        (f"{details.DONOR} $100\nother.example\nбез пометки $150", "сайта"),
+        (f"{details.DONOR} $100\nбез пометки €150\nother.example $150", "валюта"),
+        (f"{details.DONOR} $100\n\nбез пометки $150", "сайта"),
+        (f"{details.DONOR} $100\nСпасибо\nбез пометки $150", "сайта"),
     ],
 )
 async def test_conflicting_price_pair_waits_for_review(
@@ -156,6 +161,11 @@ async def test_conflicting_price_pair_waits_for_review(
         ("От $100 до $200", None),
         ("С пометкой $100, без пометки $150", Decimal("150")),
         (f"{details.DONOR} с пометкой $100, без пометки $150", Decimal("150")),
+        (f"{details.DONOR} с пометкой $100\nбез пометки $150", Decimal("150")),
+        (f"{details.DONOR} с пометкой 100\nбез пометки 150", Decimal("150")),
+        (f"{details.DONOR}\nс пометкой $100\nбез пометки $150", Decimal("150")),
+        (f"{details.DONOR} $100\nбез пометки $150\nother.example $200", Decimal("150")),
+        (f"{details.DONOR} $100\nбез пометки $150\n-- \nother.example", Decimal("150")),
         (f"{details.DONOR} $100\n{details.DONOR} $150\nother.example $200", Decimal("150")),
         (f"{details.DONOR} $100\n-- \nother.example", None),
         (f"{details.DONOR} $100\nother.example $150", None),

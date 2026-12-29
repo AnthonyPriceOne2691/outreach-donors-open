@@ -50,23 +50,46 @@ def _price_first(line: str, sites: list[re.Match[str]]) -> bool:
     return bool(money.numbers_in(before)) and not money.numbers_in(after)
 
 
+def _site_fragment(
+    line: str, sites: list[re.Match[str]], index: int, price_first: bool
+) -> str:
+    site = sites[index]
+    if price_first:
+        start = sites[index - 1].end() if index else 0
+        return line[start : site.start()]
+    end = sites[index + 1].start() if index + 1 < len(sites) else len(line)
+    return line[site.end() : end]
+
+
+def _continues_price(line: str) -> bool:
+    """Продолжение прайса содержит сумму или явно обозначенный вариант цены."""
+    if money.amounts_in(line):
+        return True
+    label = re.search(r"\b(?:пометк\w*|маркировк\w*|labelled|unlabelled|sponsored)\b", line, re.I)
+    return label is not None and bool(money.numbers_in(line))
+
+
 def _priced_hosts(text: str) -> dict[str, list[str]]:
-    """Цена с валютой может стоять перед доменом или после него в той же строке."""
+    """Продолжение прайса допустимо только после строки с единственным сайтом."""
     result: dict[str, list[str]] = {}
+    active: str | None = None
     for line in text.splitlines():
         sites = list(_HOST.finditer(line))
         if not sites:
+            if active is not None and _continues_price(line):
+                result.setdefault(active, []).append(line)
+            else:
+                active = None
             continue
+        active = None
         price_first = _price_first(line, sites)
         for index, site in enumerate(sites):
-            if price_first:
-                start = sites[index - 1].end() if index else 0
-                fragment = line[start : site.start()]
-            else:
-                end = sites[index + 1].start() if index + 1 < len(sites) else len(line)
-                fragment = line[site.end() : end]
+            fragment = _site_fragment(line, sites, index, price_first)
+            host = _host_key(site.group())
+            if len(sites) == 1:
+                active = host
             if money.numbers_in(fragment):
-                result.setdefault(_host_key(site.group()), []).append(fragment)
+                result.setdefault(host, []).append(fragment)
     return result
 
 
