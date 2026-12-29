@@ -93,3 +93,32 @@ def test_currency_and_number_from_separate_facts_do_not_make_a_price() -> None:
 
 def test_amounts_interface_still_returns_decimal_values() -> None:
     assert reading.amounts_in("$500 and €500") == {Decimal("500")}
+
+
+def test_attached_prefix_does_not_authorize_the_previous_number() -> None:
+    reasons = judge_rules.foreign_numbers("€500", incoming="", known=["500 €700"])
+    assert len(reasons) == 1
+    assert reasons[0].startswith("сумма 500")
+
+
+def test_attached_prefix_authorizes_the_following_number() -> None:
+    assert judge_rules.foreign_numbers("€700", incoming="", known=["500 €700"]) == []
+    assert reading.prices_in("500 €700") == {(Decimal("700"), "EUR")}
+
+
+def test_attached_suffix_stays_with_the_previous_number() -> None:
+    assert reading.prices_in("500€ 700") == {(Decimal("500"), "EUR")}
+    assert judge_rules.foreign_numbers("€500", incoming="", known=["500€ 700"]) == []
+    reasons = judge_rules.foreign_numbers("€700", incoming="", known=["500€ 700"])
+    assert len(reasons) == 1
+    assert reasons[0].startswith("сумма 700")
+
+
+def test_missing_currency_normalization_blocks_price(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Если нормализатор не вернул код, совпадение числа не подтверждает цену."""
+    monkeypatch.setattr(reading.money, "normalize_currency", lambda marker: None)
+    assert reading.amounts_in("€500") == {Decimal("500")}
+    assert reading.prices_in("€500") == set()
+    reasons = judge_rules.foreign_numbers("€500", incoming="€500", known=["€500"])
+    assert len(reasons) == 1
+    assert reasons[0].startswith("сумма 500")

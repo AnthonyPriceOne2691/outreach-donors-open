@@ -155,14 +155,29 @@ def _price_pair(left: str, right: str) -> set[tuple[Decimal, str]]:
 
 def _line_prices(line: str) -> set[tuple[Decimal, str]]:
     """Каждый знак валюты относится к одной цене, включая «€100 $200»."""
-    parts = _PRICE_PART.findall(line)
+    parts = list(_PRICE_PART.finditer(line))
     prices: set[tuple[Decimal, str]] = set()
     index = 0
     while index + 1 < len(parts):
-        pair = _price_pair(parts[index], parts[index + 1])
+        left, right = parts[index], parts[index + 1]
+        # В «500 €700» знак слит с 700 и отделён от 500 пробелом.
+        if _prefix_of_next_number(left, right):
+            index += 1
+            continue
+        pair = _price_pair(left.group(), right.group())
         prices.update(pair)
         index += 2 if pair else 1
     return prices
+
+
+def _prefix_of_next_number(left: re.Match[str], right: re.Match[str]) -> bool:
+    """Знак между числами примыкает только к следующему числу."""
+    return (
+        left.group()[0].isdigit()
+        and left.end() < right.start()
+        and not right.group()[0].isdigit()
+        and right.string[right.end() : right.end() + 1].isdigit()
+    )
 
 
 def prices_in(text: str) -> set[tuple[Decimal, str]]:
