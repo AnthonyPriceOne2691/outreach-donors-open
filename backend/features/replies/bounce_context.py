@@ -16,7 +16,7 @@ _MAILBOX = re.compile(
     r"postfach|postkorb|adresse|posteingang|bo[iî]te|courriel|"
     r"buzón|correo|dirección|casella|indirizzo|caixa|endereço|"
     r"postvak|mailadres|adres|skrzynk\w*|poczt\w*|wiadomoś\w*|"
-    r"ящик\w*|адрес\w*|почт\w*|письм\w*|сообщени\w*)\b",
+    r"ящик|ящики|адрес|адреса|почта|письмо|письма|сообщение|сообщения)\b",
     re.I,
 )
 _DEPARTURE = re.compile(
@@ -45,11 +45,11 @@ def notification_subject(subject: str) -> bool:
 
 
 def _about_mailbox(match: re.Match[str]) -> bool:
-    """Упоминание почты перед названием страницы относится к самой странице."""
+    """Ищем объект перед признаком или в самом признаке закрытия ящика."""
     start = max(0, match.start() - 100)
-    context = _CLAUSE.split(match.string[start : match.end()])[-1]
+    context = _CLAUSE.split(match.string[start : match.start()])[-1]
     nearest = _OTHER_OBJECT.split(context)[-1]
-    return _MAILBOX.search(nearest) is not None
+    return _MAILBOX.search(nearest + match.group()) is not None
 
 
 def dead_mailbox(body: str, *, no_reply: bool) -> bool:
