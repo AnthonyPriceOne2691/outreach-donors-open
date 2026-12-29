@@ -19,7 +19,14 @@ from backend.config import sales as sales_cfg
 from backend.features.core.domain import MessageStatus
 from backend.features.core.models.outreach import MessageModel
 from backend.features.letters import followups
-from backend.features.sales import autosend, autosend_window, letter, queue, resume_day, resume_queue
+from backend.features.sales import (
+    autosend,
+    autosend_window,
+    letter,
+    queue,
+    resume_day,
+    resume_queue,
+)
 from backend.features.sales.models import SalesLeadModel, SalesThreadModel
 from backend.features.sales.resume_reasons import Reason
 from sqlalchemy import select
@@ -171,9 +178,9 @@ async def _forecast(
         assert reasons[key] is Reason.READY
         expected[(*key, item.sender_id, item.at.astimezone(UTC).hour)] += 1
     assert {box for _, _, box, _ in expected} == set(data.boxes.values())
-    assert Counter((n, step) for n, step, _, _ in expected.elements()) == Counter(
-        key for key, reason in reasons.items() if reason is Reason.READY
-    )
+    planned = Counter((n, step) for n, step, _, _ in expected.elements())
+    ready = Counter(key for key, reason in reasons.items() if reason is Reason.READY)
+    assert planned == ready
     return expected, reasons
 
 
@@ -192,10 +199,7 @@ async def _replay(session: AsyncSession, data: Queue) -> Counter[Delivery]:
         for minute in range(24 * 60):
             at = START + timedelta(minutes=minute)
             result = await autosend.run(session, source, now=at)
-            assert result.refused == {}, (
-                f"Минута {minute}, {at.isoformat()}, номера писем и причины отказа "
-                f"{result.refused}"
-            )
+            assert result.refused == {}, f"Минута {minute}, {at.isoformat()}, {result.refused}"
             for number, email in result.sent.items():
                 firsts[(number, 0, data.boxes[email], at.hour)] += 1
             report = await followups.send_due(session, transport=source, limit=20, now=at)
