@@ -421,11 +421,9 @@ async def _one(
     except OtherRoleError as exc:  # снято, а не отказ: письмо ушло из очереди, идём дальше
         logger.debug("продажи: автоотправка — письмо №%s снято при отправке: %s", letter_id, exc)
         found.withdrawn[letter_id] = str(exc)
-        return None
     except OutsideWindowError as exc:
         # Письмо ждёт следующего окна. У других получателей оно ещё может быть открыто.
         logger.debug("продажи: автоотправка — письмо №%s ждёт окна: %s", letter_id, exc)
-        return None
     except SendError as exc:
         # Отказ транспорта `Sending._hand_over` отдаёт причиной исключения: отказ не по письму
         # узнаётся по ней, а письмо уже вернулось в очередь.
@@ -438,20 +436,20 @@ async def _one(
         if isinstance(exc.__cause__, LetterRefusalError):  # счёт — `autosend_refusals.py`
             found.bounced[letter_id] = 0
         logger.debug("продажи: автоотправка — письмо №%s не ушло: %s", letter_id, batch.why(exc))
-        return None
     except MaybeSentError as exc:
         # Письмо «отправляется»; проход на нём стоит сразу — с этой минуты, а не с блока
         # «Исход неизвестен». Строка — с причиной почты: в словах остановки её нет.
         logger.info("продажи: автоотправка — почта не ответила на письмо №%s: %s", letter_id, exc)
         found.unsure = letter_id
         return Stop.UNKNOWN, Unsettled(letter_id, now).words
-    found.sent[letter_id] = outcome.sender_email
-    logger.info(
-        "продажи: автоотправка — письмо №%s ушло с ящика %s",
-        letter_id,
-        outcome.sender_email,
-        extra={"letter": letter_id, "box": outcome.sender_email},
-    )
+    else:
+        found.sent[letter_id] = outcome.sender_email
+        logger.info(
+            "продажи: автоотправка — письмо №%s ушло с ящика %s",
+            letter_id,
+            outcome.sender_email,
+            extra={"letter": letter_id, "box": outcome.sender_email},
+        )
     return None
 
 

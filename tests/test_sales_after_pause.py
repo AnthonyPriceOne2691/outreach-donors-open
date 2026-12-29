@@ -182,6 +182,7 @@ async def test_window_closes_during_first_delivery_second_waits_until_tomorrow(
 
     assert list(today.sent) == [first.id]
     assert today.refused == {}
+    assert today.stop is None
     assert [item.to for item in mail.seen] == [JANE]
     assert await _status(session, second) is MessageStatus.QUEUED
     assert second.sender_id is None
