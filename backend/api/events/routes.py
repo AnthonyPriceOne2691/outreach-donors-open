@@ -28,6 +28,7 @@ from datetime import UTC, datetime
 from typing import Any
 
 from fastapi import APIRouter, BackgroundTasks, Depends, Header, Request, Response, status
+from redis.exceptions import RedisError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from backend.api.body import body_within
@@ -37,7 +38,8 @@ from backend.config import outreach as cfg
 from backend.features.core.domain import Stage
 from backend.features.core.models.outreach import EVENT_ID_LENGTH
 from backend.features.letters.events import DeliveryEvent, apply_events
-from backend.features.outreach import autopause
+from backend.features.outreach import autopause, domain_day
+from backend.shared import queue
 from backend.shared.database.ids import storable
 from backend.shared.webhook_signature import SignatureError, verify_any
 
@@ -93,6 +95,8 @@ async def take_events(
     events = _events_of(payload)
     report = await apply_events(session, events)
     await session.commit()
+    if report.domain_events:
+        later.add_task(_record_domains, report.domain_events)
     later.add_task(autopause.tell, report.pauses)
 
     return Taken(
@@ -104,6 +108,21 @@ async def take_events(
         unknown=report.unknown,
         paused=report.paused_domains,
     )
+
+
+def _record_domains(groups: dict[str, list[DeliveryEvent]]) -> None:
+    """FastAPI выполняет синхронную фоновую задачу в отдельном потоке после ответа."""
+    try:
+        with queue.connection() as redis:
+            for domain, events in groups.items():
+                counts = domain_day.record_events(redis, domain, events)
+                for kind, count in counts.items():
+                    logger.info("Новые отказы домена %s — %s: %d", domain, kind, count)
+    except (RedisError, OSError, domain_day.DayError, ValueError) as exc:
+        logger.warning(
+            "Учёт отказов доменов в Redis не завершён (%s). Статусы писем сохранены",
+            type(exc).__name__,
+        )
 
 
 def _events_of(payload: Any) -> list[DeliveryEvent]:

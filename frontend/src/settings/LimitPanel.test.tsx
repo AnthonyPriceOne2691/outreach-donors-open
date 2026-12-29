@@ -309,6 +309,55 @@ describe('панель лимитов: таблица', () => {
   });
 });
 
+describe('панель лимитов: добивки аутрича', () => {
+  const donors = 'outreach.donors.mail.followup';
+  const advertisers = 'outreach.advertisers.mail.followup';
+  const tomorrow = 'Сверх лимита — завтра';
+  const unknown = 'Суточный предел неизвестен';
+
+  it.each([
+    { key: donors, action: 'Добивки донорам', cap: 17, expected: tomorrow },
+    { key: advertisers, action: 'Добивки рекламодателям', cap: 17, expected: tomorrow },
+    { key: donors, action: 'Добивки донорам', cap: 0, expected: tomorrow },
+    { key: advertisers, action: 'Добивки рекламодателям', cap: null, expected: unknown },
+  ])('$action при суточном пределе $cap', async ({ key, action, cap, expected }) => {
+    const now =
+      'В лимит первых писем не входят: свой час и свои сутки. ' +
+      (cap === null
+        ? 'Суточный предел неизвестен, политика этапа недоступна'
+        : 'Сверх суточного потолка добивка ждёт завтра') +
+      '. Выбрано — самый занятый ящик. Не меняется: это репутация доменов';
+    const row: LimitRow = { ...BOX, key, task: 'Аутрич', per_day: cap, now };
+    await openLimitPanel({ routes: { [PANEL_URL]: { body: { rows: [row] } } } });
+    const line = within((await screen.findByText(action)).closest('tr')!);
+
+    expect(line.getByText(expected)).toBeVisible();
+    expect(line.queryByText(cap === null ? tomorrow : unknown)).not.toBeInTheDocument();
+    expect(line.queryByText(BOX.action)).not.toBeInTheDocument();
+    expect(line.queryByRole('button', { name: /^Изменить/ })).not.toBeInTheDocument();
+    if (cap === 0) expect(line.getByText('0')).toBeVisible();
+    expect(screen.queryByText(now)).not.toBeInTheDocument();
+
+    const name = `Текущее ограничение: Почта, ${action}`;
+    await userEvent.click(line.getByRole('button', { name }));
+    expect(await screen.findByText(now)).toBeInTheDocument();
+  });
+
+  it('добивки продаж с тем же действием сохраняют прежнее ограничение', async () => {
+    const now = 'Свой час и свои сутки. Выбрано — самый занятый ящик';
+    const rows = [{ ...BOX, per_day: 0, now }, MODEL];
+    await openLimitPanel({ routes: { [PANEL_URL]: { body: { rows } } } });
+    const sales = within((await screen.findByText(BOX.action)).closest('tr')!);
+
+    expect(sales.getByText('Свой час и свои сутки')).toBeVisible();
+    expect(sales.queryByText(tomorrow)).not.toBeInTheDocument();
+    expect(sales.queryByText(unknown)).not.toBeInTheDocument();
+    expect(
+      screen.getByRole('button', { name: 'Изменить: Модель, Все вызовы продаж' }),
+    ).toBeEnabled();
+  });
+});
+
 describe('панель лимитов: окно', () => {
   it('открывается на действующем, «Подтвердить» заперта до просчёта', async () => {
     await openPanel();

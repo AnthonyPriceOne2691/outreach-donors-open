@@ -97,7 +97,10 @@ CREATE = {
 }
 #: Кто правит строки `messages` (`update`).
 UPDATE = {
-    "backend/features/letters/sending.py": "захват «отправляется» (`Sending._claim`)",
+    "backend/features/letters/send_attempt.py": "захват письма до передачи почте и возврат своей "
+    "попытки после явного отказа",
+    "backend/features/letters/answers.py": "правка контакта, темы и текста ответа, пока письмо "
+    "остаётся в очереди перед `Sending.send`",
     "backend/features/letters/settle.py": "выход письма из состояния (`settle.leave`): ушло, "
     "исход, остановка",
     "backend/features/letters/followups.py": "срок добивки: захват, возврат, конец цепочки",
@@ -648,6 +651,25 @@ def test_a_listed_module_that_stopped_writing_turns_the_scan_red(tmp_path: Path)
         f"backend/cli/demo_data.py в списке «{RULES[rule][0]}», {stale}"
         for rule in ("create", "delete")
     ]
+
+
+@pytest.mark.parametrize("module", ["send_attempt.py", "answers.py"])
+def test_message_update_does_not_allow_transport_send(tmp_path: Path, module: str) -> None:
+    """Право обновлять строку письма не открывает прямой доступ к транспорту."""
+    backend = _copy(tmp_path)
+    path = backend / "features" / "letters" / module
+    where = path.relative_to(tmp_path).as_posix()
+    assert where in UPDATE
+    assert where not in TRANSPORT
+    assert where not in ENVELOPE
+    with path.open("a", encoding="utf-8") as source:
+        source.write("\n\nasync def bypass(mail, letter):\n    await mail.send(letter)\n")
+
+    told = judge(scan(backend))
+    what, _, hint = RULES["send"]
+    assert len(told) == 1, told
+    assert told[0].startswith(f"{where}:"), told
+    assert told[0].endswith(f" {what} — новое место: {hint}"), told
 
 
 def test_the_same_copy_without_plants_is_green(tmp_path: Path) -> None:

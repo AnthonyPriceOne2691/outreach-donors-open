@@ -47,7 +47,7 @@ import logging
 from dataclasses import dataclass
 from datetime import UTC, datetime
 
-from sqlalchemy import select, update
+from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from backend.features.core import stages, window
@@ -61,6 +61,7 @@ from backend.features.letters import (
     mailbox,
     recipient_dns,
     reply_to,
+    send_attempt,
     settle,
     site_role,
     stoplist,
@@ -245,12 +246,19 @@ class Sending:
         sender = await self._sender(target, from_sender_id)
         own = own_headers(target.message.id, sender_email=sender.email, real=transport.real)
 
+        # Пока ждали DNS и выбирали ящик, окно получателя могло закрыться.
+        await self._check_window(target)
+
         # Факт отправки — в базе до вызова почты, и захватом: второй
         # одновременный запрос получает отказ здесь, а не письмо донору.
         await self._claim(target, sender, own)
 
+        # Ответ почты может прийти уже в следующие сутки UTC.
+        moment = self._moment()
         provider_id = await self._hand_over(target, sender, own, transport, in_reply_to=in_reply_to)
-        await self._settle(target, sender, transport, provider_id=provider_id, author_id=author_id)
+        await self._settle(
+            target, sender, transport, moment=moment, provider_id=provider_id, author_id=author_id
+        )
         return SendOutcome(
             message_id=target.message.id,
             sender_email=sender.email,
@@ -294,40 +302,8 @@ class Sending:
         )
 
     async def _claim(self, target: _Target, sender: SenderModel, own: identity.OwnHeaders) -> None:
-        """Перевести письмо в «отправляется» — только если оно всё ещё в очереди.
-
-        Статус из `_target` мог устареть: между чтением и записью успевает
-        второй запрос — двойной щелчок, экран и консоль, проход добивок.
-        Условие проверяет база, в том же `UPDATE`: второй ждёт блокировку
-        строки, после фиксации первого видит «отправляется» и строку не берёт.
-        Фиксация своя: между ней и почтой ничего не должно остаться
-        незаписанным — и свой Message-ID в первую очередь.
-        """
-        claimed = await self._session.execute(
-            update(MessageModel)
-            .where(
-                MessageModel.id == target.message.id,
-                MessageModel.status == MessageStatus.QUEUED,
-            )
-            .values(
-                status=MessageStatus.SENDING,
-                sender_id=sender.id,
-                internet_message_id=own.message_id,
-            )
-            .returning(MessageModel.id)
-            # Прочитанное письмо получает новые значения, только если строка
-            # захвачена. Сессия не сбрасывает прочитанное при фиксации, и без
-            # этого возврат в очередь при отказе почты не записался бы — для
-            # базы «не изменилось», и письмо застряло бы в «отправляется».
-            .execution_options(synchronize_session="fetch")
-        )
-        if claimed.first() is None:
-            raise NotQueuedError(
-                f"Письмо №{target.message.id} уже не в очереди: его секундой раньше "
-                "взяла другая отправка. Второе письмо тому же донору не уходит — "
-                "чем кончилась первая, видно в очереди писем"
-            )
-        await self._session.commit()
+        """Захватить письмо перед передачей транспорту."""
+        await send_attempt.claim(self._session, target.message, sender.id, own.message_id)
 
     async def _check_review(self, target: _Target) -> None:
         """Решение человека проверяется при отправке, а не только при сборке.
@@ -425,7 +401,7 @@ class Sending:
         *,
         in_reply_to: str | None = None,
     ) -> str:
-        """Отдать письмо почте. Отказ возвращает письмо в очередь."""
+        """Отдать письмо почте. Отказ возвращает в очередь только свою попытку."""
         outgoing = Outgoing(
             message_id=target.message.id,
             to=target.email,
@@ -444,14 +420,7 @@ class Sending:
         try:
             return await transport.send(outgoing)
         except TransportError as exc:
-            # Почта сказала «нет» — эта попытка точно не ушла, и письмо можно
-            # вернуть в очередь без риска отправить второе. Ящик и идентификатор —
-            # прежние, а не этой попытки: повтор может пойти с другого домена,
-            # а прежняя попытка, если была, могла уйти — по её следу событие
-            # платформы запишет письмо ушедшим (`unknown_outcome.py`).
-            target.message.status = MessageStatus.QUEUED
-            target.message.sender_id, target.message.internet_message_id = target.before
-            await self._session.commit()
+            await send_attempt.requeue(self._session, target.message, target.before, own.message_id)
             raise SendError(str(exc)) from exc
         except Exception:
             # Связь оборвалась: ушло или нет — неизвестно. Письмо остаётся
@@ -471,6 +440,7 @@ class Sending:
         sender: SenderModel,
         transport: Transport,
         *,
+        moment: datetime,
         provider_id: str,
         author_id: int | None,
     ) -> None:
@@ -486,7 +456,7 @@ class Sending:
         await settle.record_sent(
             self._session,
             target.message,
-            moment=self._moment(),
+            moment=moment,
             provider_id=provider_id,
             author_id=author_id,
             witness=witness,

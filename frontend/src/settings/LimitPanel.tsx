@@ -19,6 +19,8 @@
  * предложениями, итогом вперёд («Своего потолка нет: каждый прогон идёт по смете…»), и соединяет их
  * точкой с пробелом. Первое предложение — законченная мысль: оговорка внутри него не теряется, как
  * потерялась бы, если резать по двоеточию («Потолка нет: платные уровни не зовутся»).
+ * Для добивок аутрича сразу показываем направление и последствие суточного ограничения.
+ * Полное объяснение сервера остаётся в подсказке.
  *
  * **Задачи — свёрнутыми группами с числом** («Продажи · 8»): строка задачи — кнопка, строки под ней
  * — по нажатию. Задач несколько — все свёрнуты; одна — раскрыта: нажатие ради единственной группы
@@ -113,22 +115,30 @@ function Cost({ row }: { row: LimitRow }) {
   );
 }
 
+/** У добивок трёх направлений одинаковое действие. Различаем строки по ключу сервера. */
+function followupAction(key: string): string | null {
+  if (key === 'outreach.donors.mail.followup') return 'Добивки донорам';
+  if (key === 'outreach.advertisers.mail.followup') return 'Добивки рекламодателям';
+  return null;
+}
+
 /** Первое предложение ограничения: предложения сервер соединяет точкой с пробелом. */
 function headOf(now: string): string {
   return now.split('. ')[0] ?? now;
 }
 
-/** Текущее ограничение: первое предложение — в ячейке, целиком — «i» окошком по нажатию (длинное, а
- *  на телефоне наведения нет). Значок держится рядом с последним словом (`limitNow`). */
-function Now({ row }: { row: LimitRow }) {
-  if (row.now === null) return <Text size="xs">{NOTHING}</Text>;
-  const head = headOf(row.now);
+/** Для добивок аутрича показываем итог по суточному пределу, включая ноль.
+ *  Остальным строкам оставляем первое предложение. Полный текст открывается по «i». */
+function Now({ row, followup }: { row: LimitRow; followup: string | null }) {
+  const summary = row.per_day === null ? 'Суточный предел неизвестен' : 'Сверх лимита — завтра';
+  if (row.now === null) return <Text size="xs">{followup === null ? NOTHING : summary}</Text>;
+  const head = followup === null ? headOf(row.now) : summary;
   return (
     <Text size="xs" className="limitNow">
       <span>{head}</span>
-      {head !== row.now && (
+      {(followup !== null || head !== row.now) && (
         <InfoHint
-          name={`Текущее ограничение: ${row.service}, ${row.action}`}
+          name={`Текущее ограничение: ${row.service}, ${followup ?? row.action}`}
           width={300}
           interactive
         >
@@ -171,6 +181,7 @@ interface RowProps {
 }
 
 function Row({ row, id, onChange }: RowProps) {
+  const followup = followupAction(row.key);
   return (
     <Table.Tr id={id}>
       <Table.Td>
@@ -178,7 +189,7 @@ function Row({ row, id, onChange }: RowProps) {
           {row.unit === '$' ? row.service : `${row.service}, ${row.unit}`}
         </Text>
         <Text size="xs" c="dimmed">
-          {row.action}
+          {followup ?? row.action}
         </Text>
       </Table.Td>
       <Table.Td data-label="Охват" className="wrapCell limitWide">
@@ -196,7 +207,7 @@ function Row({ row, id, onChange }: RowProps) {
         <Cost row={row} />
       </Table.Td>
       <Table.Td data-label="Текущее ограничение" className="wrapCell limitWide">
-        <Now row={row} />
+        <Now row={row} followup={followup} />
       </Table.Td>
       <Table.Td data-label="Откуда значение" className="wrapCell limitWide">
         <Source text={row.source} />

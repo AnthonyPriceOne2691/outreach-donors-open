@@ -44,10 +44,8 @@
 **Пачка продаж** (`check_batch`) спрашивает модуль ещё и о том, можно ли пачкой: пока включена
 автоотправка, первые письма продаж уходят проходом по одному с ящика, и пачка — отказ словами.
 
-**Политика этапа** (`mail_policy`, Ф4) — что почта делает с письмами этапа сверх
-общих правил: окно получателя (4.3). У доноров и рекламодателей — нынешнее
-поведение (`CURRENT`), у продаж — ответ модуля продаж тем же мостом
-(`SalesMail.policy`), а не вторым реестром; поломка модуля и здесь — «не подключены».
+**Политика этапа** (`mail_policy`, Ф4). Доноры и рекламодатели используют `CURRENT`.
+У продаж мост запрашивает `SalesMail.policy` и при сбое сообщает, что продажи не подключены.
 
 **Переписки адресата** (`sales_threads_to`) — стоп-листу: письма продаж уходят адресу лида без
 строки `contacts`, и снять назначенное адресу (`letters/stoplist.stop_pending`) без вопроса модулю
@@ -66,16 +64,20 @@ from collections.abc import Awaitable, Callable, Collection, Sequence
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Literal, Protocol, assert_never, cast
 
-from backend.features.core.box_rules import SoftSignals
+from backend.features.core import box_rules
+from backend.features.core import mail_policy as _mail_policy
 from backend.features.core.domain import Stage
 
 if TYPE_CHECKING:
     from sqlalchemy.ext.asyncio import AsyncSession
 
     from backend.features.core.models.outreach import MessageModel
-    from backend.features.core.window import Pace, SendWindow
 
 logger = logging.getLogger(__name__)
+
+SoftSignals = box_rules.SoftSignals
+MailPolicy = _mail_policy.MailPolicy
+CURRENT = _mail_policy.CURRENT
 
 #: Почему почта не делает того, о чём просят, для этапа продаж.
 SALES_NOT_CONNECTED = "продажи к почте ещё не подключены"
@@ -212,25 +214,6 @@ class Recipient:
     def from_name(self, shared: str) -> str:
         """Имя в From: своё у этапа (продажи) или общее `shared`."""
         return self.sender_name or shared
-
-
-@dataclass(frozen=True, slots=True)
-class MailPolicy:
-    """Что почта делает с письмами этапа сверх общих правил (Ф4); пустая — как было."""
-
-    #: Окно получателя (`window.py`): письмо уходит в его рабочие часы. Пусто — в любой час.
-    window: SendWindow | None = None
-    #: Как этап судит ящик (`outreach/health.py`). Пусто — не судит.
-    soft: SoftSignals | None = None
-    #: Сторож почты этапа (`ops/mail_watch.py`): ящик молчит, отправить некому, все на паузе.
-    watch: bool = False
-    #: Темп автоотправки первых писем (`window.Pace`). Пусто — автоматической отправки нет.
-    pace: Pace | None = None
-
-
-#: Политика доноров и рекламодателей: окна и темпа нет, ящик судят те же пороги, что у продаж
-#: (02.11.2026, `outreach/health.py`).
-CURRENT = MailPolicy(soft=SoftSignals())
 
 
 @dataclass(frozen=True, slots=True)
