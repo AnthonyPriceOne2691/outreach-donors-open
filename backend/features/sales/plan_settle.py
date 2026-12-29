@@ -126,7 +126,7 @@ async def numbers(session: AsyncSession, row: SalesPlanHypothesisModel, spent: S
 
 async def letters_left(session: AsyncSession, hypothesis_id: int, *, now: datetime) -> bool:
     """Остались ли у лидов гипотезы первые письма, которые уйдут (шапка модуля)."""
-    queued = await session.scalar(
+    queued = (
         select(func.count())
         .select_from(MessageModel)
         .join(SalesThreadModel, SalesThreadModel.thread_id == MessageModel.thread_id)
@@ -138,7 +138,9 @@ async def letters_left(session: AsyncSession, hypothesis_id: int, *, now: dateti
             SalesLeadModel.status == LeadStatus.READY,
         )
     )
-    if queued:
+    if await session.scalar(queued):
         return True
     found = await queue_plan.decisions(session, now=now, hypothesis_id=hypothesis_id)
-    return found.writes.get(hypothesis_id, 0) > 0
+    # Между чтениями сборка могла поставить письмо последнего готового лида.
+    # Тогда decisions уже не видит его среди кандидатов. Перед завершением сверяем очередь снова.
+    return found.writes.get(hypothesis_id, 0) > 0 or bool(await session.scalar(queued))

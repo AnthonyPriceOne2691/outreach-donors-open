@@ -11,7 +11,6 @@ import userEvent from '@testing-library/user-event';
 import { beforeEach, describe, expect, it } from 'vitest';
 
 import { AppRoutes } from '../App';
-import { formatDateTime } from '../format';
 import { ADMIN, OPERATOR, TOKEN_KEY } from '../test/fixtures';
 import { renderWith } from '../test/render';
 import type { Call } from '../test/server';
@@ -193,8 +192,12 @@ const HANDOFF: SalesHandoff = {
   telegram_words: 'отправлено',
 };
 
-const HANDOFF_LINE =
-  `Передан в CRM ${formatDateTime(HANDOFF.at)}: Kommo — сделка №4417, ` + 'Telegram — отправлено.';
+function expectHandoffStatus(container: HTMLElement) {
+  const status = within(container);
+  expect(status.getByText('Передача записана 09.11.2026, 09:00')).toBeInTheDocument();
+  expect(status.getByText('Kommo — сделка №4417 подтверждена')).toBeInTheDocument();
+  expect(status.getByText('Telegram — личное сообщение принято сервисом')).toBeInTheDocument();
+}
 
 /** Лид передан по раннему ответу, а новый ответ модель разобрала неуверенно — он ждёт человека
  *  (замечание 08.12.2026: кнопок у такой карточки не было, и ответ висел вечно). */
@@ -238,7 +241,7 @@ describe('«Закрыть без ответа» у переданного ли�
     await opened();
 
     const card = screen.getByRole('region', { name: 'Ответ ждёт человека' });
-    expect(within(card).getByText(HANDOFF_LINE)).toBeInTheDocument();
+    expectHandoffStatus(card);
     expect(within(card).getByText(/olga@zayavka\.example\.test/)).toBeInTheDocument();
     expect(within(card).queryByRole('button', { name: 'Передать в CRM' })).not.toBeInTheDocument();
 
@@ -253,7 +256,7 @@ describe('«Закрыть без ответа» у переданного ли�
 
     // Ответ снят — у переписки снова одна строка передачи, без кнопок.
     const line = await screen.findByRole('region', { name: 'Передача в CRM' });
-    expect(within(line).getByText(HANDOFF_LINE)).toBeInTheDocument();
+    expectHandoffStatus(line);
     expect(screen.queryByRole('button', { name: BUTTON })).not.toBeInTheDocument();
     expect(posts(recorded.calls, PATH).map((call) => call.body)).toEqual([{ reply_id: 62 }]);
     expect(posts(recorded.calls, '/api/sales/threads/8/handoff')).toHaveLength(0);

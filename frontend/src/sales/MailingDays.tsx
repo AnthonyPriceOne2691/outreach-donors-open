@@ -5,8 +5,8 @@
  *
  * **Числа — прогноза** (`GET /letters/forecast`): мощность дня — правилом экрана «Домены рассылки»
  * с разгоном (ящик, ещё не писавший, начинает его в первый день отправки), план первых — мощность,
- * но не больше, чем есть что отправить (у продаж — сначала очередь, затем лиды, которым сборка
- * напишет); добивки — условием прохода добивок. Почему в день уйдёт меньше мощности или ничего —
+ * но не больше, чем есть что отправить. У продаж после очереди учитывается известный запас сборки.
+ * Добивки — условием прохода добивок. Почему в день уйдёт меньше мощности или ничего —
  * словами сервера в той же строке: день без окна получателя — ноль с причиной, а не мощность,
  * которую некому потратить.
  *
@@ -130,10 +130,12 @@ export interface PlanWords {
   supply: string;
 }
 
-const SALES_WORDS: PlanWords = {
-  boxes: 'ящики продаж',
-  supply: 'сначала очередь, затем лиды, которым сборка напишет',
-};
+/** Без сведений о запасе сервер планирует только очередь. Нулевой запас известен. */
+function salesSupply(extra: MailingForecastView['supply_extra']): string {
+  if (extra === null) return 'только письма в очереди. Запас сборки неизвестен';
+  if (extra === 0) return 'только письма в очереди. Запас сборки равен нулю';
+  return 'сначала очередь, затем лиды, которым сборка напишет';
+}
 
 function PlanHint({ words, window }: { words: PlanWords; window: string }) {
   return (
@@ -167,12 +169,16 @@ const PAST_HINT =
  *  ниже, а лимиты без окна получателя и темпа. Ушедшего здесь нет: оно в колонках факта
  *  (12.11.2026). Сниженные лимиты — словами сервера, янтарной плашкой, как другие «нужно
  *  внимание» вкладки: мощность дня меньше обычной, и это не сбой. */
-function Today({ today }: { today: ForecastToday }) {
+function Today({ view }: { view: MailingForecastView }) {
+  const { today } = view;
+  // Причину непрочитанного лимита уже показывает MailingBlocked. Известный ноль сохраняем.
   return (
     <>
-      <Text size="sm" px="md" className="mailingToday">
-        {`Сегодня лимиты ящиков пустят ещё ${formatNumber(today.remaining_first)}\u00a0первых.`}
-      </Text>
+      {view.unread_limit === null && (
+        <Text size="sm" px="md" className="mailingToday">
+          {`Сегодня лимиты ящиков пустят ещё ${formatNumber(today.remaining_first)}\u00a0первых.`}
+        </Text>
+      )}
       {today.cut === null ? null : (
         <Alert color="yellow" py={6} px="sm" mx="md" className="mailingCut">
           <Text size="sm">{today.cut}</Text>
@@ -355,7 +361,7 @@ function PlanDays({ view }: { view: MailingForecastView }) {
   const one = oneReason(view.days);
   return (
     <>
-      <Today today={view.today} />
+      <Today view={view} />
       {one === null ? null : (
         <Group gap={4} px="md" wrap="nowrap" align="flex-start" className="mailingWhyAll">
           <Text size="sm">Во все дни меньше мощности:</Text>
@@ -457,7 +463,8 @@ function Layer({ title, shown, children }: { title: string; shown: boolean; chil
 }
 
 /** План и факт — вкладками: заголовок блока — переключатель, «как считается» — у каждой вкладки. */
-export function MailingDaysTabs({ view, words = SALES_WORDS }: PlanProps) {
+export function MailingDaysTabs({ view, words }: PlanProps) {
+  const planWords = words ?? { boxes: 'ящики продаж', supply: salesSupply(view.supply_extra) };
   const narrow = useMediaQuery(NARROW, false, { getInitialValueInEffect: false }) === true;
   const [tab, setTab] = useState<'plan' | 'past'>('plan');
   const plan = tab === 'plan';
@@ -475,7 +482,7 @@ export function MailingDaysTabs({ view, words = SALES_WORDS }: PlanProps) {
           style={narrow ? { flex: 1 } : undefined}
         />
         <InfoHint name={`Как считается «${title}»`} width={360}>
-          {plan ? <PlanHint words={words} window={windowLine(view)} /> : PAST_HINT}
+          {plan ? <PlanHint words={planWords} window={windowLine(view)} /> : PAST_HINT}
         </InfoHint>
       </Group>
       <div style={LAYERS}>

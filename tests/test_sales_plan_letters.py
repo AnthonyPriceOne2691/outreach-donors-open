@@ -166,6 +166,60 @@ async def test_a_build_without_new_letters_is_left_to_the_autobuild_pass(
     assert put(jobs) == ([QUEUE_JOB, SEGMENT_JOB] if again else [SEGMENT_JOB])
 
 
+async def test_partial_stop_waits(
+    session: AsyncSession, jobs: _AutoJobs, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """После первого письма сборку остановил потолок модели. После сброса потолка
+    сбор лидов продолжается, а письма ждут очередного прохода автосборки."""
+    row = await collecting(session)
+    job = jobs.known[queue_start.start(jobs, row.hypothesis_id, 5, auto=True).id]
+    job.finish({"prepared": 1, "refreshed": 0, "waiting": {}, "stopped": "потолок модели продаж"})
+    jobs.enqueued.clear()
+    # После сброса потолка автосборке снова нужна та же гипотеза.
+    wants(monkeypatch, row.hypothesis_id)
+
+    turn = await step(session, jobs)
+
+    assert turn.did is Did.LAUNCHED
+    assert put(jobs) == [SEGMENT_JOB]
+
+    await autobuild.step(session, jobs, now=LATER + timedelta(minutes=10))
+    assert put(jobs) == [SEGMENT_JOB, QUEUE_JOB]
+    assert jobs.enqueued[-1][0] == (QUEUE_JOB, row.hypothesis_id, SHORT)
+
+
+async def test_candidate_changed(
+    session: AsyncSession, jobs: _AutoJobs, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Конвейер проверил А, а повторный выбор дал Б с упавшей сборкой.
+    Сбор лидов идёт дальше, повтор Б остаётся штатному проходу автосборки."""
+    row = await collecting(session)
+    other = await _second(session)
+    failed = jobs.known[queue_start.start(jobs, other, 5, auto=True).id]
+    failed.status = JobStatus.FAILED
+    jobs.enqueued.clear()
+    chosen: list[int] = []
+
+    async def plan(_session: AsyncSession, _jobs: _AutoJobs, *, now: datetime) -> Plan:
+        candidate = other if chosen else row.hypothesis_id
+        chosen.append(candidate)
+        return Plan(20, 3, candidate, "Выдуманная гипотеза", day=now.date())
+
+    monkeypatch.setattr(autobuild, "plan", plan)
+    turn = await step(session, jobs)
+
+    assert chosen == [row.hypothesis_id, other]
+    assert turn.did is Did.LAUNCHED
+    assert put(jobs) == [SEGMENT_JOB]
+    assert jobs.known[build_job_id(other)] is failed
+    assert failed.get_status() is JobStatus.FAILED
+
+    later = LATER + timedelta(seconds=sales_cfg.AUTOBUILD_PASS_SEC)
+    await autobuild.step(session, jobs, now=later)
+    assert put(jobs) == [SEGMENT_JOB, QUEUE_JOB]
+    assert jobs.enqueued[-1][0] == (QUEUE_JOB, other, SHORT)
+
+
 async def test_the_outcome_of_the_crashed_build_is_kept_before_the_next_one_is_put(
     session: AsyncSession, jobs: _AutoJobs, monkeypatch: pytest.MonkeyPatch
 ) -> None:

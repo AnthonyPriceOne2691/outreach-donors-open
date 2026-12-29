@@ -13,7 +13,7 @@ from __future__ import annotations
 
 import pytest
 from backend.features.agent.cleaning import ROLE_PLACEHOLDER
-from backend.features.agent.stages import SkipKind
+from backend.features.agent.stages import Conversation, SkipKind
 from backend.features.sales import kb
 from backend.features.sales import sender as sales_sender
 from backend.features.sales.agent import brief, judge, moves, reading
@@ -81,6 +81,47 @@ async def test_a1_price_question_with_no_prices_named_gets_the_call_link_and_no_
         "judge": judge.PROMPT_VERSION,
         "moves": moves.table().version,
     }
+
+
+async def test_price_disabled_during_classify(
+    session: AsyncSession, llm: Plug, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Отключённая во время разбора цена не попадает в факты и метаданные брифа."""
+    await world(session)
+    price = kb.entry(
+        kind="price_policy",
+        language="ru",
+        title="Цена дизайна",
+        text="Дизайн стоит $700.",
+        tags=["дизайн"],
+    )
+    row = await kb.add(session, price, author="тест", author_id=None)
+    price_id = row.id
+    before = await kb.version(session)
+    llm(situation=[{"situation": "asks_price", "confidence": 0.95, "tags": ["дизайн"]}])
+    classify = sales_situation.classify
+
+    async def disable_price(
+        session: AsyncSession, conversation: Conversation, *, tags: tuple[str, ...]
+    ) -> sales_situation.Situation:
+        assert "дизайн" in tags
+        result = await classify(session, conversation, tags=tags)
+        await kb.change(session, price_id, {"active": False}, author="тест", author_id=None)
+        await session.flush()
+        return result
+
+    monkeypatch.setattr(sales_situation, "classify", disable_price)
+    found = await brief.brief(session, talk((False, "Сколько стоит дизайн?")))
+
+    assert found.skip is None
+    assert found.meta["move"] == "price"
+    assert not any("$700" in line for line in found.facts)
+    assert price_id not in found.meta["kb_ids"]
+    assert str(price_id) not in found.meta["kb_titles"]
+    assert found.meta["kb_version"] != before
+    assert found.meta["kb_version"] == await kb.version(session)
+    assert any("Делаем аудит сайтов" in line for line in found.facts)
+    assert f"[cta call] {CALL}" in found.facts
 
 
 async def test_a2_thanks_needs_no_reply_and_gives_no_facts(

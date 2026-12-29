@@ -32,14 +32,15 @@
 from __future__ import annotations
 
 from collections.abc import Collection, Mapping
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
+from datetime import datetime
 
 from sqlalchemy import ColumnElement, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import InstrumentedAttribute
 
 from backend.config import sales_accept_all as accept_all_cfg
-from backend.features.sales import funnel
+from backend.features.sales import bounced_elsewhere, funnel
 from backend.features.sales.models import SalesLeadModel
 from backend.features.sales.unconfirmed import first_letter as address_hold
 
@@ -90,6 +91,11 @@ class Closed:
 
     tallies: Mapping[int, Tally] = field(default_factory=dict)
     limit_pct: float = 0.0
+    bounced_addresses: frozenset[str] = frozenset()
+
+    def bounced(self, lead: SalesLeadModel) -> bool:
+        """Отказ доставки относится к адресу независимо от порога гипотезы."""
+        return lead.email.strip().lower() in self.bounced_addresses
 
     def why(self, lead: SalesLeadModel) -> str | None:
         """Почему первое письмо лида не уходит из-за доли отказов его гипотезы; `None` — уходит:
@@ -109,8 +115,9 @@ def first_letter(lead: SalesLeadModel, closed: Closed) -> str | None:
     сборки (`queue_plan.plan_of`), автосборки (`autobuild.queued`), окна автоотправки
     (`autosend_window.in_window`) и отправки (`mail._first_problem`): сперва проверка адреса
     (`unconfirmed.first_letter`: выдуманный вердикт при живом, `unknown`), потом доля отказов
-    accept_all в гипотезе (`Closed.why`)."""
-    return address_hold(lead) or closed.why(lead)
+    accept_all в гипотезе (`Closed.why`) и история доставки по адресу."""
+    held = address_hold(lead) or closed.why(lead)
+    return held or (bounced_elsewhere.WORDS if closed.bounced(lead) else None)
 
 
 async def tallies(
@@ -147,8 +154,14 @@ async def closed(session: AsyncSession, hypothesis_ids: Collection[int] | None =
     return Closed({own: tally for own, tally in found.items() if tally.over(limit, least)}, limit)
 
 
-async def closed_for(session: AsyncSession, leads: Collection[SalesLeadModel]) -> Closed:
-    """Закрытые гипотезы — только среди гипотез тех `leads`, чей адрес accept_all: остальным
-    доля отказов первому письму не мешает. Таких лидов нет — `NOTHING`, и база не читается."""
+async def closed_for(
+    session: AsyncSession, leads: Collection[SalesLeadModel], *, now: datetime | None = None
+) -> Closed:
+    """История адресов всей партии и доля отказов только для гипотез с accept_all.
+
+    Перед отправкой первого письма проверка заново читает историю его получателя.
+    """
     own = {lead.hypothesis_id for lead in leads if is_accept_all(lead)}
-    return await closed(session, own) if own else NOTHING
+    shut = await closed(session, own) if own else NOTHING
+    bounced = await bounced_elsewhere.blocked(session, leads, now)
+    return replace(shut, bounced_addresses=bounced) if bounced else shut

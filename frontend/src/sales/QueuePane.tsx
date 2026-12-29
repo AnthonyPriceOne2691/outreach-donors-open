@@ -52,7 +52,6 @@
 
 import {
   Alert,
-  Anchor,
   Badge,
   Button,
   Group,
@@ -64,10 +63,9 @@ import {
   Text,
 } from '@mantine/core';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { useState } from 'react';
-import { Link } from 'react-router-dom';
+import { useEffect, useState } from 'react';
 
-import { refusalOf } from '../api/client';
+import { ApiError, refusalOf } from '../api/client';
 import { fetchJob } from '../api/jobs';
 import { buildSalesQueue } from '../api/sales';
 import { chainLanguageTitle } from '../api/salesLabels';
@@ -80,14 +78,14 @@ import { NumberField } from '../components/NumberField';
 import { numberRefusal, numberText, validNumber } from '../components/numberText';
 import type { NumberRule } from '../components/numberText';
 import { formatNumber } from '../format';
-import { JobLine, jobRestarted } from '../jobs/JobLine';
+import { JobLine } from '../jobs/JobLine';
+import { ACTIVE_JOB } from '../jobs/startedJob';
 import { SendQueue } from '../letters/SendQueue';
 import { notify } from '../notices';
-import { remember, remembered } from '../storage';
+import { forget, remember, remembered } from '../storage';
 import { AutoLines } from './AutoLines';
 import { BuildLetter } from './BuildLetter';
-import { salesTabLink } from './leadFilters';
-import { QueueEtaLine } from './QueueEtaLine';
+import { MailingLink, QueueEtaLine } from './QueueEtaLine';
 import { nothingToSend, QueueOutcome } from './QueueOutcome';
 import { reasonHead } from './mailingData';
 import { buildJobKey, buildLetters, QUEUE_QUERY_KEY, queueLine, useSalesQueue } from './queueData';
@@ -119,7 +117,8 @@ function Connection({ view }: { view: SalesQueueView }) {
           продажи подключены
         </Badge>
         <Text size="sm" c="dimmed" className="queueConnected">
-          Учётка почты, отписка и «Отправитель» на месте — письма соберутся и уйдут.
+          Учётка почты, отписка и «Отправитель» на месте. Письмо со старой ценой ждёт повторной
+          сборки, с непроверенным адресом — проверки адреса.
         </Text>
       </Group>
     );
@@ -147,7 +146,7 @@ function Connection({ view }: { view: SalesQueueView }) {
 /** Цепочка языка одной строкой: полна ли и чья — словами сервера. */
 function chainLine(state: ChainState): string {
   const whose = state.source === 'own' ? 'своя цепочка гипотезы' : 'общая цепочка';
-  if (state.missing.length === 0) return `${whose} полна — лиды на этом языке получат письма.`;
+  if (state.missing.length === 0) return `${whose} полна — все шаблоны на этом языке есть.`;
   return `${whose}: нет ${state.missing.join(', ')} — лиды на этом языке ждут.`;
 }
 
@@ -221,18 +220,7 @@ function NothingToBuild({ view }: { view: SalesQueueView }) {
       ) : (
         <>
           ; без письма {formatNumber(view.unwritten)} —{' '}
-          <Anchor
-            component={Link}
-            to={salesTabLink('mailing', view.hypothesis_id)}
-            size="sm"
-            fw={500}
-            c="var(--ink)"
-            underline="always"
-            className="inkLink"
-          >
-            почему, сказано в «Рассылке»
-          </Anchor>
-          .
+          <MailingLink hypothesis={view.hypothesis_id}>почему, сказано в «Рассылке»</MailingLink>.
         </>
       )}
     </Text>
@@ -248,14 +236,32 @@ function BuildQueue({ view }: { view: SalesQueueView }) {
   // Число берётся при нажатии: набранное не годится — числа нет, и кнопка закрыта.
   const limit = validNumber(typed, rule);
   const [jobId, setJobId] = useState<string | null>(() => remembered(buildJobKey(hypothesis)));
+  // JobLine ведёт опрос. Здесь наблюдаем тот же кэш и различаем ожидание и ошибку чтения.
+  const job = useQuery({
+    queryKey: ['job', jobId],
+    queryFn: () => fetchJob(jobId ?? ''),
+    enabled: false,
+    retry: false,
+  });
+  const missing = job.error instanceof ApiError && job.error.status === 404;
+  const state = job.data?.state;
+  const building =
+    jobId !== null && !missing && (job.isError || state === undefined || ACTIVE_JOB.has(state));
+  // Сервер хранит итог неделю. Устаревший номер забываем только у своей гипотезы.
+  // Сообщение остаётся на экране до следующей постановки, опрос старой задачи прекращается.
+  useEffect(() => {
+    if (!missing || jobId === null) return;
+    const key = buildJobKey(hypothesis);
+    if (remembered(key) === jobId) forget(key);
+  }, [hypothesis, jobId, missing]);
   const build = useMutation({
     mutationFn: (count: number) => buildSalesQueue({ hypothesis_id: hypothesis, limit: count }),
     onSuccess: (queued) => {
+      // Номер постоянный. Сбрасываем прежний итог до показа новой задачи, чтобы старое
+      // состояние «готово» не открыло кнопку во время первого запроса новой сборки.
+      void client.resetQueries({ queryKey: ['job', queued.job_id], exact: true });
       setJobId(queued.job_id);
       remember(buildJobKey(hypothesis), queued.job_id);
-      // Номер сборки гипотезы постоянный: строка с ним уже знает исход прежней сборки и сама
-      // больше не спрашивает — без этого показала бы прежний итог.
-      void jobRestarted(client, queued.job_id);
       notify({ message: 'Сборка очереди ушла в очередь задач', color: 'green' });
     },
   });
@@ -269,7 +275,12 @@ function BuildQueue({ view }: { view: SalesQueueView }) {
             под полем раздувала его до своей ширины. Подпись — не `<label>`: в ней кнопка.
             Отказ — над полем: ряд с кнопкой выровнен по низу и не пляшет. */}
         <NumberField
-          label={<HintLabel label="Писем за раз" hint="Каждое стоит вызова модели." />}
+          label={
+            <HintLabel
+              label="Писем за раз"
+              hint="На одно письмо может уйти несколько вызовов модели."
+            />
+          }
           labelProps={{ labelElement: 'div' }}
           aria-label="Писем за раз"
           value={typed}
@@ -283,10 +294,10 @@ function BuildQueue({ view }: { view: SalesQueueView }) {
         />
         <Button
           className="press"
-          disabled={!mayWrite || !view.connected || empty || limit === null}
+          disabled={!mayWrite || !view.connected || empty || limit === null || building}
           loading={build.isPending}
           onClick={() => {
-            if (limit !== null) build.mutate(limit);
+            if (limit !== null && !building && !build.isPending) build.mutate(limit);
           }}
         >
           Собрать очередь
@@ -299,7 +310,32 @@ function BuildQueue({ view }: { view: SalesQueueView }) {
           {refusalOf(build.error)}
         </Alert>
       ) : null}
-      {jobId !== null ? (
+      {jobId !== null && job.isPending ? (
+        <Text size="sm" role="status">
+          Проверяем состояние сборки…
+        </Text>
+      ) : null}
+      {jobId !== null && job.error !== null ? (
+        <Alert
+          color="yellow"
+          title={missing ? 'Предыдущая задача не найдена' : 'Состояние сборки неизвестно'}
+        >
+          <Stack gap={6} align="flex-start">
+            <Text size="sm">{refusalOf(job.error)}</Text>
+            {!missing && (
+              <Button
+                variant="light"
+                size="compact-sm"
+                loading={job.isFetching}
+                onClick={() => void job.refetch()}
+              >
+                Проверить состояние сборки
+              </Button>
+            )}
+          </Stack>
+        </Alert>
+      ) : null}
+      {jobId !== null && !missing ? (
         <>
           <JobLine
             jobId={jobId}

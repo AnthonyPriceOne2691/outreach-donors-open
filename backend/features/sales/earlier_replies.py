@@ -6,6 +6,10 @@
 передача телемаркетологу — отвечает и на ранние: они перестают ждать словами «решён следующим
 ответом №N: <вид>» (решение владельца 09.11).
 
+При отказе «не интересно» или «не сейчас» снимаются только ответы самого отказавшегося.
+Чужой вопрос остаётся в очереди даже после закрытия рассылки. Если адрес неизвестен,
+совпадение авторов не установлено. Успешная передача охватывает весь диалог.
+
 **Что снимается.** Ответы человека этого диалога с меньшим номером, которые ждут человека
 (`threads.review_of`) и уже разобраны — в снимке есть вид. Неразобранный ответ (отказ модели,
 продажи были выключены) ждёт дальше: снимок без вида задача разбора возьмёт снова, и закрытый здесь
@@ -17,12 +21,14 @@ from __future__ import annotations
 
 import logging
 
-from sqlalchemy import select
+from sqlalchemy import Select, false, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from backend.features.core.domain import Stage
 from backend.features.core.models.outreach import ReplyModel
 from backend.features.outreach.threads import review_of
+from backend.features.sales.reply_kind import SalesKind
+from backend.features.sales.reply_routes import KIND_WORDS, Decision, Route
 
 logger = logging.getLogger(__name__)
 
@@ -30,17 +36,41 @@ logger = logging.getLogger(__name__)
 LATER = "решён следующим ответом"
 
 
-async def settle_earlier(session: AsyncSession, reply: ReplyModel, words: str) -> tuple[int, ...]:
-    """Снять ожидание с ранних разобранных ответов диалога `reply` словами решения по нему."""
+async def settle_decision(
+    session: AsyncSession, reply: ReplyModel, kind: SalesKind, decision: Decision
+) -> None:
+    """Отказ снимает ожидание только у своего автора. Передача решается отдельно."""
+    if not decision.waits:
+        await settle_earlier(
+            session,
+            reply,
+            KIND_WORDS[kind],
+            same_sender_only=decision.route is Route.CLOSED,
+        )
+
+
+def _earlier(reply: ReplyModel, *, same_sender_only: bool) -> Select[tuple[ReplyModel]]:
+    """При отказе сравниваем адреса входящих писем, включая ответы с другого ящика."""
+    query = (
+        select(ReplyModel)
+        .where(ReplyModel.thread_id == reply.thread_id, ReplyModel.id < reply.id)
+        .order_by(ReplyModel.id)
+    )
+    if not same_sender_only:
+        return query
+    sender = (reply.from_email or "").strip().lower()
+    if not sender:
+        return query.where(false())
+    return query.where(func.lower(func.trim(ReplyModel.from_email)) == sender)
+
+
+async def settle_earlier(
+    session: AsyncSession, reply: ReplyModel, words: str, *, same_sender_only: bool = False
+) -> tuple[int, ...]:
+    """Снять ожидание с ранних разобранных ответов в пределах принятого решения."""
     if reply.thread_id is None:
         return ()
-    earlier = (
-        await session.scalars(
-            select(ReplyModel)
-            .where(ReplyModel.thread_id == reply.thread_id, ReplyModel.id < reply.id)
-            .order_by(ReplyModel.id)
-        )
-    ).all()
+    earlier = (await session.scalars(_earlier(reply, same_sender_only=same_sender_only))).all()
     said = f"{LATER} №{reply.id}: {words}"
     settled = tuple(one.id for one in earlier if _settle(one, said))
     if settled:
