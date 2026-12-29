@@ -21,7 +21,8 @@ MQL (Ф5: в сводке — проект, услуги и ГЕО); их бер
 from __future__ import annotations
 
 from collections.abc import Iterable, Mapping
-from typing import Any
+from datetime import datetime
+from typing import Any, TypedDict
 
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -54,6 +55,55 @@ async def latest_reply(session: AsyncSession, thread_id: int) -> ReplyModel | No
     return found
 
 
+class _ReplyFields(TypedDict):
+    """Поля карточки, которые определяет последнее письмо человека."""
+
+    reply_id: int | None
+    reply_at: datetime | None
+    reply_subject: str
+    reply_text: str
+    reply_from: str
+    why: str
+
+
+def _text(value: str | None) -> str:
+    """В карточке отсутствующее текстовое поле остаётся пустой строкой."""
+    return value or ""
+
+
+def _reply_fields(reply: ReplyModel | None) -> _ReplyFields:
+    """При ручной передаче без ответа дата и номер письма отсутствуют."""
+    if reply is None:
+        return _ReplyFields(
+            reply_id=None, reply_at=None, reply_subject="", reply_text="", reply_from="", why=""
+        )
+    return _ReplyFields(
+        reply_id=reply.id,
+        reply_at=reply.created_at,
+        reply_subject=_text(reply.subject),
+        reply_text=written_by_hand(reply.raw_body),
+        reply_from=_text(reply.from_email),
+        why=_why(reply),
+    )
+
+
+async def _counts(session: AsyncSession, thread_id: int) -> tuple[int, int, datetime | None]:
+    """Число отправленных писем, число ответов человека и время первой отправки."""
+    sent, first = (
+        await session.execute(
+            select(func.count(), func.min(MessageModel.sent_at)).where(
+                MessageModel.thread_id == thread_id, MessageModel.sent_at.is_not(None)
+            )
+        )
+    ).one()
+    replies = await session.scalar(
+        select(func.count())
+        .select_from(ReplyModel)
+        .where(ReplyModel.thread_id == thread_id, ReplyModel.kind == ReplyKind.HUMAN)
+    )
+    return int(sent), int(replies or 0), first
+
+
 async def card_of(session: AsyncSession, row: SalesHandoffModel) -> Card:
     """Что известно о лиде и диалоге: лид, гипотеза, сайт, последний ответ, сводка, проект,
     услуги и номера для связи."""
@@ -66,18 +116,7 @@ async def card_of(session: AsyncSession, row: SalesHandoffModel) -> Card:
     )
     lead, hypothesis, host = found.one()._tuple()
     reply = await latest_reply(session, row.thread_id)
-    sent, first = (
-        await session.execute(
-            select(func.count(), func.min(MessageModel.sent_at)).where(
-                MessageModel.thread_id == row.thread_id, MessageModel.sent_at.is_not(None)
-            )
-        )
-    ).one()
-    replies = await session.scalar(
-        select(func.count())
-        .select_from(ReplyModel)
-        .where(ReplyModel.thread_id == row.thread_id, ReplyModel.kind == ReplyKind.HUMAN)
-    )
+    sent, replies, first = await _counts(session, row.thread_id)
     parsed = await session.execute(
         select(ReplyModel.model_parse, ReplyModel.from_email)
         .where(ReplyModel.thread_id == row.thread_id, ReplyModel.model_parse.is_not(None))
@@ -89,24 +128,19 @@ async def card_of(session: AsyncSession, row: SalesHandoffModel) -> Card:
         thread_id=row.thread_id,
         lead_id=lead.id,
         email=lead.email,
-        name=lead.name or "",
-        company=lead.company or "",
+        name=_text(lead.name),
+        company=_text(lead.company),
         site=host,
         hypothesis=hypothesis,
-        country=lead.country or "",
-        language=lead.language or "",
-        reply_id=reply.id if reply else None,
-        reply_at=reply.created_at if reply else None,
-        reply_subject=(reply.subject or "") if reply else "",
-        reply_text=written_by_hand(reply.raw_body) if reply else "",
-        sent=int(sent),
-        replies=int(replies or 0),
+        country=_text(lead.country),
+        language=_text(lead.language),
+        sent=sent,
+        replies=replies,
         first_sent_at=first,
         project=project,
         services=services,
-        reply_from=(reply.from_email or "") if reply else "",
         phones=_phones_by_sender(answers),
-        why=_why(reply),
+        **_reply_fields(reply),
     )
 
 
