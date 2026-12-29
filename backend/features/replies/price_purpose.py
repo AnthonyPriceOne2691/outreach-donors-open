@@ -51,7 +51,10 @@ def _price_first(line: str, sites: list[re.Match[str]]) -> bool:
 
 
 def _site_fragment(
-    line: str, sites: list[re.Match[str]], index: int, price_first: bool
+    line: str,
+    sites: list[re.Match[str]],
+    index: int,
+    price_first: bool,
 ) -> str:
     site = sites[index]
     if price_first:
@@ -65,7 +68,11 @@ def _continues_price(line: str) -> bool:
     """Продолжение прайса содержит сумму или явно обозначенный вариант цены."""
     if money.amounts_in(line):
         return True
-    label = re.search(r"\b(?:пометк\w*|маркировк\w*|labelled|unlabelled|sponsored)\b", line, re.I)
+    label = re.search(
+        r"\b(?:пометк\w*|маркировк\w*|labelled|unlabelled|sponsored)\b",
+        line,
+        re.I,
+    )
     return label is not None and bool(money.numbers_in(line))
 
 
