@@ -249,8 +249,12 @@ class Sending:
         # одновременный запрос получает отказ здесь, а не письмо донору.
         await self._claim(target, sender, own)
 
+        # Ответ почты может прийти уже в следующие сутки UTC.
+        moment = self._moment()
         provider_id = await self._hand_over(target, sender, own, transport, in_reply_to=in_reply_to)
-        await self._settle(target, sender, transport, provider_id=provider_id, author_id=author_id)
+        await self._settle(
+            target, sender, transport, moment=moment, provider_id=provider_id, author_id=author_id
+        )
         return SendOutcome(
             message_id=target.message.id,
             sender_email=sender.email,
@@ -471,6 +475,7 @@ class Sending:
         sender: SenderModel,
         transport: Transport,
         *,
+        moment: datetime,
         provider_id: str,
         author_id: int | None,
     ) -> None:
@@ -486,7 +491,7 @@ class Sending:
         await settle.record_sent(
             self._session,
             target.message,
-            moment=self._moment(),
+            moment=moment,
             provider_id=provider_id,
             author_id=author_id,
             witness=witness,

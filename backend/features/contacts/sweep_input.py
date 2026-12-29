@@ -111,13 +111,39 @@ def _is_domain(host: str) -> bool:
     )
 
 
-def _delimiter(first_line: str, given: str | None) -> str:
-    """Разделитель: названный руками или угаданный по первой строке."""
+def _guess_delimiter(handle: io.StringIO) -> str:
+    """Считаем разделители вне кавычек в первой непустой записи таблицы."""
+    counts = dict.fromkeys(DELIMITERS, 0)
+    quoted = False
+    for line in handle:
+        if not quoted and not line.strip():
+            continue
+        quoted = _count_separators(line, counts, quoted)
+        if not quoted:
+            break
+    # При равенстве сохраняем порядок DELIMITERS, для одной колонки — запятую.
+    return max(DELIMITERS, key=counts.__getitem__)
+
+
+def _count_separators(line: str, counts: dict[str, int], quoted: bool) -> bool:
+    """Возвращает состояние кавычек для продолжения многострочной ячейки."""
+    at_start = not quoted
+    for char in line:
+        if char == '"' and (quoted or at_start):
+            # Удвоенная кавычка закрывает и сразу открывает ту же ячейку.
+            quoted = not quoted
+            at_start = not quoted
+        elif not quoted:
+            at_start = char in counts
+            if at_start:
+                counts[char] += 1
+    return quoted
+
+
+def _delimiter(handle: io.StringIO, given: str | None) -> str:
+    """Явный разделитель имеет приоритет над автоматическим выбором."""
     if not given:
-        counts = {sep: first_line.count(sep) for sep in DELIMITERS}
-        best = max(DELIMITERS, key=counts.__getitem__)
-        # Ни одного разделителя — файл из одной колонки, подходит любой.
-        return best if counts[best] else ","
+        return _guess_delimiter(handle)
     sep = _DELIMITER_WORDS.get(given.lower(), given)
     if len(sep) != 1:
         raise ValueError(
@@ -173,7 +199,8 @@ def records_of(
       byte» этого не говорило. Место — строкой файла: смещение из ошибки
       чтения по кускам считалось от начала куска, и в файле больше 8 КБ
       «байт 5200» стоял на деле в двухсотой тысяче.
-    - BOM Excel снимается; разделитель угадывается по первой строке.
+    - BOM Excel снимается. Разделитель определяется по первой непустой записи
+      без учёта знаков внутри кавычек.
     - Номер — строки файла, где запись начинается, по счёту самого
       разборщика: ячейка в кавычках бывает многострочной, и счёт записей
       разошёлся бы со строками файла.
@@ -188,9 +215,9 @@ def records_of(
             "«CSV UTF-8»: в Excel — «Сохранить как» → «CSV UTF-8 (разделитель — запятая)»"
         ) from exc
     handle = io.StringIO(text, newline="")
-    first = handle.readline()
-    handle.seek(0)
-    reader = csv.reader(handle, delimiter=_delimiter(first, delimiter))
+    sep = _delimiter(handle, delimiter)
+    handle.seek(0)  # Читаем с начала, чтобы сохранить номера строк файла.
+    reader = csv.reader(handle, delimiter=sep)
     records: list[tuple[int, list[str]]] = []
     ended = 0  # строка, на которой кончилась предыдущая запись
     for row in reader:

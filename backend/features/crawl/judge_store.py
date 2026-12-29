@@ -34,7 +34,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from backend.features.core.models.advertiser import AdvertiserJudgementModel
 from backend.features.crawl.judge_client import PROMPT_VERSION, prompt_print
-from backend.features.crawl.judge_facts import LinkFacts
+from backend.features.crawl.judge_facts import LinkFacts, fact_warning_scope
 from backend.features.crawl.judge_rules import (
     CARD_FACT,
     RULES,
@@ -98,7 +98,7 @@ async def catalog_donors(session: AsyncSession, cohort: Cohort) -> frozenset[str
     """Доноры-каталоги когорты (`judge_rules.is_catalog`) — одним запросом на всех доноров: по
     последнему суду каждой пары — сколько у донора пар и в скольких ссылка названа карточкой каталога."""
     latest = (
-        select(Judgement.donor_host, Judgement.facts[CARD_FACT].astext.label("card"))
+        select(Judgement.donor_host, Judgement.facts[CARD_FACT].label("card"))
         .where(*_in_cohort(cohort))
         .distinct(Judgement.donor_host, Judgement.target_root)
         .order_by(
@@ -109,8 +109,8 @@ async def catalog_donors(session: AsyncSession, cohort: Cohort) -> frozenset[str
         )
         .subquery()
     )
-    # Факт — булево значение JSON: текстом это «true»; строки не той формы карточкой не считаются.
-    cards = func.count().filter(latest.c.card == "true")
+    # Сравнение JSONB сохраняет различие между булевым true и строкой «true».
+    cards = func.count().filter(latest.c.card == func.to_jsonb(True))
     counted = await session.execute(
         select(latest.c.donor_host, func.count(), cards).group_by(latest.c.donor_host)
     )
@@ -181,7 +181,7 @@ async def known(
     if row is None:
         return None
     body, table, number, advice, rule = row
-    facts = LinkFacts.from_json(body)
+    facts = LinkFacts.from_json(body, row_id=number)
     return Known(facts, table, number, advice, rule) if facts is not None else None
 
 
@@ -236,10 +236,12 @@ async def remember(
         statement.on_conflict_do_update(
             constraint="uq_advertiser_judgements_key",
             set_={name: getattr(fresh, name) for name in REFRESHED},
+            where=Judgement.updated_at <= fresh.updated_at,
         )
     )
 
 
+@fact_warning_scope(reuse=True)
 async def _outdated(
     session: AsyncSession, rules: tuple[Rule, ...], version: str, ids: list[int] | None = None
 ) -> list[tuple[int, str, Ruled]]:
@@ -267,7 +269,7 @@ async def _outdated(
     catalogs = Catalogs(session)
     found: list[tuple[int, str, Ruled]] = []
     for number, donor, *print_, table, advice, rule, body in rows:
-        facts = LinkFacts.from_json(body)
+        facts = LinkFacts.from_json(body, row_id=number)
         if facts is None:
             continue
         ruled = advise(facts, rules, catalog_donor=await catalogs.at(Cohort(*print_), donor))

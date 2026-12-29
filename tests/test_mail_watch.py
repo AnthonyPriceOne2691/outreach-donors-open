@@ -28,6 +28,7 @@ from backend.features.ops import alarm_feed, alarms, mail_watch, silence
 from backend.features.ops.alarms import Alarm
 from backend.features.outreach.repository import EVERY_STAGE
 from sqlalchemy.ext.asyncio import AsyncSession
+from tests.test_alarm_redis_fakes import FakeRedis
 from tests.test_sales_stage_bridge import FakeSalesMail
 from tests.test_sales_stage_mail import sender
 
@@ -182,10 +183,22 @@ async def test_without_a_bot_the_journal_line_is_said_once(
     assert caplog.text.count("ТРЕВОГА НЕ ОТПРАВЛЕНА") == 1
 
 
-async def test_a_refused_alarm_is_said_again_next_pass(monkeypatch: pytest.MonkeyPatch) -> None:
+@pytest.fixture
+def alarm_claims(monkeypatch: pytest.MonkeyPatch) -> list[tuple[str, str]]:
+    """Резервы ленты в отдельном Redis для каждой проверки отказа доставки."""
+    redis = FakeRedis()
+    monkeypatch.setattr(alarm_feed, "connection", lambda: redis)
+    return redis.claims
+
+
+async def test_a_refused_alarm_is_said_again_next_pass(
+    monkeypatch: pytest.MonkeyPatch, alarm_claims: list[tuple[str, str]]
+) -> None:
+    said: list[str] = []
     answers = iter([False, True])
 
-    async def telegram(_text: str) -> bool:
+    async def telegram(text: str) -> bool:
+        said.append(text)
         return next(answers)
 
     monkeypatch.setattr(alerts_cfg, "TELEGRAM_BOT_TOKEN", "made-up-token")
@@ -195,12 +208,23 @@ async def test_a_refused_alarm_is_said_again_next_pass(monkeypatch: pytest.Monke
 
     await feed.tell([QUIET])
     first = dict(feed.told)
+    assert said == [TOLD]
+    assert len(alarm_claims) == 1
     await feed.tell([QUIET])
 
     assert (first, feed.told) == ({}, {QUIET.code: QUIET.title})
+    assert said == [TOLD, TOLD]
+    assert [code for code, _ in alarm_claims] == [QUIET.code, QUIET.code]
+    assert alarm_claims[0][1] != alarm_claims[1][1]
+
+    await feed.tell([QUIET])
+    assert said == [TOLD, TOLD]
+    assert len(alarm_claims) == 2
 
 
-async def test_a_refused_end_is_said_again_next_pass(monkeypatch: pytest.MonkeyPatch) -> None:
+async def test_a_refused_end_is_said_again_next_pass(
+    monkeypatch: pytest.MonkeyPatch, alarm_claims: list[tuple[str, str]]
+) -> None:
     """«Прошло» не принято — следующий проход скажет его снова, счёт тишины не сбрасывается."""
     said: list[str] = []
     answers = iter([True, False, True])
@@ -214,8 +238,21 @@ async def test_a_refused_end_is_said_again_next_pass(monkeypatch: pytest.MonkeyP
     monkeypatch.setattr(alarm_feed, "send_alert", telegram)
     feed = alarm_feed.Feed()
 
-    for state in ([QUIET], [], [], []):
-        await feed.tell(state)
+    await feed.tell([QUIET])
+    await feed.tell([])
+    assert said == [TOLD]
+    await feed.tell([])
+    assert said == [TOLD, GONE]
+    assert feed.told == {QUIET.code: QUIET.title}
+    assert feed.quiet == {QUIET.code: alarm_feed.QUIET_PASSES}
+    assert len(alarm_claims) == 2
 
+    await feed.tell([])
     assert said == [TOLD, GONE, GONE]
     assert (feed.told, feed.quiet) == ({}, {})  # о прошедшей тревоге лента не помнит ничего
+    assert [code for code, _ in alarm_claims] == [QUIET.code] * 3
+    assert len({owner for _, owner in alarm_claims}) == 3
+
+    await feed.tell([])
+    assert said == [TOLD, GONE, GONE]
+    assert len(alarm_claims) == 3

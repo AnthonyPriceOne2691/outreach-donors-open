@@ -1,9 +1,10 @@
 """Задача лида рекламодателя в Kommo (`handoff.py`): очередь продаж, своя сессия и свой httpx.
 
 Очередь продаж (`worker-sales`), а не быстрая: сеть и учётка шлюза Kommo — там же, где у передачи лидов
-продаж. Повтор, когда шлюз не ответил, — проход по расписанию (`retry_pass`, круг повторов процесса
-разбора `workers/reaper.retry_handoffs`); чужой сбой (база, Redis) — повтор очереди (`with_retries`);
-постоянный отказ — итог задачи, а не повтор.
+продаж. Подтверждённую временную недоставку повторяет проход по расписанию (`retry_pass`).
+При сбое базы очередь может повторить задачу. Перед отправкой `handoff.process` фиксирует попытку
+и состояние `unconfirmed`. Повтор задачи перечитывает его и оставляет передачу на сверку.
+Постоянный отказ требует исправления причины.
 
 **Учётка — шлюза продаж, тег — свой** (`lead_gateway`): воронка, этап и источник те же, что у лидов
 продаж. Модуль продаж здесь только читается: его правка — их работа.
@@ -14,6 +15,7 @@
 
 from __future__ import annotations
 
+import argparse
 import asyncio
 import logging
 from dataclasses import replace
@@ -23,13 +25,13 @@ from typing import Any
 import httpx
 from redis.exceptions import RedisError
 from rq import get_current_job
-from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
+from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
 
 from backend.config import outreach as cfg
 from backend.config import sales as sales_cfg
 from backend.config import storage
 from backend.config.startup_checks import ConfigError, check_storage
-from backend.features.lead_kommo.handoff import due, enabled, process
+from backend.features.lead_kommo.handoff import State, deal_number, due, enabled, of_thread, process
 from backend.features.runs.failures import described, is_permanent
 from backend.features.sales.kommo import KommoClient, KommoGateway
 from backend.features.sales.kommo import _gateway_account as sales_gateway_account
@@ -133,8 +135,8 @@ async def retry_pass(*, now: datetime | None = None) -> list[int]:
     if not enabled():
         return []
     engine = create_async_engine(storage.DSN)
-    factory = async_sessionmaker(engine, expire_on_commit=False)
     try:
+        factory = async_sessionmaker(engine, expire_on_commit=False)
         async with factory() as session:
             rows = await due(session, now=now or datetime.now(UTC))
     finally:
@@ -155,12 +157,17 @@ async def retry_pass(*, now: datetime | None = None) -> list[int]:
 
 
 async def run(row_id: int) -> dict[str, object]:
-    """Одна строка: своя сессия и свой httpx на задачу."""
+    """Каждый запуск перечитывает строку в собственной сессии.
+
+    При аварии закрытие сессии откатывает только незавершённую транзакцию.
+    Зафиксированная до отправки попытка остаётся видна следующей задаче.
+    """
     engine = create_async_engine(storage.DSN)
-    factory = async_sessionmaker(engine, expire_on_commit=False)
     try:
+        factory = async_sessionmaker(engine, expire_on_commit=False)
         async with _http() as http, factory() as session:
-            return await process(session, row_id, lead_client(http), send_alert)
+            client = lead_client(http)
+            return await process(session, row_id, client, send_alert)
     finally:
         await engine.dispose()
 
@@ -182,3 +189,66 @@ def send_lead_to_kommo(row_id: int) -> dict[str, Any]:
             extra={"lead_kommo": row_id, "error": described(exc)},
         )
         return {"error": described(exc), "permanent": True}
+
+
+async def confirm_checked(
+    session: AsyncSession, *, thread_id: int, reply_id: int, deal_id: int
+) -> bool:
+    """Привязать сверенную сделку к исходному ответу. Коммитит вызывающий.
+
+    Пока запрос выполняется, его результат может ещё прийти — менять строку нельзя.
+    """
+    if deal_number(deal_id) is None:
+        return False
+    row = await of_thread(session, thread_id, lock=True)
+    if (
+        row is None
+        or row.reply_id != reply_id
+        or row.state != State.UNCONFIRMED.value
+        or row.claimed_at is not None
+        or row.kommo_lead_id is not None
+    ):
+        return False
+    row.kommo_lead_id = deal_id
+    row.state = State.DONE.value
+    row.done_at = datetime.now(UTC)
+    row.last_error = None
+    row.due_at = None
+    return True
+
+
+async def confirm_command(args: list[str] | None = None) -> None:
+    """Ручная сверка без клиента Kommo и очереди.
+
+    python -m backend.features.lead_kommo.jobs --thread N --reply N --checked-deal N
+    Номера диалога и исходного ответа берутся из карточки, номер сделки — после сверки.
+    """
+    parser = argparse.ArgumentParser(description="Закрыть передачу после ручной сверки в Kommo")
+    parser.add_argument("--thread", type=int, required=True, help="номер диалога")
+    parser.add_argument("--reply", type=int, required=True, help="исходный ответ передачи")
+    parser.add_argument("--checked-deal", type=int, required=True, help="номер сверенной сделки")
+    options = parser.parse_args(args)
+    check_storage()
+    engine = create_async_engine(storage.DSN)
+    try:
+        factory = async_sessionmaker(engine, expire_on_commit=False)
+        async with factory.begin() as session:
+            changed = await confirm_checked(
+                session,
+                thread_id=options.thread,
+                reply_id=options.reply,
+                deal_id=options.checked_deal,
+            )
+        if not changed:
+            parser.error("Проверьте номера и состояние передачи. Изменений нет.")
+        logger.info(
+            "лиды: передача подтверждена после ручной сверки",
+            extra={"thread_id": options.thread, "kommo_lead_id": options.checked_deal},
+        )
+    finally:
+        await engine.dispose()
+
+
+if __name__ == "__main__":
+    setup_logging()
+    asyncio.run(confirm_command())

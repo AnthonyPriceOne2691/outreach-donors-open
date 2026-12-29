@@ -16,8 +16,8 @@
 подошедшие к тому же часу идут вперемешку с ними (стенд 11.11.2026: большая часть писем вторника —
 перенесённые). Сутки — по UTC, письмо «в полёте» в счёте — как у дневного лимита первых писем
 (`repository.sent_today`): два счёта одного ящика не расходятся в правилах. Перезапрос цены в
-суточный потолок не входит: он уже в дневном лимите первых писем. Потолок один для ящиков всех
-направлений: почтовая платформа у них общая, и всплеск с любого ящика бьёт по той же репутации.
+суточный потолок не входит: он уже в дневном лимите первых писем. Этап может задать собственный
+суточный потолок через `MailPolicy`. Часовой потолок остаётся общим.
 
 Одно правило у прохода добивок (`letters/followup_pace.waits`), у перезапроса цены
 (`letters/recheck_facts.py`), у плана рассылки (`letters/forecast_plan.Chains`) и у панели лимитов
@@ -27,6 +27,7 @@
 from __future__ import annotations
 
 from datetime import UTC, datetime, time, timedelta
+from typing import cast
 
 from sqlalchemy import ColumnElement, and_, func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -34,42 +35,20 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from backend.config import outreach as cfg
 from backend.features.core.domain import MessageStatus
 from backend.features.core.models.outreach import MessageModel
-from backend.features.letters.chain import FIRST_STEP, MAX_STEPS, RECHECK_STEP
+from backend.features.outreach import hourly_history as hourly
 
-HOUR, DAY = timedelta(hours=1), timedelta(days=1)
-
-
-def chain_followup() -> ColumnElement[bool]:
-    """Добивка цепочки: письмо после первого и до конца цепочки."""
-    return and_(MessageModel.step > FIRST_STEP, MessageModel.step < MAX_STEPS)
-
-
-def in_hourly_lane() -> ColumnElement[bool]:
-    """Письмо в часовом лейне ящика: добивка цепочки или перезапрос цены. Одно правило у прохода
-    добивок (`this_hour_of`) и у перезапроса (`letters/recheck_facts.py`)."""
-    return or_(chain_followup(), MessageModel.step == RECHECK_STEP)
-
-
-async def this_hour_of(session: AsyncSession, sender_id: int, now: datetime) -> int:
-    """Сколько писем часового лейна ушло с этого ящика за последний час.
-
-    Только шаги цепочки: ответ в переписке (`chain.ANSWER_STEP`) — тоже письмо с этого ящика, но
-    не добивка, и считать его здесь значило бы отнимать часовой запас добивок у ящика, где человек
-    ведёт разговор (ревью «Продаж» #162). И перезапрос цены (`chain.RECHECK_STEP`): он уходит
-    пачкой по нажатию и без счёта давал бы всплеск с ящика (проверка 12.10.2026).
-    """
-    total = await session.scalar(
-        select(func.count())
-        .select_from(MessageModel)
-        .where(MessageModel.sender_id == sender_id, in_hourly_lane())
-        .where(MessageModel.sent_at >= now - HOUR)
-    )
-    return int(total or 0)
+DAY = timedelta(days=1)
+HOUR = hourly.HOUR
+chain_followup = hourly.chain_followup
+in_hourly_lane = hourly.in_hourly_lane
+this_hour_of = hourly.this_hour_of
+hourly_history = hourly.hourly_history
 
 
 def day_start(moment: datetime) -> datetime:
     """Начало суток счёта писем: сутки — по UTC, как и всё остальное время в базе."""
-    return datetime.combine(moment.date(), time.min, tzinfo=UTC)
+    utc = moment.astimezone(UTC) if moment.tzinfo is not None else moment.replace(tzinfo=UTC)
+    return datetime.combine(utc.date(), time.min, tzinfo=UTC)
 
 
 def sent_since(since: datetime) -> ColumnElement[bool]:
@@ -88,7 +67,8 @@ async def today_by_box(session: AsyncSession, now: datetime) -> dict[int, int]:
         .where(sent_since(day_start(now)))
         .group_by(MessageModel.sender_id)
     )
-    return {sender_id: count for sender_id, count in rows.all() if sender_id is not None}
+    # Условие IS NOT NULL в запросе исключает строки без ящика.
+    return {cast("int", sender_id): count for sender_id, count in rows.tuples()}
 
 
 async def today_of(session: AsyncSession, sender_id: int, now: datetime) -> int:
@@ -102,10 +82,22 @@ async def today_of(session: AsyncSession, sender_id: int, now: datetime) -> int:
     return int(total or 0)
 
 
-async def wait(session: AsyncSession, sender_id: int, now: datetime) -> timedelta | None:
+def daily_cap(cap: int | None) -> int:
+    """Суточный предел этапа для прохода и прогноза. Ноль удерживает все добивки."""
+    return cfg.FOLLOWUP_PER_SENDER_PER_DAY if cap is None else cap
+
+
+async def _has_room(session: AsyncSession, sender_id: int, now: datetime, limit: int) -> bool:
+    """При нулевом пределе запрос счёта не нужен."""
+    return limit > 0 and await today_of(session, sender_id, now) < limit
+
+
+async def wait(
+    session: AsyncSession, sender_id: int, now: datetime, cap: int | None = None
+) -> timedelta | None:
     """Сколько ждать добивке этого ящика из-за суточного потолка — до начала следующих суток;
     `None` — потолок не выбран. Ноль в настройке держит все добивки: так их останавливают, не
     теряя сроков."""
-    if await today_of(session, sender_id, now) < cfg.FOLLOWUP_PER_SENDER_PER_DAY:
+    if await _has_room(session, sender_id, now, daily_cap(cap)):
         return None
     return day_start(now) + DAY - now

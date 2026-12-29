@@ -1,8 +1,9 @@
 """Команда `replies-relabel`: переразобрать вид лежащих ответов нынешними правилами.
 
 Без `--yes` — только показ: какие ответы доноров и рекламодателей, ещё ждущие человека, нынешний
-разбор называет автоответом и каким правилом. С `--yes` — то же с записью. Порядок работы — в ядре
-(`features/replies/relabel.py`), здесь — доводы и печать.
+разбор называет автоответом и каким правилом. С `--yes` — то же с записью.
+С `--counts-only` выводятся только этап, правило и количество без записи.
+Порядок работы — в ядре (`features/replies/relabel.py`), здесь — доводы и печать.
 """
 
 from __future__ import annotations
@@ -25,7 +26,13 @@ def add_parser(sub: argparse._SubParsersAction) -> None:  # type: ignore[type-ar
         "replies-relabel",
         help="переразобрать вид ответов, ждущих человека (без --yes — только показать)",
     )
-    parser.add_argument(
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument(
+        "--counts-only",
+        action="store_true",
+        help="показать только этап, правило и количество автоответов без записи",
+    )
+    mode.add_argument(
         "--yes",
         action="store_true",
         help="записать: ответам, которые разбор называет автоответом, поставить автоответ",
@@ -38,6 +45,14 @@ def _print(found: Sequence[relabel.Relabel], *, write: bool) -> None:
         print(
             f"№{item.reply_id} {item.stage.value}: {verb} автоответом — {item.rule} · {item.subject[:80]}"
         )
+
+
+async def run_counts(session: AsyncSession) -> int:
+    """Вывести по одной строке на каждую непустую группу кандидатов."""
+    totals = await relabel.counts(session)
+    for (stage, rule), count in sorted(totals.items()):
+        print(stage, rule, count, sep="\t")
+    return 0
 
 
 async def run(session: AsyncSession, *, write: bool) -> int:
@@ -64,11 +79,16 @@ async def run(session: AsyncSession, *, write: bool) -> int:
 
 async def cmd_replies_relabel(args: argparse.Namespace) -> int:
     """Переразобрать вид ответов, ждущих человека. Без `--yes` в базу не пишется ничего."""
+    counts_only = getattr(args, "counts_only", False)
+    if counts_only and args.yes:
+        raise ValueError("--counts-only и --yes нельзя использовать вместе")
     check_storage()
     engine = create_async_engine(storage.DSN)
     factory = async_sessionmaker(engine, expire_on_commit=False)
     try:
         async with factory() as session:
+            if counts_only:
+                return await run_counts(session)
             return await run(session, write=args.yes)
     finally:
         await engine.dispose()

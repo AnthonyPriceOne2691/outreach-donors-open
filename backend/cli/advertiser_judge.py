@@ -35,6 +35,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from backend.cli.model_clients import model_and_sites
 from backend.features.core.domain import Verdict
 from backend.features.crawl.judge_client import JudgeClient
+from backend.features.crawl.judge_facts import fact_warning_scope
 from backend.features.crawl.judge_pass import (
     JUDGED,
     JudgePlan,
@@ -75,6 +76,7 @@ async def cmd_advertisers_judge(args: argparse.Namespace) -> int:
         return await run_advertisers_judge(session, args, client=client, http=site_http)
 
 
+@fact_warning_scope()
 async def run_relabel(session: AsyncSession, args: argparse.Namespace) -> int:
     """Совет строк заново нынешней таблицей: что изменится, подтверждение, запись. Без модели."""
     moves = await relabel_moves(session)
