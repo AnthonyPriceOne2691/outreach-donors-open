@@ -271,6 +271,89 @@ async def test_resume_matches_every_minute_of_first_day(
     assert await _outcomes(session, actual) == reasons
 
 
+async def test_two_days_carryover_in_message_order(
+    session: AsyncSession, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """№2563. При общем окне старшинство первых писем определяет номер."""
+    world = await w.world(session, monkeypatch)
+    _settings(monkeypatch)
+    monkeypatch.setattr(sales_cfg, "AUTOSEND_GAP_MIN", 10)
+    box = world.sales_box
+    box.daily_cap = 2
+    box.warmup_started_at = None
+    box.warmup_first_sent_at = None
+    box_id = box.id
+    for index in range(5):
+        lead = await w.lead(session, world.hypothesis_id, f"lead{index}@carry{index}.example.test")
+        lead.timezone = "UTC"
+        lead.updated_at = sample.BEFORE
+    await session.flush()
+    built = await queue.build(
+        session, w.CorridorRewriter(), hypothesis_id=world.hypothesis_id, limit=5
+    )
+    assert built.stopped is None
+    assert built.prepared == 5, built.waiting
+    statement = (
+        select(MessageModel)
+        .where(MessageModel.campaign_id == built.campaign_id, MessageModel.step == 0)
+        .order_by(MessageModel.id)
+        .execution_options(populate_existing=True)
+    )
+    messages = list(await session.scalars(statement))
+    numbers = [msg.id for msg in messages]
+    assert len(numbers) == 5
+    for index, msg in enumerate(messages):
+        msg.created_at = sample.BEFORE + timedelta(minutes=5 - index)
+        msg.updated_at = sample.OVERDUE
+    await session.flush()
+    source = _transports()
+    monkeypatch.setattr(socket, "getaddrinfo", _forbidden)
+    monkeypatch.setattr(socket.socket, "connect", _forbidden)
+    monkeypatch.setattr(socket.socket, "connect_ex", _forbidden)
+    for offset, start in enumerate((START, END)):
+        pending = numbers[2 * offset :]
+        decisions = await resume_reasons.reasons(session, now=start)
+        firsts = [item for item in decisions if item.row.first]
+        assert [item.row.message_id for item in firsts] == pending[::-1]
+        assert all(item.reason is Reason.READY for item in firsts)
+        day = await resume_day.plan(session, now=start, decisions=decisions)
+        assert day.blocked is None
+        plan = [item for item in day.letters if item.row.first]
+        opening = start + timedelta(hours=9)
+        waiting = await autosend_window.in_window(session, opening)
+        assert waiting.ids == tuple(pending)
+        sent = []
+        for minute in range(24 * 60):
+            at = start + timedelta(minutes=minute)
+            result = await autosend.run(session, source, now=at)
+            assert result.refused == {}, (at, result.details)
+            assert result.unsure is None
+            sent.extend(result.sent.items())
+        assert sent == [(number, w.SALES_BOX) for number in pending[:2]]
+        assert [item.row.message_id for item in plan] == [number for number, _ in sent]
+        messages = list(await session.scalars(statement))
+        by_id = {msg.id: msg for msg in messages}
+        for item in plan:
+            msg = by_id[item.row.message_id]
+            assert msg.status is MessageStatus.SENT
+            assert msg.sender_id == item.sender_id == box_id
+            assert msg.sent_at is not None
+            assert abs(msg.sent_at - item.at) <= timedelta(minutes=8)
+        remaining = [msg.id for msg in messages if msg.status is MessageStatus.QUEUED]
+        assert remaining == pending[2:]
+        assert all(by_id[number].sent_at is None for number in remaining)
+        last = start + timedelta(hours=16)
+        facts = await autosend.facts(session, last)
+        assert facts.waiting.ids == tuple(remaining)
+        stop = facts.stop()
+        assert stop is not None
+        assert stop[0] is autosend.Stop.CAP
+        after = await resume_reasons.reasons(session, now=last)
+        reasons = {item.row.message_id: item.reason for item in after if item.row.first}
+        assert reasons == dict.fromkeys(remaining, Reason.CAP)
+        assert [item.message_id for item in _seen(source)] == numbers[: 2 * (offset + 1)]
+
+
 async def _price(session: AsyncSession, amount: int) -> None:
     template = chain_text.step_template(
         step=1, language="en", subject=w.SUBJECT, body=f"{w.FIRST_BODY} Price ${amount}."

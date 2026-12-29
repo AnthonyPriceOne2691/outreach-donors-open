@@ -102,7 +102,16 @@ async def _slots(
         start = max(now, row.due_at.astimezone(UTC))
         for left, right in _intervals(frame, zone, start, end):
             result.append(_Slot(row, item.message.sender_id, left, right))
-    return sorted(result, key=lambda slot: (slot.start, slot.row.due_at, slot.row.message_id))
+    return sorted(result, key=_slot_order)
+
+
+def _slot_order(slot: _Slot) -> tuple[datetime, datetime, int]:
+    """При общем открытии первые идут по номеру, как в autosend_window.in_window.
+
+    У добивок сохраняется приоритет назначенного срока.
+    """
+    priority = slot.start if slot.row.first else slot.row.due_at
+    return slot.start, priority, slot.row.message_id
 
 
 async def _today(session: AsyncSession, now: datetime) -> capacity.Today:
