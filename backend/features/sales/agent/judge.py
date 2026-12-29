@@ -225,7 +225,14 @@ def parse(
         raw = json.loads(content)
     except ValueError:
         logger.warning(
-            "%s: ответ модели не JSON: %r", TOPIC, content[:200], extra={"content": content[:200]}
+            "%s: ответ модели не JSON, длина %d",
+            parts.JUDGE_OPERATION,
+            len(content),
+            extra={
+                "operation": parts.JUDGE_OPERATION,
+                "failure": "invalid_json",
+                "response_length": len(content),
+            },
         )
         return None
     shaped = _shaped(raw)
