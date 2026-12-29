@@ -180,9 +180,7 @@ async def test_twelve_leads_and_independent_channels(session: AsyncSession) -> N
         HandoffTelegram.PENDING: 1,
         None: 1,
     }
-    actual = [
-        (item.kommo_label, item.telegram_label, item.days, item.action) for item in found
-    ]
+    actual = [(item.kommo_label, item.telegram_label, item.days, item.action) for item in found]
     assert actual == [
         ("дошло", "дошло", 4, "действий не требуется"),
         ("дошло", "дошло", 4, "действий не требуется"),
@@ -243,9 +241,12 @@ async def test_repeated_review_only_selects(session: AsyncSession) -> None:
     finally:
         event.remove(connection, "before_cursor_execute", recorded)
     assert first == second
-    assert statements and all(sql.startswith("SELECT") for sql in statements)
+    assert statements
+    assert all(sql.startswith("SELECT") for sql in statements)
     assert all("FOR UPDATE" not in sql for sql in statements)
-    assert not session.new and not session.dirty and not session.deleted
+    assert not session.new
+    assert not session.dirty
+    assert not session.deleted
     assert await _snapshot(session) == before
 
 
