@@ -165,7 +165,12 @@ class Batch:
 
     async def _prices(self, session: AsyncSession, hosts: tuple[str, ...], now: datetime) -> None:
         rows = await session.execute(
-            select(DomainModel.host, DonorModel.review, not_writing(), price_is(PriceState.FRESH, now))
+            select(
+                DomainModel.host,
+                DonorModel.review,
+                not_writing(),
+                price_is(PriceState.FRESH, now),
+            )
             .join(DonorModel, DonorModel.domain_id == DomainModel.id)
             .where(DomainModel.host.in_(hosts))
         )
@@ -206,10 +211,8 @@ class Batch:
 
     def held(self, target: Target) -> bool:
         address = (target.email or "").strip().lower()
-        return (target.stage, target.letter.domain_id) in self.domains or (
-            target.stage,
-            address,
-        ) in self.emails
+        domain = (target.stage, target.letter.domain_id)
+        return domain in self.domains or (target.stage, address) in self.emails
 
     def addressee(self, target: Target) -> autosend_window.Addressee:
         letter = target.letter

@@ -220,7 +220,8 @@ async def queue_review(
     with session.no_autoflush:
         found = await session.stream(statement)
         try:
-            async for page in found.tuples().partitions(PAGE):
+            async for records in found.partitions(PAGE):
+                page = [record._tuple() for record in records]
                 targets = [Target(m, s, a, h, e) for m, s, a, h, e, _ in page]
                 batch = await Batch.load(session, targets, at)
                 for target, item in zip(targets, page, strict=True):

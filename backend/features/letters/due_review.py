@@ -173,9 +173,7 @@ class _Boxes:
         return None
 
 
-def _recipient(
-    batch: Batch, target: Target, closed: bool
-) -> tuple[Reason | None, Reason | None]:
+def _recipient(batch: Batch, target: Target, closed: bool) -> tuple[Reason | None, Reason | None]:
     if closed or not target.email or batch.held(target):
         return Reason.CLOSED, None
     if (target.stage, target.letter.domain_id) in batch.elsewhere:
@@ -235,7 +233,8 @@ async def due_review(
         boxes = await _Boxes.load(session, at)
         found = await session.stream(statement)
         try:
-            async for page in found.tuples().partitions(PAGE):
+            async for records in found.partitions(PAGE):
+                page = [record._tuple() for record in records]
                 pending = [item for item in page if item[0].thread_id not in replied]
                 targets = [Target(*item[:5]) for item in pending]
                 batch = await Batch.load(session, targets, at, reminders=True)

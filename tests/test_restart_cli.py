@@ -95,7 +95,10 @@ def test_invalid_arguments(tmp_path: Path, stage: str, start: str) -> None:
 
 
 async def test_empty_and_file_errors(
-    session: AsyncSession, monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+    session: AsyncSession,
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
 ) -> None:
     path = tmp_path / "empty.csv"
     args = _args(path, start="2027-01-02")
@@ -196,7 +199,9 @@ async def test_email_stage_expiry_and_priority(
 
 
 async def _bulk(session: AsyncSession) -> dict[int, str]:
-    campaign = CampaignModel(stage=Stage.DONORS, name="Synthetic", status="running", followup_days=[1])
+    campaign = CampaignModel(
+        stage=Stage.DONORS, name="Synthetic", status="running", followup_days=[1]
+    )
     session.add(campaign)
     await session.flush()
     domains = await session.execute(
@@ -265,6 +270,10 @@ async def test_ten_thousand(
     rows = _read(path)
     assert len(rows) == 10_000
     assert {int(row[0]): row[1] for row in rows} == expected
+    first_ids = [int(row[0]) for row in rows[:8000]]
+    due_ids = [int(row[0]) for row in rows[8000:]]
+    assert first_ids == sorted(first_ids)
+    assert due_ids == sorted(due_ids)
     assert all(row[2] == "donors" for row in rows)
     assert all(row[3:5] == ["нет доступного ящика", "7"] for row in rows[:8000])
     assert all(row[3:5] == ["нет ящика переписки", "4"] for row in rows[8000:])
