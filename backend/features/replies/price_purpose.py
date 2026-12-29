@@ -9,6 +9,7 @@ from __future__ import annotations
 import logging
 import re
 from decimal import Decimal
+from itertools import pairwise
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -89,9 +90,14 @@ def _offer_parts(line: str, sites: list[re.Match[str]]) -> list[str]:
     """Разделяем предложения между сайтами, сохраняя адреса и дробные цены."""
     parts: list[str] = []
     start = 0
-    for left, right in zip(sites, sites[1:], strict=False):
+    for left, right in pairwise(sites):
         gap = line[left.end() : right.start()]
-        separators = list(re.finditer(r"[|;]|[,.](?=\s)", gap))
+        # Явная граница прайса важнее пунктуации внутри описания услуги.
+        separators = list(re.finditer(r"\|", gap))
+        if not separators:
+            separators = list(re.finditer(r";", gap))
+        if not separators:
+            separators = list(re.finditer(r"[,.](?=\s)", gap))
         if len(separators) != 1:
             continue
         boundary = left.end() + separators[0].start()
