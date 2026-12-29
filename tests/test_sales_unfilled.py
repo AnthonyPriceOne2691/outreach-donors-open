@@ -26,14 +26,14 @@ def test_unfilled_in_finished_text(marker: str) -> None:
 
 @pytest.mark.parametrize(
     "text",
-    (
+    [
         "[1]",
         "(see below)",
         "https://example.test/Book?name=Alex&ref=1",
         "<https://example.test/path>",
         "[details](https://example.test/a%20b)",
         "Hello Jane Example,",
-    ),
+    ],
 )
 def test_ordinary_text_and_links_are_allowed(text: str) -> None:
     assert chain_text.UNFILLED.search(text) is None
@@ -67,7 +67,8 @@ async def queued(session: AsyncSession, monkeypatch: pytest.MonkeyPatch) -> Mess
 
 
 async def test_answer_rejected_during_assembly(
-    session: AsyncSession, queued: MessageModel
+    session: AsyncSession,
+    queued: MessageModel,
 ) -> None:
     assert queued.thread_id is not None
     with pytest.raises(NotReadyError, match="подстановка без значения"):
@@ -75,11 +76,14 @@ async def test_answer_rejected_during_assembly(
 
 
 async def test_first_subject_rechecked_before_send(
-    session: AsyncSession, queued: MessageModel
+    session: AsyncSession,
+    queued: MessageModel,
 ) -> None:
     await stages.check_sales(session, queued)
     queued.subject = "Question for {name}"
     await session.flush()
+    await session.refresh(queued)
+    assert queued.subject == "Question for {name}"
     with pytest.raises(NotReadyError, match="в теме письма подстановка без значения"):
         await stages.check_sales(session, queued)
 
@@ -92,6 +96,9 @@ async def test_each_body_rechecked_before_send(
     queued.step = step
     queued.body = f"Hello [Name].\n{queued.body}"
     await session.flush()
+    await session.refresh(queued)
+    assert queued.step == step
+    assert queued.body is not None and queued.body.startswith("Hello [Name].\n")
     refusal = mail.FollowupStoppedError if step == FIRST_STEP + 1 else NotReadyError
     with pytest.raises(refusal, match="подстановка без значения"):
         await stages.check_sales(session, queued)

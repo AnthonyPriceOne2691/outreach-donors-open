@@ -277,8 +277,9 @@ def _current(row: _Lead, plan: Plan, found: Sender) -> bool:
         plan.chain.hypothesis_id,
         plan.chain.version,
     )
-    fresh = same and not edited(row.lead, row.queued)
-    return fresh and letter.problem(row.queued.body or "", found, subject=row.queued.subject) is None
+    queued = row.queued
+    fresh = same and not edited(row.lead, queued)
+    return fresh and letter.problem(queued.body or "", found, subject=queued.subject) is None
 
 
 async def _prepare(
