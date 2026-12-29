@@ -215,7 +215,10 @@ async def _recipient(
     if closed or not email:
         return Reason.CLOSED, None
     if await stoplist.holding(
-        session, stage=stage, domain_ids=[previous.domain_id], emails=[email]
+        session,
+        stage=stage,
+        domain_ids=[previous.domain_id],
+        emails=[email],
     ):
         return Reason.CLOSED, None
     if await session.scalar(attempts.roles_elsewhere(previous.domain_id, stage)):
@@ -246,7 +249,10 @@ async def due_review(session: AsyncSession, *, now: datetime | None = None) -> D
     at = at.astimezone(UTC) if at.tzinfo is not None else at.replace(tzinfo=UTC)
     unsubscribed = (
         select(ReplyModel.id)
-        .where(ReplyModel.thread_id == MessageModel.thread_id, ReplyModel.kind == ReplyKind.UNSUBSCRIBE)
+        .where(
+            ReplyModel.thread_id == MessageModel.thread_id,
+            ReplyModel.kind == ReplyKind.UNSUBSCRIBE,
+        )
         .exists()
     )
     statement = (

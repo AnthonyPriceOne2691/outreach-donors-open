@@ -6,7 +6,13 @@ from datetime import datetime, timedelta, timezone
 
 import pytest
 from backend.config import outreach as cfg
-from backend.features.core.domain import ReplyKind, SenderStatus, Stage, SuppressionReason
+from backend.features.core.domain import (
+    MessageStatus,
+    ReplyKind,
+    SenderStatus,
+    Stage,
+    SuppressionReason,
+)
 from backend.features.core.models.advertisers import AdvertiserModel
 from backend.features.core.models.donor import ContactModel, DonorModel
 from backend.features.core.models.ops import SuppressionModel
@@ -25,6 +31,7 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 from tests.test_followups import NOW, _chain_start
 from tests.test_letters_advertisers import donor_of_the_link, sent_offer
+from tests.test_site_role_at_send import _live
 
 LATER = NOW + timedelta(days=2)
 
@@ -180,6 +187,7 @@ async def test_human_answer_counted_once_even_without_due_date(
         session.add(ReplyModel(thread_id=first.thread_id, kind=ReplyKind.HUMAN, raw_body=body))
     if clear:
         assert await ReplyRepository(session).stop_chain(first.thread_id) == 1
+        await session.flush()
         await session.refresh(first)
         assert first.next_action_at is None
     report = await _review(session)
@@ -218,3 +226,26 @@ async def test_old_price_is_visible_without_blocking_a_reminder(
     assert row.stage is Stage.ADVERTISERS
     assert row.warning is Reason.PRICE
     assert row.reason is Reason.READY
+
+
+async def test_removed_advertiser(session: AsyncSession, filled_legal: None) -> None:
+    await sent_offer(session, followup_days=[1, 2])
+    advertiser = await session.scalar(select(AdvertiserModel))
+    assert advertiser is not None
+    await session.delete(advertiser)
+    [row] = (await _review(session)).rows
+    assert row.stage is Stage.ADVERTISERS
+    assert row.reason is Reason.REMOVED
+    assert row.warning is None
+    assert row.next_step == "Исключить снятого рекламодателя из добивок"
+
+
+async def test_site_in_another_stage(session: AsyncSession, filled_legal: None) -> None:
+    first, _ = await _chain_start(session, followup_days=[1])
+    await _live(session, first.domain_id, Stage.SALES, status=MessageStatus.QUEUED)
+    [row] = (await _review(session)).rows
+    assert row.previous_id == first.id
+    assert row.stage is Stage.DONORS
+    assert row.reason is Reason.ROLE
+    assert row.warning is None
+    assert row.next_step == "Проверить переписку другого направления"
