@@ -3746,6 +3746,11 @@
       "complexity": 7,
       "worst": "problem:99"
     },
+    "backend/features/sales/letter_price.py": {
+      "lines": 41,
+      "complexity": 7,
+      "worst": "matches:12"
+    },
     "backend/features/sales/limits.py": {
       "lines": 277,
       "complexity": 4,
@@ -3757,9 +3762,9 @@
       "worst": "__call__:121"
     },
     "backend/features/sales/mail.py": {
-      "lines": 485,
+      "lines": 503,
       "complexity": 9,
-      "worst": "check:313"
+      "worst": "check:314"
     },
     "backend/features/sales/mailing.py": {
       "lines": 298,
@@ -3960,6 +3965,26 @@
       "lines": 74,
       "complexity": 3,
       "worst": "falls_back:39"
+    },
+    "backend/features/sales/resume_day.py": {
+      "lines": 316,
+      "complexity": 9,
+      "worst": "_schedule:253"
+    },
+    "backend/features/sales/resume_queue.py": {
+      "lines": 154,
+      "complexity": 7,
+      "worst": "_group:99"
+    },
+    "backend/features/sales/resume_reasons.py": {
+      "lines": 238,
+      "complexity": 13,
+      "worst": "_decide:188"
+    },
+    "backend/features/sales/resume_rows.py": {
+      "lines": 77,
+      "complexity": 3,
+      "worst": "rows:40"
     },
     "backend/features/sales/run_lock.py": {
       "lines": 49,

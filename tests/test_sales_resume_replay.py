@@ -22,10 +22,13 @@ from backend.features.letters import followups
 from backend.features.sales import (
     autosend,
     autosend_window,
+    chain,
+    chain_text,
     letter,
     queue,
     resume_day,
     resume_queue,
+    resume_reasons,
 )
 from backend.features.sales.models import SalesLeadModel, SalesThreadModel
 from backend.features.sales.resume_reasons import Reason
@@ -266,3 +269,88 @@ async def test_resume_matches_every_minute_of_first_day(
     difference = {"нет в проходах": expected - actual, "сверх плана": actual - expected}
     assert actual == expected, difference
     assert await _outcomes(session, actual) == reasons
+
+
+async def _price(session: AsyncSession, amount: int) -> None:
+    template = chain_text.step_template(
+        step=1, language="en", subject=w.SUBJECT, body=f"{w.FIRST_BODY} Price ${amount}."
+    )
+    await chain.save(session, template, hypothesis_id=None, author="тест", author_id=None)
+    await session.flush()
+
+
+async def _priced_first(session: AsyncSession, world: w.World) -> tuple[int, str]:
+    await _price(session, 25)
+    lead = await w.lead(session, world.hypothesis_id, "price@offer.example.test")
+    lead.updated_at = sample.BEFORE
+    await session.flush()
+    built = await queue.build(
+        session, w.CorridorRewriter(), hypothesis_id=world.hypothesis_id, limit=1
+    )
+    assert built.stopped is None
+    assert built.prepared == 1, built.waiting
+    statement = select(MessageModel).where(MessageModel.campaign_id == built.campaign_id)
+    [message] = await session.scalars(statement)
+    assert message.status is MessageStatus.QUEUED
+    assert message.step == 0
+    assert message.body is not None
+    assert "$25" in message.body
+    message.created_at = sample.BEFORE
+    message.updated_at = sample.OVERDUE
+    await session.flush()
+    return message.id, message.body
+
+
+async def test_old_price_is_named_and_refused(
+    session: AsyncSession,
+    connection: AsyncConnection,
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    world = await w.world(session, monkeypatch)
+    _settings(monkeypatch)
+    number, original = await _priced_first(session, world)
+    [ready] = await resume_reasons.reasons(session, now=sample.NOW)
+    assert ready.reason is Reason.READY
+    assert (await resume_day.plan(session, now=sample.NOW)).first == 1
+    await _price(session, 35)
+    await cli._copy(session, connection)
+    path = tmp_path / "price.csv"
+    await cli._run(connection, cli._args(path))
+    output = capsys.readouterr()
+    assert output.err == ""
+    assert "старая цена — 1, шаг 0." in output.out
+    [row] = cli._rows(path)
+    assert (row[0], row[3], row[4]) == (str(number), "0", Reason.PRICE.value)
+    assert (await resume_day.plan(session, now=sample.NOW)).letters == ()
+    assert (await autosend_window.in_window(session, sample.NOW)).ids == (number,)
+    source = _transports()
+    with pytest.MonkeyPatch.context() as guard:
+        guard.setattr(socket, "getaddrinfo", _forbidden)
+        guard.setattr(socket.socket, "connect", _forbidden)
+        guard.setattr(socket.socket, "connect_ex", _forbidden)
+        result = await autosend.run(session, source, now=sample.NOW)
+        for outgoing in _seen(source):
+            assert "$25" not in outgoing.body, outgoing.message_id
+        assert result.sent == {}
+        assert set(result.refused) == {number}
+        assert result.refused[number]
+        assert Reason.PRICE.value in result.refused[number]
+        assert not list(_seen(source))
+        message = await session.get(MessageModel, number, populate_existing=True)
+        assert message is not None
+        assert message.status is MessageStatus.QUEUED
+        assert message.sent_at is None
+        assert message.sender_id is None
+        assert message.body == original
+        # Цена снова совпадает. Тот же текст должен пройти штатную проверку.
+        await _price(session, 25)
+        later = sample.NOW + timedelta(hours=1)
+        assert (await resume_day.plan(session, now=later)).first == 1
+        accepted = await autosend.run(session, source, now=later)
+        assert accepted.refused == {}
+        assert accepted.sent == {number: w.SALES_BOX}
+        [delivered] = _seen(source)
+        assert delivered.message_id == number
+        assert delivered.body == original

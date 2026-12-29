@@ -7,7 +7,7 @@
 - `recipient` определяет адресата, имя отправителя и часовые пояса диалога.
 - `check` перед отправкой перечитывает лида, сверяет статус, передачу и стоп-листы.
   Для цепочки проверяет адрес по ключу письма, держателя компании и запреты адресатов.
-  Для первого письма дополнительно проверяет вердикт адреса, отличие и правки лида.
+  Для первого письма дополнительно проверяет вердикт адреса, отличие, правки лида и цену.
   Для ответа без правки сверяет использованные записи базы знаний с черновиком.
 - `connected`, `missing` и `batch` определяют доступность продаж и пачки.
 - `answer` готовит ответ в переписке, `followup` выбирает текст добивки без модели.
@@ -68,6 +68,7 @@ from backend.features.sales import (
     handoff,
     lead_addresses,
     letter,
+    letter_price,
     sender,
 )
 from backend.features.sales.intake import host_key
@@ -332,6 +333,23 @@ async def check(session: AsyncSession, message: MessageModel) -> None:
     if problem is not None:
         raise _text_refused(message, what, problem)
     await draft_facts.check(session, message, signer)
+    await _check_first_price(session, dialog, message, signer)
+
+
+async def _check_first_price(
+    session: AsyncSession, dialog: Linked, message: MessageModel, signer: sender.Sender
+) -> None:
+    """Сверяем цену первого письма до захвата, сохраняя текст очереди."""
+    if message.step != FIRST_STEP or message.answers_reply_id is not None:
+        return
+    link = dialog.link
+    current = await chain.of_set(session, link.chain_hypothesis_id, link.language)
+    values = letter.values_of(dialog.lead, dialog.host)
+    if letter_price.first_matches(message, signer, current, values) is False:
+        raise NotReadyError(
+            f"Письмо №{message.id} не уходит: старая цена. "
+            "Сверьте цену с текущим шагом цепочки и обновите текст."
+        )
 
 
 async def _chain_refused(

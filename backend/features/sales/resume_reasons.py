@@ -28,10 +28,10 @@ from backend.features.sales import (
     chain,
     followup_texts,
     letter,
+    letter_price,
     resume_rows,
     sender,
 )
-from backend.features.sales.agent import reading
 from backend.features.sales.clean_known import load_known
 from backend.features.sales.cleaning import _stoplisted
 from backend.features.sales.models import SalesLeadModel, SalesThreadModel
@@ -105,18 +105,11 @@ def _address(lead: SalesLeadModel, shut: accept_all.Closed) -> Reason | None:
     return Reason.BOUNCED if why == bounced_elsewhere.WORDS else Reason.CHECK
 
 
-def _price(text: str, template: str) -> Reason | None:
-    """Сумма без подтверждаемой валюты или без сравнимой цены требует сверки."""
-    actual = reading.prices_in(text)
-    current = reading.prices_in(template)
-    for source, prices in ((text, actual), (template, current)):
-        if reading.amounts_in(source) - {amount for amount, _ in prices}:
-            return Reason.UNKNOWN
-    if actual == current:
-        return None
-    if not actual or not current:
+def _price_reason(matches: bool | None) -> Reason | None:
+    """Неопределённая цена требует ручной сверки."""
+    if matches is None:
         return Reason.UNKNOWN
-    return Reason.PRICE
+    return None if matches else Reason.PRICE
 
 
 def _first_text(facts: _Facts, signer: sender.Sender) -> Reason | None:
@@ -140,21 +133,18 @@ def _content(
     step = letter.template_step(row.step)
     if row.first and (problem := _first_text(facts, signer)) is not None:
         return problem
-    template = current.steps.get(step)
-    if template is None:
+    if step not in current.steps:
         return Reason.UNKNOWN
     values = letter.values_of(facts.lead, facts.host)
-    reference = followup_texts.text_of(None, current, step, values)
     if row.first:
-        body = (facts.message.body or "").removesuffix(f"\n\n{letter.block(signer)}")
-        text = f"{facts.message.subject or ''}\n{body}"
-        return _price(text, f"{template.subject or ''}\n{reference}")
+        return _price_reason(letter_price.first_matches(facts.message, signer, current, values))
+    reference = followup_texts.text_of(None, current, step, values)
     chosen = followup_texts.choose(
         facts.link.followups, current, step, values, followup_texts.unbuilt(signer)
     )
     if chosen.problem and not chosen.replaced:
         return Reason.REBUILD
-    return _price(chosen.body, reference)
+    return _price_reason(letter_price.matches(chosen.body, reference))
 
 
 def _first_box(choice: mailbox.Choice) -> Reason:
