@@ -70,15 +70,15 @@ async def _twelve_box_letters(session: AsyncSession) -> list[MessageModel]:
     assert len(history) == 4
     campaign_id = history[0].campaign_id
     assert campaign_id is not None
+    emails: list[str] = []
     for number in range(80):
         host = f"restart-donor-{number}.example.test"
         email = f"editor@{host}"
         await make_donor(session, host, email=email)
+        emails.append(email)
     await session.flush()
     contacts = await session.scalars(
-        select(ContactModel)
-        .where(ContactModel.email.in_([f"editor@restart-donor-{i}.example.test" for i in range(80)]))
-        .order_by(ContactModel.id)
+        select(ContactModel).where(ContactModel.email.in_(emails)).order_by(ContactModel.id)
     )
     recipients = list(contacts)
     assert len(recipients) == 80
