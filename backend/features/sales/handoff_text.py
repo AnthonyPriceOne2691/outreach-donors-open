@@ -10,6 +10,8 @@ Kommo не подключён, не ответил или ответ потер�
 **Человек дал телефон — строка «Телефон: …»** (слово владельца 26.10) последней в сообщении и
 после «От:» в примечании: все номера, которые проверил разбор ответов диалога
 (`handoff_card.phones`); номеров нет — строки нет, сообщение — прежние три строки.
+У единственного номера указываем автора, если последнее письмо прислал другой человек.
+Несколько номеров подписываем по-прежнему, когда их дали разные люди.
 
 **Причина передачи — строка «Причина: …»** только у лида, которого агент передал по вопросу, когда
 ссылок менеджера нет («задал вопрос, ссылок менеджера нет», решение 02.12): перед
@@ -20,6 +22,8 @@ Kommo не подключён, не ответил или ответ потер�
 шлюз Kommo новое письмо переданного лида примечанием не ложится, и ссылка на сделку ведёт туда,
 где его нет, — к ней добавляется ссылка на диалог в сервисе (`LETTER_IN_SERVICE`). Отдельного
 сообщения нет: строка — в том же «Лид написал снова».
+При отказе или потере подтверждения примечания даём ссылку на диалог без утверждения,
+что письмо точно отсутствует в Kommo: запись могла состояться.
 
 **Личное сообщение не дошло — пометка в копии для группы** (`undelivered`, решение владельца
 13.10): группа узнаёт о лиде тем же сообщением и строкой, кому не доставлено и почему.
@@ -132,18 +136,22 @@ def message(
     *,
     again: bool = False,
     unnoted: bool = False,
+    note_unconfirmed: bool = False,
     phones: Sequence[str] = (),
     why: str = "",
 ) -> str:
     """Три строки телемаркетологу: ссылка на сделку, а без неё — на диалог с пометкой.
     `again` — о новом письме лида, уже переданного: первая строка «Лид написал снова».
     `unnoted` — письма в сделке нет (шлюз Kommo примечаний не пишет): к ссылке на сделку —
-    строка со ссылкой на диалог, где письмо. `why` — причина передачи: строкой «Причина: …»
+    строка со ссылкой на диалог, где письмо. `note_unconfirmed` — ссылка на письмо при
+    отсутствии подтверждения записи. `why` — причина передачи: строкой «Причина: …»
     после ссылок. `phones` — номера для связи: последней строкой «Телефон: …»."""
     if deal_url:
         links = [f"Ссылка на сделку в коммо: {deal_url}"]
         if unnoted:
             links.append(f"{LETTER_IN_SERVICE}{dialog_link(thread_id)}")
+        elif note_unconfirmed:
+            links.append(f"Письмо в сервисе: {dialog_link(thread_id)}")
     else:
         links = [f"Ссылка на диалог: {dialog_link(thread_id)}{_WHY_NO_DEAL[kommo]}"]
     return "\n".join((*(AGAIN if again else HEAD), *links, *why_line(why), *phone_line(phones)))
@@ -152,6 +160,27 @@ def message(
 def why_line(why: str) -> tuple[str, ...]:
     """Строка «Причина: …»; причины нет — строки нет."""
     return (f"{WHY}{why.strip()}",) if why.strip() else ()
+
+
+def _needs_phone_labels(entries: Sequence[tuple[str, str]], reply_from: str) -> bool:
+    """Для одного номера сравниваем двух известных авторов, для нескольких — авторов номеров."""
+    if len(entries) == 1:
+        sender = entries[0][1].strip().casefold()
+        latest = reply_from.strip().casefold()
+        return bool(sender and latest and sender != latest)
+    return len({sender.casefold() for _, sender in entries}) > 1
+
+
+def attributed_phones(
+    entries: Sequence[tuple[str, str]], *, reply_from: str = ""
+) -> tuple[str, ...]:
+    """Общие подписи номеров для примечания Kommo и сообщения Telegram."""
+    if not _needs_phone_labels(entries, reply_from):
+        return tuple(phone for phone, _ in entries)
+    return tuple(
+        f"{phone} ({shown_address(sender) if sender else 'автор неизвестен'})"
+        for phone, sender in entries
+    )
 
 
 def phone_line(phones: Sequence[str]) -> tuple[str, ...]:
