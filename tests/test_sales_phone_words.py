@@ -90,6 +90,24 @@ def test_local_number_after_extension(suffix: str) -> None:
     assert phones_of((SECOND,), text) == ((SECOND,), ())
 
 
+@pytest.mark.parametrize("separator", [", ", "; ", " | ", "\n"])
+@pytest.mark.parametrize("first", ["030/12345678", "030 / 12345678 ext. 24"])
+def test_city_code_inside_a_pair(first: str, separator: str) -> None:
+    text = first + separator + SECOND
+    assert phones_of((text,), text) == ((first, SECOND), ())
+    assert phones_of((first, SECOND), text) == ((first, SECOND), ())
+    assert phones_of(("12345678",), text)[0] == ()
+    assert phones_of((SECOND,), text) == ((SECOND,), ())
+
+
+def test_city_code_in_both_numbers() -> None:
+    first = "030/12345678"
+    second = "040/87654321"
+    text = f"{first}, {second}"
+    assert phones_of((text,), text) == ((first, second), ())
+    assert phones_of(("12345678", "87654321"), text)[0] == ()
+
+
 def test_city_code_cannot_be_dropped() -> None:
     text = "030/12345678"
     assert phones_of((text,), text) == ((text,), ())

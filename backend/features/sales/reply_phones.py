@@ -4,6 +4,10 @@ from __future__ import annotations
 
 import re
 
+#: Основной номер содержит от семи до пятнадцати цифр без добавочного.
+PHONE_DIGITS = range(7, 16)
+_SEP = r"[\s\-‐‑‒–—./()\[\]]"
+_PHONE = re.compile(rf"\+?(?:\d|{_SEP})+")
 _EXTENSION = re.compile(
     r"[ \t]*(?:ext(?:ension)?\.?|доб(?:авочный)?\.?|x|х|#)[ \t]*:?[ \t]*\d{1,6}(?!\d)",
     re.I,
@@ -15,7 +19,8 @@ _FAX_AFTER = re.compile(
     rf"[ \t]*(?:\([ \t]*{_FAX_WORD}[ \t]*\)|{_FAX_WORD}\b(?=[ \t]*(?:$|[.,;|/\n])))",
     re.I,
 )
-_BREAK = re.compile(r"[,;|\n]+|\s*/\s*|\s+(?=\+)")
+_BREAK = re.compile(r"[,;|\n]+")
+_NUMBER_BREAK = re.compile(r"\s*/\s*|\s+(?=\+)")
 _SEPARATOR = r"[ \-‐‑‒–—.()\[\]]"
 
 
@@ -29,11 +34,42 @@ def _digit_count(value: str) -> int:
 
 
 def parts(item: str) -> tuple[str, ...]:
-    """Делим запись только там, где получаются самостоятельные номера."""
-    pieces = tuple(part.strip() for part in _BREAK.split(item))
+    """Код города через косую черту сохраняется внутри своей записи."""
+    entries = _BREAK.split(item)
+    return tuple(number for entry in entries for number in _numbers_in_entry(entry.strip()))
+
+
+def _numbers_in_entry(entry: str) -> tuple[str, ...]:
+    """Черта разделяет телефоны, только если с обеих сторон самостоятельные номера."""
+    pieces = tuple(part.strip() for part in _NUMBER_BREAK.split(entry))
     if len(pieces) > 1 and all(_digit_count(without_extension(part)) >= 7 for part in pieces):
         return pieces
-    return (item,)
+    return (entry,)
+
+
+def checked_phone(phone: str, text: str) -> tuple[str, str | None]:
+    """Проверяем основной номер и привязываем добавочный к тому же вхождению."""
+    base = without_extension(phone)
+    why = _not_a_phone(base, text)
+    if why:
+        return "", why
+    matches = whole_matches(base, text)
+    if not matches:
+        return "", "номер модели — кусок длинного числа из письма — отброшен"
+    for match in matches:
+        value = contact_number(match)
+        if value and phone in (base, value):
+            return value, None
+    return "", "номер указан как факс или добавочный не подтверждён письмом — отброшен"
+
+
+def _not_a_phone(phone: str, text: str) -> str | None:
+    """Проверяем форму, длину и дословное присутствие основного номера в письме."""
+    if not _PHONE.fullmatch(phone) or _digit_count(phone) not in PHONE_DIGITS:
+        return "номер модели — не телефон (цифры, «+» и разделители, 7–15 цифр) — отброшен"
+    if phone not in text:
+        return "номер модели в письме не найден — отброшен"
+    return None
 
 
 def whole_matches(phone: str, text: str) -> list[re.Match[str]]:
