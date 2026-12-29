@@ -198,12 +198,16 @@ async def brief(session: AsyncSession, conversation: Conversation) -> Brief:
     skip = _skipped(found, meta)
     if skip is not None:
         return Brief(skip=skip, meta=meta, sign_as=sign_as)
+    country = await _lead_country(session, conversation.thread_id)
+    # Пока модель разбирала письмо, менеджер мог изменить или отключить запись.
+    entries = await kb.facts(session)
+    meta["kb_version"] = kb.version_of(entries)
     return _answered(
         entries,
         found,
         language=language,
         sender=sender,
-        country=await _lead_country(session, conversation.thread_id),
+        country=country,
         conversation=conversation,
         meta=meta,
         sign_as=sign_as,
