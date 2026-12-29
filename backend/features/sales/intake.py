@@ -37,7 +37,7 @@ from pathlib import Path
 from typing import Any
 
 import httpx
-from sqlalchemy import func, insert, select
+from sqlalchemy import insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from backend.features.access.repository import AccessRepository
@@ -47,7 +47,7 @@ from backend.features.contacts.sweep_input import host_from_cell, read_records
 from backend.features.core.domain import AuditAction
 from backend.features.donors.host import normalize_host
 from backend.features.donors.repository import DonorRepository
-from backend.features.sales import geo, lead_values, sheet, upload
+from backend.features.sales import geo, intake_duplicates, lead_values, sheet, upload
 from backend.features.sales.columns import LeadField, Mapping, guess
 from backend.features.sales.lead_values import NO_DEFAULTS, Defaults
 from backend.features.sales.models import (
@@ -425,41 +425,6 @@ def _value(line: int, field: LeadField, text: str, notes: list[Problem]) -> str 
     return text[:TEXT_LENGTH] or None
 
 
-async def _existing(session: AsyncSession, leads: list[Lead]) -> dict[str, int]:
-    """Адрес → гипотеза первого лида, как при поиске оригинала в очистке."""
-    # У адреса нет уникального индекса. Следующий импорт читает после фиксации предыдущего.
-    await session.execute(select(func.pg_advisory_xact_lock(func.hashtext("sales.intake"))))
-    emails = sorted({lead.email for lead in leads})
-    owners: dict[str, int] = {}
-    email = func.lower(SalesLeadModel.email)
-    for start in range(0, len(emails), CHUNK):
-        query = (
-            select(email, SalesLeadModel.hypothesis_id)
-            .where(email.in_(emails[start : start + CHUNK]))
-            .order_by(SalesLeadModel.id)
-        )
-        for address, owner in (await session.execute(query)).tuples():
-            owners.setdefault(address, owner)
-    return owners
-
-
-def _exclude_duplicates(found: Preview, owners: dict[str, int], hypothesis_id: int) -> None:
-    """Обновить итог загрузки для экрана и журнала, сохранив номера строк файла."""
-    fresh: list[Lead] = []
-    refused: dict[int, Problem] = {}
-    for lead in found.leads:
-        owner = owners.get(lead.email)
-        if owner is None:
-            owners[lead.email] = hypothesis_id
-            fresh.append(lead)
-            continue
-        reason = "уже есть" if owner == hypothesis_id else f"уже есть в другой гипотезе №{owner}"
-        refused[lead.line] = Problem(lead.line, reason, lead.email)
-    found.leads[:] = fresh
-    notes = [note for note in found.problems if note.line not in refused]
-    found.problems[:] = sorted([*notes, *refused.values()], key=lambda note: note.line)
-
-
 async def load(
     session: AsyncSession, found: Preview, hypothesis_id: int, *, author_id: int | None
 ) -> int:
@@ -475,8 +440,7 @@ async def load(
             f"гипотезы №{hypothesis_id} нет — обновите список гипотез или заведите новую"
         )
     if found.leads:
-        owners = await _existing(session, found.leads)
-        _exclude_duplicates(found, owners, hypothesis_id)
+        await intake_duplicates.exclude(session, found, hypothesis_id, Problem, CHUNK)
     if not found.leads:
         return 0
     # По возрастанию на все пачки — порядок вставки доменов у всех один (`ensure_domains`).

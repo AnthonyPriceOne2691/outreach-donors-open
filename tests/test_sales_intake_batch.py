@@ -70,7 +70,9 @@ async def test_repeated_file_reports_every_existing_address(session: AsyncSessio
     assert await _emails(session) == ["one@acme.example.test", "two@beta.example.test"]
 
 
-async def test_site_variants_share_one_domain_but_keep_distinct_people(session: AsyncSession) -> None:
+async def test_site_variants_share_one_domain_but_keep_distinct_people(
+    session: AsyncSession,
+) -> None:
     hypothesis = await _hypothesis(session)
     text = (
         "Email;Website\n"
