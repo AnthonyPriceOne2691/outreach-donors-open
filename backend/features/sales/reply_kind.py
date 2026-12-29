@@ -57,7 +57,7 @@ from backend.config import llm as llm_cfg
 from backend.features.letters import masking
 from backend.features.replies.inbound import MAX_TEXT_CHARS
 from backend.features.replies.quoting import own_text
-from backend.features.sales import reply_tier
+from backend.features.sales import reply_phones, reply_tier
 from backend.features.sales.segment_tier import JudgeTier
 from backend.shared.llm import (
     ModelClient,
@@ -86,12 +86,8 @@ TOKENS_PLAIN = 400
 MAX_SERVICES = 5
 #: Сколько номеров из ответа модели читается: два-три на письмо, больше — уже вся подпись с факсами.
 MAX_PHONES = 5
-#: Цифр в номере телефона: по E.164 не больше 15 с кодом страны; меньше 7 — добавочный, индекс, код.
-PHONE_DIGITS = range(7, 16)
-#: Разделитель внутри номера: пробел, дефис или тире, точка, косая черта, скобка.
-_SEP = r"[\s\-‐‑‒–—./()\[\]]"
-#: Номер — цифры любой письменности, «+» в начале и разделители; слово или метка — уже не номер.
-_PHONE = re.compile(rf"\+?(?:\d|{_SEP})+")
+#: Допустимое число цифр основного номера без добавочного.
+PHONE_DIGITS = reply_phones.PHONE_DIGITS
 #: Края номера, которые модель могла прихватить из фразы: точка в конце предложения, тире.
 _EDGES = " -‐‑‒–—./"
 #: Письмо — только цитата нашего: номера из неё — не номера для связи.
@@ -344,35 +340,21 @@ def phones_of(raw: Sequence[str], text: str) -> tuple[tuple[str, ...], tuple[str
 
     Сверка — с тем, что видела модель: пробелы любого вида — одним, невидимые знаки письма
     (направление текста, нулевая ширина) — прочь; номер хранится так же — чистым."""
-    where = _visible(text)
+    own = own_text(text, keep_signature=True)
+    if raw and not own and text.strip():
+        return (), (QUOTED_ONLY,)
+    where = "\n".join(_visible(line) for line in own.splitlines())
     kept: dict[str, str] = {}
     notes: dict[str, None] = {}
     for item in raw:
-        phone = _visible(item).strip(_EDGES)
-        why = _not_a_phone(phone, where)
-        if why is None:
-            kept.setdefault(phone_digits(phone), phone)
-        else:
-            notes.setdefault(why, None)
-    return tuple(kept.values()), tuple(notes)
-
-
-def _not_a_phone(phone: str, text: str) -> str | None:
-    """Почему это не номер для связи — словами; `None` — номер."""
-    if not _PHONE.fullmatch(phone) or len(phone_digits(phone)) not in PHONE_DIGITS:
-        return "номер модели — не телефон (цифры, «+» и разделители, 7–15 цифр) — отброшен"
-    if phone not in text:
-        return "номер модели в письме не найден — отброшен"
-    if not _whole(phone, text):
-        return "номер модели — кусок длинного числа из письма — отброшен"
-    return None
-
-
-def _whole(phone: str, text: str) -> bool:
-    """Номер стоит в письме целиком: рядом нет цифр ни вплотную, ни через разделитель, и «+»
-    перед ним не потерян. «30 1234 5678» из «+49 30 1234 5678» — не номер, а его кусок."""
-    pattern = rf"(?<![\d+])(?<![\d+]{_SEP}){re.escape(phone)}(?!\d)(?!{_SEP}\d)"
-    return re.search(pattern, text) is not None
+        for part in reply_phones.parts(item):
+            phone = _visible(part).strip(_EDGES)
+            value, why = reply_phones.checked_phone(phone, where)
+            if why is None:
+                kept.setdefault(phone_digits(value), value)
+            else:
+                notes.setdefault(why, None)
+    return tuple(kept.values())[:MAX_PHONES], tuple(notes)
 
 
 def _visible(value: str) -> str:

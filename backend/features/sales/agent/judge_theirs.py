@@ -17,7 +17,7 @@
   из того, что собеседник сказал о себе: из частей утверждений письма от первого лица
   («у нас», «мы», «we», «our», «I») без «вы» и «you» — не из вопросов и не из слов о нас.
   Имени, названия или слова о наших услугах, которых он о себе не писал, в предложении нет;
-- числа — те же, что в этих частях письма;
+- каждое число относится к тому же предмету в одной из этих частей письма;
 - ни первого лица («мы», «наш», «я», «we», «our», «I», глагол на -ем и -им: «работаем»,
   «обсудим») — в черновике это мы;
 - ни денег (сумма, знак валюты, слово о цене), ни обещания, результата, срока и будущего
@@ -131,6 +131,48 @@ def _ours(words: Iterable[str]) -> bool:
     return any(word in _WE or (word not in _OWN and _WE_VERB.fullmatch(word)) for word in words)
 
 
+_COUNT = re.compile(r"\d+(?:[.,]\d+|[ \u00a0\u202f'’]\d{3}(?!\d))*")
+_SUBJECT = re.compile(r"[ \t\u00a0\u202f]+([^\W\d_]+(?:-[^\W\d_]+)*)")
+
+
+def _subject(match: re.Match[str]) -> tuple[str, ...]:
+    """Слова при числе до связки, следующего числа или границы части письма."""
+    words = []
+    position = match.end()
+    while word := _SUBJECT.match(match.string, position):
+        name = word[1].casefold().replace("ё", "е")
+        if name in _OWN or name in _WE:
+            break
+        words.append(name)
+        position = word.end()
+    return tuple(words)
+
+
+def _same_subject(drafted: tuple[str, ...], source: tuple[str, ...]) -> bool:
+    """В пересказе «3 online stores» допустимо опустить уточнение «online»."""
+    if not drafted:
+        return False
+    if source[: len(drafted)] == drafted:
+        return True
+    return source[:1] == ("online",) and source[1 : len(drafted) + 1] == drafted
+
+
+def _counts_match(sentence: str, said: str) -> bool:
+    """Сверяем каждое употребление числа, сохраняя границы частей исходного письма."""
+    if not reading.numbers_in(sentence) <= reading.numbers_in(said):
+        return False
+    sources = [
+        (reading.numbers_in(item[0]), _subject(item))
+        for item in _COUNT.finditer(reading.without_links(said))
+    ]
+    for item in _COUNT.finditer(sentence):
+        values = reading.numbers_in(item[0])
+        subject = _subject(item)
+        if not any(values == known and _same_subject(subject, words) for known, words in sources):
+            return False
+    return True
+
+
 def _theirs(sentence: str, said: str) -> bool:
     if reading.links_in(sentence) or _RISKY.search(sentence) or reading.amounts_in(sentence):
         return False
@@ -140,7 +182,7 @@ def _theirs(sentence: str, said: str) -> bool:
     known = _OWN | set(_words(said))
     if any(word not in known for word in words):
         return False
-    return reading.numbers_in(sentence) <= reading.numbers_in(said)
+    return _counts_match(sentence, said)
 
 
 def about_them(draft: str, letter: str) -> tuple[str, ...]:
