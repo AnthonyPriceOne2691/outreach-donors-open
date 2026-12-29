@@ -28,7 +28,7 @@ import { renderWith } from '../test/render';
 import { serve } from '../test/server';
 import type { Answer, Call, Recorded } from '../test/server';
 import { FORECAST, FORECAST_ROUTE } from './mailingFixtures';
-import { letterLine, queueLine } from './queueData';
+import { buildJobKey, letterLine, queueLine } from './queueData';
 
 const SCREEN_WAIT = { timeout: 5000 };
 const QUEUE = '/api/sales/queue';
@@ -504,6 +504,66 @@ describe('очередь писем продаж', () => {
       expect(calls(recorded, 'POST', QUEUE)).toHaveLength(1);
     },
   );
+
+  it('404 у сохранённой задачи — забываем её и разрешаем новую сборку', async () => {
+    const id = 'sales-queue-5';
+    const other = 'sales-queue-8';
+    const reason = 'Срок хранения результата задачи истёк';
+    localStorage.setItem(buildJobKey(5), id);
+    localStorage.setItem(buildJobKey(8), other);
+    let started = false;
+    const recorded = await openQueue({
+      [`GET /api/jobs/${id}`]: () =>
+        started ? { body: job(id, TOTALS) } : { status: 404, body: { detail: reason } },
+      [`POST ${QUEUE}`]: () => {
+        started = true;
+        return { body: { job_id: id } };
+      },
+    });
+
+    expect(await screen.findByText('Предыдущая задача не найдена', {}, SCREEN_WAIT)).toBeVisible();
+    expect(screen.getByText(reason)).toBeVisible();
+    await waitFor(() => expect(localStorage.getItem(buildJobKey(5))).toBeNull(), SCREEN_WAIT);
+    expect(localStorage.getItem(buildJobKey(8))).toBe(other);
+    expect(calls(recorded, 'POST', QUEUE)).toHaveLength(0);
+    const button = screen.getByRole('button', { name: 'Собрать очередь' });
+    expect(button).toBeEnabled();
+    await userEvent.setup().click(button);
+
+    expect(await screen.findByText(/^Новых писем 2/, {}, SCREEN_WAIT)).toBeVisible();
+    expect(screen.queryByText(reason)).toBeNull();
+    expect(localStorage.getItem(buildJobKey(5))).toBe(id);
+    expect(calls(recorded, 'POST', QUEUE)).toHaveLength(1);
+  });
+
+  it('503 при чтении задачи — повторяем только запрос состояния до получения итога', async () => {
+    const id = 'sales-queue-5';
+    const reason = 'Сервис задач временно недоступен';
+    let recovered = false;
+    const recorded = await openQueue({
+      [`POST ${QUEUE}`]: { body: { job_id: id } },
+      [`GET /api/jobs/${id}`]: () =>
+        recovered ? { body: job(id, TOTALS) } : { status: 503, body: { detail: reason } },
+    });
+    const user = userEvent.setup();
+    const button = screen.getByRole('button', { name: 'Собрать очередь' });
+    await user.click(button);
+
+    expect(await screen.findByText('Состояние сборки неизвестно', {}, SCREEN_WAIT)).toBeVisible();
+    expect(screen.getByText(reason)).toBeVisible();
+    expect(localStorage.getItem(buildJobKey(5))).toBe(id);
+    expect(button).toBeDisabled();
+    await user.click(button);
+    expect(calls(recorded, 'POST', QUEUE)).toHaveLength(1);
+
+    recovered = true;
+    await user.click(screen.getByRole('button', { name: 'Проверить состояние сборки' }));
+    expect(await screen.findByText(/^Новых писем 2/, {}, SCREEN_WAIT)).toBeVisible();
+    expect(screen.queryByText(reason)).toBeNull();
+    expect(button).toBeEnabled();
+    expect(calls(recorded, 'GET', `/api/jobs/${id}`).length).toBeGreaterThan(1);
+    expect(calls(recorded, 'POST', QUEUE)).toHaveLength(1);
+  });
 
   it('отказ сервера на сборку — словами у кнопки', async () => {
     const refusal =

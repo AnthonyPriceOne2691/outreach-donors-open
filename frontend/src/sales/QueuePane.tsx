@@ -63,9 +63,9 @@ import {
   Text,
 } from '@mantine/core';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 
-import { refusalOf } from '../api/client';
+import { ApiError, refusalOf } from '../api/client';
 import { fetchJob } from '../api/jobs';
 import { buildSalesQueue } from '../api/sales';
 import { chainLanguageTitle } from '../api/salesLabels';
@@ -79,10 +79,10 @@ import { numberRefusal, numberText, validNumber } from '../components/numberText
 import type { NumberRule } from '../components/numberText';
 import { formatNumber } from '../format';
 import { JobLine } from '../jobs/JobLine';
-import { useJob } from '../jobs/startedJob';
+import { ACTIVE_JOB } from '../jobs/startedJob';
 import { SendQueue } from '../letters/SendQueue';
 import { notify } from '../notices';
-import { remember, remembered } from '../storage';
+import { forget, remember, remembered } from '../storage';
 import { AutoLines } from './AutoLines';
 import { BuildLetter } from './BuildLetter';
 import { MailingLink, QueueEtaLine } from './QueueEtaLine';
@@ -236,9 +236,24 @@ function BuildQueue({ view }: { view: SalesQueueView }) {
   // Число берётся при нажатии: набранное не годится — числа нет, и кнопка закрыта.
   const limit = validNumber(typed, rule);
   const [jobId, setJobId] = useState<string | null>(() => remembered(buildJobKey(hypothesis)));
-  // Опрос ведёт JobLine. До первого ответа о задаче повторная сборка тоже закрыта.
-  const job = useJob(jobId);
-  const building = jobId !== null && (job.state === undefined || job.running);
+  // JobLine ведёт опрос. Здесь наблюдаем тот же кэш и различаем ожидание и ошибку чтения.
+  const job = useQuery({
+    queryKey: ['job', jobId],
+    queryFn: () => fetchJob(jobId ?? ''),
+    enabled: false,
+    retry: false,
+  });
+  const missing = job.error instanceof ApiError && job.error.status === 404;
+  const state = job.data?.state;
+  const building =
+    jobId !== null && !missing && (job.isError || state === undefined || ACTIVE_JOB.has(state));
+  // Сервер хранит итог неделю. Устаревший номер забываем только у своей гипотезы.
+  // Сообщение остаётся на экране до следующей постановки, опрос старой задачи прекращается.
+  useEffect(() => {
+    if (!missing || jobId === null) return;
+    const key = buildJobKey(hypothesis);
+    if (remembered(key) === jobId) forget(key);
+  }, [hypothesis, jobId, missing]);
   const build = useMutation({
     mutationFn: (count: number) => buildSalesQueue({ hypothesis_id: hypothesis, limit: count }),
     onSuccess: (queued) => {
@@ -290,7 +305,32 @@ function BuildQueue({ view }: { view: SalesQueueView }) {
           {refusalOf(build.error)}
         </Alert>
       ) : null}
-      {jobId !== null ? (
+      {jobId !== null && job.isPending ? (
+        <Text size="sm" role="status">
+          Проверяем состояние сборки…
+        </Text>
+      ) : null}
+      {jobId !== null && job.error !== null ? (
+        <Alert
+          color="yellow"
+          title={missing ? 'Предыдущая задача не найдена' : 'Состояние сборки неизвестно'}
+        >
+          <Stack gap={6} align="flex-start">
+            <Text size="sm">{refusalOf(job.error)}</Text>
+            {!missing && (
+              <Button
+                variant="light"
+                size="compact-sm"
+                loading={job.isFetching}
+                onClick={() => void job.refetch()}
+              >
+                Проверить состояние сборки
+              </Button>
+            )}
+          </Stack>
+        </Alert>
+      ) : null}
+      {jobId !== null && !missing ? (
         <>
           <JobLine
             jobId={jobId}
