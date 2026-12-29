@@ -223,6 +223,39 @@ async def test_next_week_is_its_own_row_and_the_sent_one_stays(session: AsyncSes
     assert len(api.seen) == 1
 
 
+@pytest.mark.parametrize("job_first", [False, True], ids=["pass-first", "job-first"])
+async def test_expired_pending_week(session: AsyncSession, job_first: bool) -> None:
+    """После простоя старая задача и проход могут прийти в любом порядке."""
+    api, alarms = BotApi(ok()), Alarms()
+    [(old_id, tries)] = await weekly_jobs.due(session, now=AT)
+    later = AT + timedelta(days=7)
+
+    if job_first:
+        stale = await _send(session, api, alarms, old_id, tries, later)
+        assert stale["skipped"]
+        assert api.seen == []
+
+    taken = await weekly_jobs.due(session, now=later)
+    old, current = await _rows(session)
+    assert (old.id, old.week_start) == (old_id, WEEK.start)
+    assert old.status == WeeklyStatus.UNDELIVERED.value
+    assert (old.due_at, old.sent_at, old.tries) == (None, None, 0)
+    assert "срок отправки отчёта истёк" in (old.error or "")
+    assert current.week_start == WEEK.next.start
+    assert taken == [(current.id, 0)]
+
+    late = await _send(session, api, alarms, old_id, tries, later)
+    assert late["skipped"]
+    assert api.seen == []
+    done = await _send(session, api, alarms, current.id, 0, later)
+    assert done == {"report": current.id, "status": "sent"}
+    [sent] = api.seen
+    assert sent["chat_id"] == GROUP
+    assert sent["text"].endswith(weekly_text.link(WEEK.next))
+    assert await weekly_jobs.due(session, now=later + 30 * MINUTE) == []
+    assert alarms == []
+
+
 async def test_late_pass_sends_the_report_of_the_same_week(session: AsyncSession) -> None:
     """Процесс лежал в понедельник утром — отчёт уходит позже, но той же недели."""
     taken = await weekly_jobs.due(session, now=msk(10, 15, 40))

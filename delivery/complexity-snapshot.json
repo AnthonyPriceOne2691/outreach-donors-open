@@ -3287,7 +3287,7 @@
       "worst": "—"
     },
     "backend/features/sales/agent/brief.py": {
-      "lines": 211,
+      "lines": 215,
       "complexity": 8,
       "worst": "brief:176"
     },
@@ -4307,9 +4307,9 @@
       "worst": "dialogs:165"
     },
     "backend/features/sales/weekly_jobs.py": {
-      "lines": 237,
+      "lines": 276,
       "complexity": 7,
-      "worst": "due:97"
+      "worst": "due:123"
     },
     "backend/features/sales/weekly_models.py": {
       "lines": 56,

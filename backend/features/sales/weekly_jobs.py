@@ -94,12 +94,39 @@ def scheduled(week: Week) -> datetime | None:
     return datetime.combine(week.next.start + timedelta(days=day), at, tzinfo=weekly.WEEK_ZONE)
 
 
+EXPIRED = "срок отправки отчёта истёк — завершилась следующая неделя, отчёт доступен на экране"
+
+
+def _expire(row: SalesWeeklyReportModel) -> None:
+    """Закрыть ожидание устаревшего отчёта, сохранив строку для экрана."""
+    row.status = WeeklyStatus.UNDELIVERED.value
+    row.error = EXPIRED
+    row.tries, row.due_at = 0, None
+
+
+async def _expire_earlier(session: AsyncSession, week: Week) -> None:
+    """Завершённые отправки и строки, занятые другим обработчиком, не трогаем."""
+    rows = await session.scalars(
+        select(SalesWeeklyReportModel)
+        .where(
+            SalesWeeklyReportModel.week_start < week.start,
+            SalesWeeklyReportModel.status != WeeklyStatus.SENT.value,
+            SalesWeeklyReportModel.due_at.is_not(None),
+        )
+        .with_for_update(skip_locked=True)
+        .execution_options(populate_existing=True)
+    )
+    for row in rows:
+        _expire(row)
+
+
 async def due(session: AsyncSession, *, now: datetime) -> list[tuple[int, int]]:
     """Проход: время отчёта прошлой недели пришло — строка недели (одна на неделю); затем
     строки, которым пора, — номер и неудач в серии. Срок взятых сдвигается сразу."""
     if not switched_on():
         return []
     week = Week.last_complete(now)
+    await _expire_earlier(session, week)
     moment = scheduled(week)
     if moment is not None and now >= moment:
         await session.execute(
@@ -111,6 +138,7 @@ async def due(session: AsyncSession, *, now: datetime) -> list[tuple[int, int]]:
         await session.execute(
             select(SalesWeeklyReportModel.id, SalesWeeklyReportModel.tries)
             .where(
+                SalesWeeklyReportModel.week_start == week.start,
                 SalesWeeklyReportModel.status != WeeklyStatus.SENT.value,
                 SalesWeeklyReportModel.due_at <= now,
             )
@@ -159,6 +187,11 @@ async def send(
     if row is None or why is not None:
         return {"report": report_id, "skipped": why}
     report = await weekly.build(session, Week(row.week_start), now=now())
+    # Задача могла пережить смену недели в очереди или во время сборки отчёта.
+    if row.week_start < Week.last_complete(now()).start:
+        _expire(row)
+        await session.commit()
+        return {"report": report_id, "skipped": EXPIRED}
     text = weekly_text.message(report)
     failure = await _deliver(bot, report_id, text)
     row.text = text
