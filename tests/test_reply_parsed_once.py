@@ -91,6 +91,8 @@ async def test_two_workers_call_model_once(manual: bool) -> None:
                 result = await asyncio.wait_for(task, timeout=5)
             assert result.tokens_spent == 17
             assert result.stored_price is not manual
+            assert bool(result.skipped) is manual
+            assert result.reply_id == reply_id
             await first.commit()
             repeated = await Parser(second, model).parse(reply_id)
             assert repeated.skipped
