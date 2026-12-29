@@ -62,10 +62,12 @@ _DAY_MONTH = re.compile(
     rf"(?<!\d)(?:{_DAY}{_RANGE})?{_DAY}\s+(?:of\s+)?({_MONTH})\.?(?:,?\s+(\d{{4}}))?\b",
     re.I,
 )
+# После даты «11 января 15:00» часы не должны стать вторым днём того же месяца.
+_CALENDAR_DAY = rf"(?!\d{{1,2}}(?:[.:]\d|\s*[ap]\.?m\b)){_DAY}"
 _MONTH_DAY = re.compile(
-    rf"\b({_MONTH})\.?\s+{_DAY}"
+    rf"\b({_MONTH})\.?\s+{_CALENDAR_DAY}"
     rf"(?:{_RANGE}(?:({_MONTH})\.?\s+)?"
-    rf"(?!\d{{1,2}}[.:]\d){_DAY}(?!\w|\s+[ap]\.?m\b))?"
+    rf"{_CALENDAR_DAY}(?!\w|\s+[ap]\.?m\b))?"
     rf"(?:,?\s+(\d{{4}}))?(?!\d)",
     re.I,
 )
