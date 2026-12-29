@@ -15,7 +15,8 @@ import json
 import logging
 import subprocess
 import sys
-from datetime import time, timedelta
+from datetime import datetime, time, timedelta
+from functools import partial
 from typing import Any
 
 import httpx
@@ -24,7 +25,7 @@ import rq
 from alembic.operations import Operations
 from alembic.runtime.migration import MigrationContext
 from backend.config import sales as cfg
-from backend.features.sales import handoff_jobs, telegram, weekly_jobs, weekly_text
+from backend.features.sales import handoff_jobs, telegram, weekly, weekly_jobs, weekly_text
 from backend.features.sales.telegram import SalesBot
 from backend.features.sales.telegram_series import MESSAGE_TRIES
 from backend.features.sales.weekly_models import SalesWeeklyReportModel, WeeklyStatus
@@ -256,6 +257,39 @@ async def test_expired_pending_week(session: AsyncSession, job_first: bool) -> N
     assert alarms == []
 
 
+async def test_week_expires_during_build(
+    session: AsyncSession, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """№2835. Пока собирали отчёт, наступила полночь понедельника по Москве."""
+    api, alarms = BotApi(ok()), Alarms()
+    midnight = msk(15, 0, 0)
+    moment = midnight - timedelta(seconds=1)
+    [(report, tries)] = await weekly_jobs.due(session, now=moment)
+    build = weekly.build
+
+    async def rollover(
+        session: AsyncSession, week: weekly.Week, *, now: datetime
+    ) -> weekly.WeeklyReport:
+        nonlocal moment
+        assert (week, now) == (WEEK, midnight - timedelta(seconds=1))
+        result = await build(session, week, now=now)
+        moment = midnight
+        return result
+
+    monkeypatch.setattr(weekly, "build", rollover)
+    outcome = await weekly_jobs.send(
+        session, report, tries, SalesBot(api.client()), alert=alarms, now=lambda: moment
+    )
+
+    assert moment == midnight
+    assert outcome == {"report": report, "skipped": weekly_jobs.EXPIRED}
+    assert api.seen == alarms == []
+    [row] = await _rows(session)
+    assert (row.id, row.week_start) == (report, WEEK.start)
+    assert (row.status, row.error) == (WeeklyStatus.UNDELIVERED.value, weekly_jobs.EXPIRED)
+    assert (row.sent_at, row.due_at, row.tries) == (None, None, 0)
+
+
 async def test_late_pass_sends_the_report_of_the_same_week(session: AsyncSession) -> None:
     """Процесс лежал в понедельник утром — отчёт уходит позже, но той же недели."""
     taken = await weekly_jobs.due(session, now=msk(10, 15, 40))
@@ -482,6 +516,7 @@ async def test_job_sends_with_its_own_session_and_client(
     )
     [(report, tries)] = await weekly_jobs.due(session, now=AT)
 
+    monkeypatch.setattr(weekly_jobs, "send", partial(weekly_jobs.send, now=lambda: AT))
     outcome = await weekly_jobs.run_send(report, tries)
 
     assert outcome == {"report": report, "status": "sent"}

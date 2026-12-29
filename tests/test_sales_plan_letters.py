@@ -135,12 +135,13 @@ async def test_the_build_does_not_wait_for_the_pause_between_the_runs(
     ("report", "again"),
     [
         ({"prepared": 3, "refreshed": 0, "waiting": {}, "stopped": None}, True),
+        ({"prepared": 1, "refreshed": 0, "waiting": {}, "stopped": None}, True),
         ({"prepared": 0, "refreshed": 2, "waiting": {}, "stopped": None}, False),
         ({"prepared": 0, "refreshed": 0, "waiting": {"нет имени": 1}, "stopped": None}, False),
         ({"error": "сбой сборки", "permanent": True}, False),
         (None, False),
     ],
-    ids=["wrote", "only-rebuilt", "empty", "refused", "crashed"],
+    ids=["wrote", "one-new-letter", "only-rebuilt", "empty", "refused", "crashed"],
 )
 async def test_a_build_without_new_letters_is_left_to_the_autobuild_pass(
     session: AsyncSession,
