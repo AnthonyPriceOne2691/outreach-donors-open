@@ -306,14 +306,17 @@ class Checker:
         """Сессия учёта не фиксирует изменения контактов вызывающего кода."""
         # При внешней транзакции стенда сессии разделяют соединение. Запись
         # выполняем по одной, не разделяя AsyncSession между задачами.
-        async with ledger_lock:
-            async with AsyncSession(
-                bind=self._session.bind, join_transaction_mode="create_savepoint"
-            ) as ledger:
-                entry = usage.record(ledger, operation=OPERATION, units=units, stage=self._stage)
-                if estimated:
-                    entry.state = USAGE_ESTIMATED
-                await ledger.commit()
+        async with (
+            ledger_lock,
+            AsyncSession(
+                bind=self._session.bind,
+                join_transaction_mode="create_savepoint",
+            ) as ledger,
+        ):
+            entry = usage.record(ledger, operation=OPERATION, units=units, stage=self._stage)
+            if estimated:
+                entry.state = USAGE_ESTIMATED
+            await ledger.commit()
 
     async def _allowed(
         self, asking: list[ContactModel], done: dict[int, Checked], moment: datetime

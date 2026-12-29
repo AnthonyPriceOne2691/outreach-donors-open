@@ -75,7 +75,8 @@ async def test_charge_survives_contact_rollback(monkeypatch: pytest.MonkeyPatch)
             await session.rollback()
         async with factory() as observer:
             contact = await observer.get(ContactModel, contact_id)
-            assert contact is not None and contact.verified_at is None
+            assert contact is not None
+            assert contact.verified_at is None
             assert hunter.calls == [EMAIL]
             await _assert_one_charge(observer)
 
@@ -87,7 +88,8 @@ async def test_overlapping_checks_pay_once(monkeypatch: pytest.MonkeyPatch) -> N
         async with factory() as first, factory() as second:
             contact_id = await _seed(first)
             stale = await second.get(ContactModel, contact_id)
-            assert stale is not None and stale.verified_at is None
+            assert stale is not None
+            assert stale.verified_at is None
             one = Checker(first, hunter, stage=Stage.DONORS)
             two = Checker(second, hunter, stage=Stage.DONORS)
             connection = await second.connection()
