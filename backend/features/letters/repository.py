@@ -314,14 +314,21 @@ class LetterRepository:
         rows = await self._session.execute(statement.order_by(MessageModel.id).limit(limit))
         return [self._queued_letter(row) for row in rows.all()]
 
-    async def templated_count(self, *, stage: Stage, audience: str | None = None) -> int:
-        """Сколько писем очереди оставлено шаблоном — число на кнопке «Переписать шаблонные»."""
+    async def templated_count(
+        self, *, stage: Stage, audience: str | None = None, for_autosend: bool = False
+    ) -> int:
+        """Число шаблонных писем для переписывания или пропущенных при автоотправке."""
         counted = (
             select(func.count())
             .select_from(MessageModel)
             .join(CampaignModel, CampaignModel.id == MessageModel.campaign_id)
         )
-        return int(await self._session.scalar(self._templated(counted, stage, audience)) or 0)
+        if for_autosend:
+            # Считаем ровно те строки, которые исключает queued(skip_templates=True).
+            statement = self._waiting(counted, stage, audience).where(left_as_template())
+        else:
+            statement = self._templated(counted, stage, audience)
+        return int(await self._session.scalar(statement) or 0)
 
     @classmethod
     def _templated(cls, statement: Select[Any], stage: Stage, audience: str | None) -> Select[Any]:

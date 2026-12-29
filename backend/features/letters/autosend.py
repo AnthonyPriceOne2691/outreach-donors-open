@@ -264,9 +264,11 @@ async def _open_page(
         found = await autosend_window.in_window(session, page, now)
         if found.first is not None:
             return found
-        if nearest is None or nearest.nearest is None:
-            nearest = found
-        elif found.nearest is not None and found.nearest[0] < nearest.nearest[0]:
+        if (
+            nearest is None
+            or nearest.nearest is None
+            or (found.nearest is not None and found.nearest[0] < nearest.nearest[0])
+        ):
             nearest = found
         if len(page) < batch.BATCH_MAX:
             return nearest
@@ -280,7 +282,9 @@ async def run(
     кому писать. Итог — и в `mode.state`; очередь кончилась — запуск остановлен. Без коммита:
     проход фиксирует вызывающий."""
     repository = LetterRepository(session)
-    templates = await repository.templated_count(stage=mode.stage, audience=mode.audience)
+    templates = await repository.templated_count(
+        stage=mode.stage, audience=mode.audience, for_autosend=True
+    )
     found = await _open_page(session, mode, now)
     if found is None and not templates:
         finish(mode, by=None, reason=EMPTY, now=now)
