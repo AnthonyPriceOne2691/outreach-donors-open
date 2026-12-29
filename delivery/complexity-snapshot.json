@@ -2902,9 +2902,9 @@
       "worst": "normalize:17"
     },
     "backend/features/outreach/followup_caps.py": {
-      "lines": 103,
+      "lines": 104,
       "complexity": 2,
-      "worst": "today_by_box:61"
+      "worst": "day_start:48"
     },
     "backend/features/outreach/health.py": {
       "lines": 312,
