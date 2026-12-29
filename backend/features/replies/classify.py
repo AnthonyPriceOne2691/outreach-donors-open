@@ -29,6 +29,7 @@ from backend.features.replies import phrases, robots, ticket_phrases
 from backend.features.replies.inbound import Incoming
 from backend.features.replies.money import amounts_in
 from backend.features.replies.quoting import written_by_hand
+from backend.features.replies.unsubscribe_request import requested
 
 
 @dataclass(frozen=True, slots=True)
@@ -189,18 +190,9 @@ def _sent_to_a_list(incoming: Incoming) -> bool:
     return _has_header(incoming, "List-Unsubscribe") or _has_header(incoming, "List-Id")
 
 
-def _without_footer_lines(body: str) -> str:
-    return "\n".join(line for line in body.splitlines() if not phrases.FOOTER_LINE_RE.search(line))
-
-
-def _asks_to_unsubscribe(incoming: Incoming, body: str) -> bool:
-    """Просьба больше не писать — фразой, а слово «unsubscribe» — только
-    вне подвала рассылки."""
-    if phrases.UNSUBSCRIBE_RE.search(body):
-        return True
-    return not _sent_to_a_list(incoming) and bool(
-        phrases.UNSUBSCRIBE_WORD_RE.search(_without_footer_lines(body))
-    )
+def _asks_to_unsubscribe(incoming: Incoming, _body: str) -> bool:
+    """Для отписки цитата не заменяет отсутствующие слова человека."""
+    return requested(incoming.for_model, mailing_list=_sent_to_a_list(incoming))
 
 
 def _auto_subject(incoming: Incoming, _body: str = "") -> bool:
