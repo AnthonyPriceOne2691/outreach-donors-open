@@ -285,7 +285,9 @@ async def _close_address(session: AsyncSession, number: int) -> None:
     result = await stoplist.add(session, stoplist.read_text(email), author="week", note=None)
     assert (result.added, result.closed) == (1, 1)
     assert email in {entry.email for entry in await stoplist.rows(session)}
-    status = await session.scalar(select(SalesLeadModel.status).where(SalesLeadModel.email == email))
+    status = await session.scalar(
+        select(SalesLeadModel.status).where(SalesLeadModel.email == email)
+    )
     assert status is LeadStatus.REJECTED
     await session.commit()
 
@@ -394,7 +396,11 @@ async def _reply(
 
 
 async def _responses(
-    session: AsyncSession, ids: dict[str, int], http: httpx.AsyncClient, api: Recorder, alerts: Alerts
+    session: AsyncSession,
+    ids: dict[str, int],
+    http: httpx.AsyncClient,
+    api: Recorder,
+    alerts: Alerts,
 ) -> None:
     at = MONDAY + timedelta(hours=6)
     talk = SalesKind.WANTS_TO_TALK
