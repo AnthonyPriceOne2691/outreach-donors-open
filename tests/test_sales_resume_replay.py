@@ -1,0 +1,236 @@
+"""№2531, строка 56. Прогноз и поминутный проход одной очереди продаж без сети.
+
+Снимок команды содержит те же номера и сроки, что тестовая транзакция.
+После чтения в исходной транзакции работают оба штатных прохода отправки.
+Первое письмо узнаём по номеру, новую строку добивки — по диалогу и шагу.
+"""
+
+from __future__ import annotations
+
+import socket
+from collections import Counter
+from dataclasses import dataclass, field
+from datetime import UTC, time, timedelta
+from pathlib import Path
+
+import pytest
+from backend.config import outreach as cfg
+from backend.config import sales as sales_cfg
+from backend.features.core.domain import MessageStatus, Stage
+from backend.features.core.models.outreach import MessageModel, ThreadModel
+from backend.features.letters import followups
+from backend.features.letters.building import idempotency_key
+from backend.features.sales import autosend, autosend_window, resume_day, resume_queue
+from backend.features.sales.models import SalesLeadModel, SalesThreadModel
+from backend.features.sales.resume_reasons import Reason
+from sqlalchemy import select
+from sqlalchemy.ext.asyncio import AsyncConnection, AsyncSession
+from tests import test_sales_resume_queue as cli
+from tests import test_sales_resume_reasons as queue
+from tests import test_sales_resume_rows as sample
+from tests import test_sales_send_world as w
+from tests.test_sales_send import _seen, _transports
+
+connection = cli.connection
+START = sample.NOW.replace(hour=0)
+END = START + timedelta(days=1)
+ZONES = ("Asia/Tokyo", "Asia/Bangkok", "Asia/Dubai", "Europe/Berlin", "America/New_York")
+Key = tuple[int, int]
+Delivery = tuple[int, int, int, int]
+
+
+@dataclass
+class Queue:
+    boxes: dict[str, int] = field(default_factory=dict)
+    threads: dict[int, int] = field(default_factory=dict)
+    addresses: dict[Key, str] = field(default_factory=dict)
+    reasons: dict[Key, Reason] = field(default_factory=dict)
+
+    def key(self, number: int, step: int) -> Key:
+        return (self.threads[number] if step else number, step)
+
+
+def _settings(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(sales_cfg, "AUTOSEND", True)
+    monkeypatch.setattr(sales_cfg, "SEND_DAYS", frozenset(range(5)))
+    monkeypatch.setattr(sales_cfg, "SEND_OPENS", time(9))
+    monkeypatch.setattr(sales_cfg, "SEND_CLOSES", time(17))
+    monkeypatch.setattr(cfg, "direction_limit", lambda stage: 40)
+    monkeypatch.setattr(cfg, "direction_unread", lambda stage: None)
+    monkeypatch.setattr(cfg, "FOLLOWUP_PER_SENDER_PER_DAY", 3)
+    monkeypatch.setattr(cfg, "FOLLOWUP_PER_SENDER_PER_HOUR", 2)
+    monkeypatch.setattr(cfg, "FOLLOWUP_GAP_MIN", 15)
+
+
+async def _prepare(session: AsyncSession, monkeypatch: pytest.MonkeyPatch) -> Queue:
+    world = await w.world(session, monkeypatch)
+    _settings(monkeypatch)
+    boxes = [world.sales_box]
+    for index in range(1, 8):
+        boxes.append(await w.mailbox(session, f"box{index}@d{index}.example.test"))
+    for box in boxes:
+        box.daily_cap = 5
+        box.warmup_started_at = None
+        box.warmup_first_sent_at = None
+    result = Queue(boxes={box.email: box.id for box in boxes})
+    assert len(result.boxes) == 8
+    for number in range(60):
+        later = number >= 40
+        msg, lead = await queue._make(session, world, number, followup=later)
+        assert msg.thread_id is not None
+        thread = await session.get(ThreadModel, msg.thread_id)
+        assert thread is not None
+        host = f"company{number}.example.test"
+        domain = await w.domain(session, host)
+        lead.email = f"lead{number}@{host}"
+        lead.domain_id = domain.id
+        thread.domain_id = domain.id
+        msg.domain_id = domain.id
+        msg.idempotency_key = idempotency_key(stage=Stage.SALES, host=host, step=0, attempt=1)
+        result.threads[msg.id] = thread.id
+        reason = Reason.READY
+        if later:
+            index = number - 40
+            msg.sender_id = boxes[index % 8].id
+            msg.internet_message_id = f"<original-{number}@resume.example.test>"
+            lead.timezone = "Europe/Berlin" if index < 16 else "America/New_York"
+            # У первых двух групп один и тот же набор ящиков. Вторая ждёт паузу.
+            minutes = (600, 605, 1140)[index // 8]
+            msg.next_action_at = START + timedelta(minutes=minutes)
+        else:
+            lead.timezone = ZONES[number // 8]
+            if number == 38:
+                lead.verification_status = "hunter:unknown"
+                reason = Reason.CHECK
+            if number == 39:
+                lead.country = None
+                lead.timezone = None
+                reason = Reason.ZONE
+        lead.updated_at = sample.BEFORE
+        msg.updated_at = sample.OVERDUE
+        key = result.key(msg.id, int(later))
+        result.addresses[key] = lead.email
+        result.reasons[key] = reason
+    await session.flush()
+    assert len(result.threads) == len(result.addresses) == 60
+    assert Counter(step for _, step in result.addresses) == {0: 40, 1: 20}
+    return result
+
+
+async def _forecast(
+    session: AsyncSession,
+    conn: AsyncConnection,
+    data: Queue,
+    path: Path,
+    capsys: pytest.CaptureFixture[str],
+) -> tuple[Counter[Delivery], dict[Key, Reason]]:
+    before = await sample._snapshot(session)
+    await cli._copy(session, conn)
+    await cli._run(conn, ["--date", START.isoformat(), "--output", str(path)])
+    output = capsys.readouterr()
+    assert output.err == ""
+    assert "Ожидают первых — 40, добивок — 20" in output.out
+    assert "Готово — 58" in output.out
+    assert "Первый день — первых 38, добивок 20" in output.out
+    for reason in (Reason.CHECK, Reason.ZONE):
+        assert f"{reason.value} — 1, шаг 0." in output.out
+    rows = cli._rows(path)
+    reasons = {data.key(int(row[0]), int(row[3])): Reason(row[4]) for row in rows}
+    assert len(rows) == len(reasons) == 60
+    assert reasons == data.reasons
+    decisions, day = await resume_queue._read(START, None)
+    assert {data.key(d.row.message_id, d.row.step): d.reason for d in decisions} == reasons
+    assert day == await resume_day.plan(session, now=START)
+    assert day.blocked is None
+    assert (day.first, day.followups) == (38, 20)
+    assert await sample._snapshot(session) == before
+    expected: Counter[Delivery] = Counter()
+    for item in day.letters:
+        assert START <= item.at < END
+        key = data.key(item.row.message_id, item.row.step)
+        assert reasons[key] is Reason.READY
+        expected[(*key, item.sender_id, item.at.astimezone(UTC).hour)] += 1
+    assert {box for _, _, box, _ in expected} == set(data.boxes.values())
+    assert Counter((n, step) for n, step, _, _ in expected.elements()) == Counter(
+        key for key, reason in reasons.items() if reason is Reason.READY
+    )
+    return expected, reasons
+
+
+def _forbidden(*args: object, **kwargs: object) -> None:
+    pytest.fail("Поминутный проход попытался подключиться к сети")
+
+
+async def _replay(session: AsyncSession, data: Queue) -> Counter[Delivery]:
+    source = _transports()
+    firsts: Counter[Delivery] = Counter()
+    later = 0
+    with pytest.MonkeyPatch.context() as guard:
+        guard.setattr(socket, "getaddrinfo", _forbidden)
+        guard.setattr(socket.socket, "connect", _forbidden)
+        guard.setattr(socket.socket, "connect_ex", _forbidden)
+        for minute in range(24 * 60):
+            at = START + timedelta(minutes=minute)
+            result = await autosend.run(session, source, now=at)
+            assert result.refused == {}, (at, result.refused)
+            for number, email in result.sent.items():
+                firsts[(number, 0, data.boxes[email], at.hour)] += 1
+            report = await followups.send_due(session, transport=source, limit=20, now=at)
+            assert (report.unknown, report.stopped) == (0, 0), (at, report)
+            later += report.sent
+    actual: Counter[Delivery] = Counter()
+    statement = (
+        select(MessageModel)
+        .where(MessageModel.sent_at >= START)
+        .execution_options(populate_existing=True)
+    )
+    for msg in await session.scalars(statement):
+        assert msg.status is MessageStatus.SENT
+        assert msg.sent_at is not None and msg.sent_at < END
+        assert msg.sender_id is not None and msg.thread_id is not None
+        number = msg.id if msg.step == 0 else msg.thread_id
+        actual[(number, msg.step, msg.sender_id, msg.sent_at.astimezone(UTC).hour)] += 1
+    assert firsts == Counter(item for item in actual.elements() if item[1] == 0)
+    assert later == sum(step > 0 for _, step, _, _ in actual.elements())
+    assert Counter(item.to for item in _seen(source)) == Counter(
+        data.addresses[(number, step)] for number, step, _, _ in actual.elements()
+    )
+    return actual
+
+
+async def _outcomes(session: AsyncSession, actual: Counter[Delivery]) -> dict[Key, Reason]:
+    outcomes = {(number, step): Reason.READY for number, step, _, _ in actual}
+    assert len(outcomes) == sum(actual.values())
+    waiting = await autosend_window.in_window(session, END - timedelta(minutes=1))
+    assert (waiting.held, waiting.zoneless, waiting.ids) == (1, 1, ())
+    statement = (
+        select(MessageModel, SalesLeadModel)
+        .join(SalesThreadModel, SalesThreadModel.thread_id == MessageModel.thread_id)
+        .join(SalesLeadModel, SalesLeadModel.id == SalesThreadModel.lead_id)
+        .where(MessageModel.status == MessageStatus.QUEUED)
+    )
+    pending = (await session.execute(statement)).tuples().all()
+    assert len(pending) == 2
+    for msg, lead in pending:
+        assert msg.step == 0 and msg.sent_at is None
+        assert (msg.id, 0) not in outcomes
+        if lead.verification_status == "hunter:unknown":
+            outcomes[(msg.id, 0)] = Reason.CHECK
+        else:
+            assert lead.timezone is None and lead.country is None
+            outcomes[(msg.id, 0)] = Reason.ZONE
+    return outcomes
+
+
+async def test_resume_matches_every_minute_of_first_day(
+    session: AsyncSession,
+    connection: AsyncConnection,
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    data = await _prepare(session, monkeypatch)
+    expected, reasons = await _forecast(session, connection, data, tmp_path / "day.csv", capsys)
+    actual = await _replay(session, data)
+    assert actual == expected, {"нет в проходах": expected - actual, "сверх плана": actual - expected}
+    assert await _outcomes(session, actual) == reasons
