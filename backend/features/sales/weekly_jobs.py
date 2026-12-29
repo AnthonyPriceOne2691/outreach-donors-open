@@ -148,7 +148,13 @@ async def send(
     Отправленный и опоздавший повтор (`tries` не тот) не идут."""
     if not switched_on():
         return {"report": report_id, "skipped": SWITCHED_OFF}
-    row = await session.get(SalesWeeklyReportModel, report_id, populate_existing=True)
+    # Одна попытка может попасть в очередь дважды. Держим строку до записи исхода.
+    row = await session.scalar(
+        select(SalesWeeklyReportModel)
+        .where(SalesWeeklyReportModel.id == report_id)
+        .with_for_update(skip_locked=True)
+        .execution_options(populate_existing=True)
+    )
     why = _not_now(row, tries)
     if row is None or why is not None:
         return {"report": report_id, "skipped": why}
@@ -173,7 +179,7 @@ async def send(
 def _not_now(row: SalesWeeklyReportModel | None, tries: int) -> str | None:
     """Почему не слать: строки нет, отчёт уже ушёл или эту попытку уже сделала другая задача."""
     if row is None:
-        return "строки недели нет — отправлять нечего"
+        return "строки недели нет или её уже обрабатывает другая задача"
     if row.status == WeeklyStatus.SENT.value:
         return "отчёт этой недели уже в группе — второй раз не шлём"
     if row.due_at is None or row.tries != tries:

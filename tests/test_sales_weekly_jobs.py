@@ -10,6 +10,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
 import logging
 import subprocess
@@ -32,6 +33,7 @@ from redis.exceptions import ConnectionError as RedisConnectionError
 from sqlalchemy import func, select, text
 from sqlalchemy.engine import Connection
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
+from tests.committed_db import committed_sessions
 from tests.migration_helpers import load_migration
 from tests.test_sales_draft_notify import APP, GROUP, TOKEN, BotApi, _Closable, down, ok
 from tests.test_sales_model import ROOT
@@ -169,6 +171,43 @@ async def test_report_goes_once_a_second_pass_and_job_send_nothing(
         None,
     )
     assert alarms == []
+
+
+async def test_concurrent_send_once(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Вторая задача берёт ту же попытку до записи результата первой."""
+    api, alarms = BotApi(ok()), Alarms()
+    deliver = weekly_jobs._deliver
+    competing: list[dict[str, Any]] = []
+    async with committed_sessions() as factory:
+        async with factory() as first, factory() as second:
+            [(report, tries)] = await weekly_jobs.due(first, now=AT)
+            primary = SalesBot(api.client())
+
+            async def overlap(
+                bot: SalesBot, report_id: int, message: str
+            ) -> telegram.TelegramError | None:
+                if bot is primary:
+                    other = await asyncio.wait_for(
+                        _send(second, api, alarms, report, tries, AT), timeout=5
+                    )
+                    competing.append(other)
+                return await deliver(bot, report_id, message)
+
+            monkeypatch.setattr(weekly_jobs, "_deliver", overlap)
+            result = await weekly_jobs.send(
+                first, report, tries, primary, alert=alarms, now=lambda: AT
+            )
+
+        assert result == {"report": report, "status": "sent"}
+        assert len(api.seen) == 1
+        [other] = competing
+        assert other["report"] == report
+        assert other["skipped"]
+        assert alarms == []
+        async with factory() as check:
+            [row] = await _rows(check)
+            assert (row.id, row.status, row.sent_at) == (report, WeeklyStatus.SENT.value, AT)
+            assert (row.tries, row.due_at, row.text) == (0, None, api.seen[0]["text"])
 
 
 async def test_next_week_is_its_own_row_and_the_sent_one_stays(session: AsyncSession) -> None:
