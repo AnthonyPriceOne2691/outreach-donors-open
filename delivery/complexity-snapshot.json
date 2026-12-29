@@ -3772,9 +3772,9 @@
       "worst": "of_leads:80"
     },
     "backend/features/sales/ooo.py": {
-      "lines": 185,
+      "lines": 187,
       "complexity": 8,
-      "worst": "_candidates:101"
+      "worst": "_candidates:103"
     },
     "backend/features/sales/outside.py": {
       "lines": 90,
@@ -3872,7 +3872,7 @@
       "worst": "zones_of:49"
     },
     "backend/features/sales/queue.py": {
-      "lines": 490,
+      "lines": 492,
       "complexity": 7,
       "worst": "build:145"
     },
@@ -3917,9 +3917,9 @@
       "worst": "temper:290"
     },
     "backend/features/sales/reply_phones.py": {
-      "lines": 122,
-      "complexity": 6,
-      "worst": "checked_phone:52"
+      "lines": 133,
+      "complexity": 9,
+      "worst": "checked_phone:57"
     },
     "backend/features/sales/reply_routes.py": {
       "lines": 144,
@@ -4232,14 +4232,14 @@
       "worst": "—"
     },
     "backend/features/sales/weekly.py": {
-      "lines": 340,
+      "lines": 369,
       "complexity": 9,
-      "worst": "_problems:291"
+      "worst": "_problems:320"
     },
     "backend/features/sales/weekly_counts.py": {
-      "lines": 292,
+      "lines": 327,
       "complexity": 9,
-      "worst": "dialogs:122"
+      "worst": "dialogs:157"
     },
     "backend/features/sales/weekly_jobs.py": {
       "lines": 237,
@@ -4252,9 +4252,9 @@
       "worst": "—"
     },
     "backend/features/sales/weekly_text.py": {
-      "lines": 409,
+      "lines": 434,
       "complexity": 8,
-      "worst": "_problems:238"
+      "worst": "_problems:254"
     },
     "backend/features/sales/zone_country.py": {
       "lines": 70,
