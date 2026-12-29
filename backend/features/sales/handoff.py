@@ -1,23 +1,10 @@
 """Передача лида продаж телемаркетологу: Kommo → Telegram, запасной путь, повторы (срез 5.3).
 
-**Одна точка входа — `start(session, thread_id)`.** Её зовут триггеры (`reply_handoff.py`):
-вид ответа «хочет пообщаться» (Ф2), ситуация агента «хочет говорить» (Ф3) и новое письмо лида,
-уже переданного, — и человек кнопкой «Передать в CRM» у ответа, который ждёт человека
-(`handoff_manual.py`). Она находит лида продаж диалога (`lead_of`), заводит передачу — одну на
-диалог — и ставит задачу в очередь. Сама в Kommo и Telegram не ходит: чужие сервисы отвечают
-секундами, а вызывающий ждать не должен. Повтор без нового ответа — ничего; новый ответ —
-примечание к той же сделке (через шлюз агентства — сообщение со ссылкой на неё и на диалог,
-где письмо, `handoff_kommo.py`), а не вторая сделка (A2), и сообщение телемаркетологу «Лид
-написал снова» (`handoff_telegram.py`). Ключ того и другого — номер ответа: Kommo —
-`noted_reply_id`, Telegram — `told_reply_id`; они отказывают порознь. `start` коммитит сессию:
-задача должна видеть строку.
-
-**Задача — `process`.** Сначала Kommo — сделка (`create_complex_lead`) или примечание
-к уже заведённой; номер сделки пишется в базу сразу, до следующего запроса. Потом
-Telegram: ссылка на сделку нужна в сообщении. Сообщение уходит, когда у передачи
-появилась ссылка, которой телемаркетолог ещё не получал: первая — всегда, ссылка
-на сделку после ссылки на диалог — тоже; повтор той же ссылки — нет; и когда пришло
-письмо новее того, о котором он уже знает. Карточка лида — `handoff_card.py`.
+`start` принимает автоматическую и ручную передачу, фиксирует одну строку на диалог
+до постановки задачи. `process` сохраняет номер сделки до следующего запроса и передаёт
+карточку через Telegram. Новые ответы относятся к той же сделке. Каналы независимо
+отмечают номера ответов в `noted_reply_id` и `told_reply_id`.
+Подробнее о примечаниях и ссылках см. `handoff_kommo.py` и `handoff_telegram.py`.
 
 **Исходы Kommo — по классу отказа клиента (`kommo_types.py`).**
 - Не ответил после своих повторов → `retry`: телемаркетологу всё равно уходит ссылка
@@ -33,14 +20,9 @@ Telegram: ссылка на сделку нужна в сообщении. Со�
 - Kommo не подключён (`Deps.kommo is None`: `SALES_KOMMO_PROVIDER=fixture`) → `off`: тот же путь,
   но вместо ссылки на сделку — ссылка на диалог (A6).
 
-**Telegram — бизнес-событие** (`handoff_telegram.py`): бот пробует трижды за задачу,
-затем `undelivered`, и сообщение, не ушедшее из-за сети, 5xx или 429, повторяет проход по
-расписанию с растущей паузой; после последней попытки и при постоянном отказе — тревога
-эксплуатации другим ботом (A4). Копия в группу — после личного сообщения, если включена
-настройкой (A5); её недоставка — тревога, а не «не доставлено». Личное не дошло, итог сказан —
-копия в группу всё равно, с пометкой «не доставлено»; копия выключена — тревога говорит, что
-группа о лиде не знает (решение владельца 13.10). Повтор только сообщения — своя задача
-(`MESSAGE_JOB`): Kommo она не трогает.
+`handoff_telegram.py` управляет доставкой, копиями в группу и тревогами.
+`message_due` восстанавливает потерянные задачи уведомления и соблюдает сроки повторов.
+`MESSAGE_JOB` выполняет только уведомление без записи в Kommo.
 
 **Две задачи на одну передачу разом не работают:** задача захватывает строку
 (`claimed_at`); вторая получает `HandoffBusyError`, и очередь повторит её позже.
@@ -62,7 +44,7 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 
-from sqlalchemy import ColumnElement, Exists, exists, func, or_, select, update
+from sqlalchemy import ColumnElement, Exists, and_, exists, func, or_, select, update
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -330,6 +312,7 @@ async def process(
         return {"handoff": handoff_id, "skipped": SWITCHED_OFF}
     row = await _claim(session, handoff_id, deps.now())
     try:
+        await handoff_kommo.report_interrupted(session, row, deps.alert)
         card = await card_of(session, row)
         if kommo:
             # Работу задача выводит сама из последнего ответа, а не только из состояния:
@@ -384,9 +367,16 @@ async def due(session: AsyncSession, *, now: datetime, limit: int = PASS_LIMIT) 
     """
     if not cfg.ENABLED:
         return []
+    # После остановки во время создания сделки нужна только тревога.
+    # Telegram к этому времени мог уже доставить ссылку на диалог.
+    interrupted = and_(
+        SalesHandoffModel.kommo == HandoffKommo.UNCONFIRMED,
+        SalesHandoffModel.last_error == handoff_kommo.WRITE_STARTED,
+    )
     work = or_(
         SalesHandoffModel.kommo.in_(_KOMMO_WORK),
         SalesHandoffModel.telegram == HandoffTelegram.PENDING,
+        interrupted,
     )
     return await _take(
         session, now, limit, work, SalesHandoffModel.due_at <= now, by=SalesHandoffModel.due_at
@@ -401,15 +391,26 @@ async def message_due(
     нет: по нему задача узнаёт, что пора."""
     if not cfg.ENABLED:
         return []
+    # После окончательного отказа Telegram серия закончена. Новый ответ при
+    # неподтверждённой сделке оставляет только due_at, если очередь недоступна.
+    # Задача сообщения проверит told_reply_id и погасит срок без записи в Kommo.
+    new_answer = and_(
+        SalesHandoffModel.kommo == HandoffKommo.UNCONFIRMED,
+        SalesHandoffModel.telegram == HandoffTelegram.UNDELIVERED,
+        SalesHandoffModel.told_reply_id.is_not(None),
+        SalesHandoffModel.telegram_due_at.is_(None),
+        SalesHandoffModel.due_at <= now,
+        SalesHandoffModel.last_error.is_distinct_from(handoff_kommo.WRITE_STARTED),
+    )
     return await _take(
         session,
         now,
         limit,
-        SalesHandoffModel.telegram_due_at <= now,
+        or_(SalesHandoffModel.telegram_due_at <= now, new_answer),
         SalesHandoffModel.kommo.not_in(_KOMMO_WORK),
         SalesHandoffModel.telegram != HandoffTelegram.PENDING,
         or_(SalesHandoffModel.due_at.is_(None), SalesHandoffModel.due_at <= now),
-        by=SalesHandoffModel.telegram_due_at,
+        by=func.coalesce(SalesHandoffModel.telegram_due_at, SalesHandoffModel.due_at),
     )
 
 
@@ -418,7 +419,7 @@ async def _take(
     now: datetime,
     limit: int,
     *rules: ColumnElement[bool],
-    by: InstrumentedAttribute[datetime | None],
+    by: InstrumentedAttribute[datetime | None] | ColumnElement[datetime | None],
 ) -> list[int]:
     """Взять проходу передачи по правилам — не занятые живой задачей — и сдвинуть их срок."""
     stale = now - timedelta(seconds=cfg.HANDOFF_CLAIM_SEC)

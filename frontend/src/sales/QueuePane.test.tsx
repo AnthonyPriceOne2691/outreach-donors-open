@@ -28,7 +28,7 @@ import { renderWith } from '../test/render';
 import { serve } from '../test/server';
 import type { Answer, Call, Recorded } from '../test/server';
 import { FORECAST, FORECAST_ROUTE } from './mailingFixtures';
-import { letterLine, queueLine } from './queueData';
+import { buildJobKey, letterLine, queueLine } from './queueData';
 
 const SCREEN_WAIT = { timeout: 5000 };
 const QUEUE = '/api/sales/queue';
@@ -252,11 +252,38 @@ describe('очередь писем продаж', () => {
       ),
     ).toBeInTheDocument();
     expect(
-      screen.getByText('своя цепочка гипотезы полна — лиды на этом языке получат письма.'),
+      screen.getByText('своя цепочка гипотезы полна — все шаблоны на этом языке есть.'),
     ).toBeInTheDocument();
+    expect(screen.queryByText(/лиды на этом языке получат письма/)).toBeNull();
     expect(screen.getByRole('button', { name: 'Собрать очередь' })).toBeEnabled();
     // Пачка берёт очередь этапа целиком: число — письма всех гипотез, а не этой.
     expect(screen.getByRole('button', { name: 'Отправить очередь · 7' })).toBeEnabled();
+  });
+
+  it('подключение и полная цепочка не обещают отправку до обновления цены и проверки адреса', async () => {
+    const reason = 'Старая цена — нужна повторная сборка. Адрес лида ждёт проверки.';
+    await openQueue(
+      {
+        [FORECAST_ROUTE]: {
+          body: {
+            ...FORECAST,
+            queue_eta: { day: null, sending_days: null, hours: null, words: reason },
+          },
+        },
+      },
+      {
+        ...READY,
+        autosend: { enabled: true, line: reason, short: reason },
+        batch_off: BATCH_OFF,
+      },
+    );
+
+    expect(screen.getByText(reason)).toBeVisible();
+    const connection = screen.getByText(/^Учётка почты/);
+    expect(connection).toHaveTextContent('Письмо со старой ценой ждёт повторной сборки');
+    expect(connection).toHaveTextContent('с непроверенным адресом — проверки адреса');
+    expect(screen.queryByText(/письма соберутся и уйдут|получат письма/)).toBeNull();
+    expect(connection).not.toHaveTextContent(/\d{2}\.\d{2}/);
   });
 
   it('автоотправка и автосборка выключены — коротко словами сервера, с настройкой — в «i»', async () => {
@@ -454,6 +481,88 @@ describe('очередь писем продаж', () => {
     await user.click(screen.getByRole('button', { name: 'Показать все' }));
     expect(within(list).getAllByRole('listitem')).toHaveLength(13);
     expect(screen.queryByRole('button', { name: 'Показать все' })).not.toBeInTheDocument();
+  });
+
+  it.each(['queued', 'running', 'retry_wait'])(
+    'сборка в состоянии %s — повторное нажатие не ставит вторую задачу',
+    async (state) => {
+      const id = 'sales-queue-5';
+      const recorded = await openQueue({
+        [`POST ${QUEUE}`]: { body: { job_id: id } },
+        [`GET /api/jobs/${id}`]: {
+          body: { ...job(id, {}), state, title: 'сборка ещё не завершена', report: null },
+        },
+      });
+      const user = userEvent.setup();
+      const button = screen.getByRole('button', { name: 'Собрать очередь' });
+      expect(button).toBeEnabled();
+      await user.click(button);
+
+      expect(await screen.findByText(/сборка ещё не завершена/, {}, SCREEN_WAIT)).toBeVisible();
+      expect(button).toBeDisabled();
+      await user.click(button);
+      expect(calls(recorded, 'POST', QUEUE)).toHaveLength(1);
+    },
+  );
+
+  it('404 у сохранённой задачи — забываем её и разрешаем новую сборку', async () => {
+    const id = 'sales-queue-5';
+    const other = 'sales-queue-8';
+    const reason = 'Срок хранения результата задачи истёк';
+    localStorage.setItem(buildJobKey(5), id);
+    localStorage.setItem(buildJobKey(8), other);
+    let started = false;
+    const recorded = await openQueue({
+      [`GET /api/jobs/${id}`]: () =>
+        started ? { body: job(id, TOTALS) } : { status: 404, body: { detail: reason } },
+      [`POST ${QUEUE}`]: () => {
+        started = true;
+        return { body: { job_id: id } };
+      },
+    });
+
+    expect(await screen.findByText('Предыдущая задача не найдена', {}, SCREEN_WAIT)).toBeVisible();
+    expect(screen.getByText(reason)).toBeVisible();
+    await waitFor(() => expect(localStorage.getItem(buildJobKey(5))).toBeNull(), SCREEN_WAIT);
+    expect(localStorage.getItem(buildJobKey(8))).toBe(other);
+    expect(calls(recorded, 'POST', QUEUE)).toHaveLength(0);
+    const button = screen.getByRole('button', { name: 'Собрать очередь' });
+    expect(button).toBeEnabled();
+    await userEvent.setup().click(button);
+
+    expect(await screen.findByText(/^Новых писем 2/, {}, SCREEN_WAIT)).toBeVisible();
+    expect(screen.queryByText(reason)).toBeNull();
+    expect(localStorage.getItem(buildJobKey(5))).toBe(id);
+    expect(calls(recorded, 'POST', QUEUE)).toHaveLength(1);
+  });
+
+  it('503 при чтении задачи — повторяем только запрос состояния до получения итога', async () => {
+    const id = 'sales-queue-5';
+    const reason = 'Сервис задач временно недоступен';
+    let recovered = false;
+    const recorded = await openQueue({
+      [`POST ${QUEUE}`]: { body: { job_id: id } },
+      [`GET /api/jobs/${id}`]: () =>
+        recovered ? { body: job(id, TOTALS) } : { status: 503, body: { detail: reason } },
+    });
+    const user = userEvent.setup();
+    const button = screen.getByRole('button', { name: 'Собрать очередь' });
+    await user.click(button);
+
+    expect(await screen.findByText('Состояние сборки неизвестно', {}, SCREEN_WAIT)).toBeVisible();
+    expect(screen.getByText(reason)).toBeVisible();
+    expect(localStorage.getItem(buildJobKey(5))).toBe(id);
+    expect(button).toBeDisabled();
+    await user.click(button);
+    expect(calls(recorded, 'POST', QUEUE)).toHaveLength(1);
+
+    recovered = true;
+    await user.click(screen.getByRole('button', { name: 'Проверить состояние сборки' }));
+    expect(await screen.findByText(/^Новых писем 2/, {}, SCREEN_WAIT)).toBeVisible();
+    expect(screen.queryByText(reason)).toBeNull();
+    expect(button).toBeEnabled();
+    expect(calls(recorded, 'GET', `/api/jobs/${id}`).length).toBeGreaterThan(1);
+    expect(calls(recorded, 'POST', QUEUE)).toHaveLength(1);
   });
 
   it('отказ сервера на сборку — словами у кнопки', async () => {
@@ -737,7 +846,9 @@ describe('«Писем за раз» — как набрано', () => {
     expect(
       await screen.findByText('Новых писем 0, собрано заново 0.', {}, SCREEN_WAIT),
     ).toBeInTheDocument();
-    await user.click(screen.getByRole('button', { name: 'Собрать очередь' }));
+    const again = screen.getByRole('button', { name: 'Собрать очередь' });
+    expect(again).toBeEnabled();
+    await user.click(again);
 
     // Под тем же номером — новая задача: строка спросила о ней заново, а не держит прежний итог.
     expect(

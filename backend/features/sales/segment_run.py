@@ -60,7 +60,7 @@ from backend.features.sales.segment_counts import counts as _counts
 from backend.features.sales.segment_counts import number as _number
 from backend.features.sales.segment_estimate import NO_SEGMENT
 from backend.features.sales.segment_judge import SegmentClient
-from backend.features.sales.segment_judging import JudgeTally, judge_run, unready
+from backend.features.sales.segment_judging import JudgeTally, judge_report, judge_run, unready
 from backend.features.sales.segment_leads import make_leads, put_off_waiting
 from backend.features.sales.segment_models import SalesSegmentRunModel, Stage
 from backend.features.sales.segment_progress import (
@@ -74,25 +74,11 @@ from backend.features.sales.segment_progress import (
 from backend.features.sales.segment_queue import Retry, SegmentContactQueue, paid_left
 from backend.features.sales.segment_serp import bought, collect, provider_mode
 from backend.features.sales.segment_waits import waiting_leads
-from backend.features.sales.segment_window import SPLIT_TOKENS
 from backend.features.sales.verifier import FIXTURE, EmailVerifier
 from backend.features.serp.protocol import SerpProvider
 
 logger = logging.getLogger(__name__)
 
-#: Числа судьи, которые копятся от прохода к проходу: каждый судил своих.
-#: Второй шанс цитате (`segment_judging.PassTally`) — суммой по проходам, как остальные числа.
-_SUMMED = (
-    "judged",
-    "from_cache",
-    "by_rule",
-    "would_cut",
-    "cut_off",
-    "tokens",
-    *SPLIT_TOKENS,
-    "quote_retried",
-    "quote_retry_held",
-)
 #: Числа очистки лидов, которые копятся: каждый проход чистит своих новых лидов.
 _CLEANING_SUMMED = (
     "checked",
@@ -138,11 +124,8 @@ class RunDeps:
     verifier: EmailVerifier
 
 
-def _judge_report(before: dict[str, Any] | None, tally: JudgeTally) -> dict[str, Any]:
-    """Итог судьи за все проходы: расход и счёт — суммой, остановка и сбой — последнего."""
-    now = tally.as_dict()
-    earlier = before or {}
-    return {**now, **{key: int(earlier.get(key, 0)) + int(now.get(key, 0)) for key in _SUMMED}}
+# Прежнее имя расчёта отчёта. Тот же расчёт применяется при сохранении вердиктов.
+_judge_report = judge_report
 
 
 def _cleaning(before: object, now: object) -> dict[str, Any]:
@@ -215,9 +198,7 @@ async def _serp(
         pass_started=started,
         mode=provider_mode(deps.serp),
     )
-    found = await collect(session, run, deps.serp)
-    run.report = advanced(run, done=_number(found["keywords"]), total=_number(found["keywords"]))
-    await session.commit()
+    await collect(session, run, deps.serp, finalize=True)
 
 
 async def _judge(
@@ -243,10 +224,8 @@ async def _judge(
         letters=run.language,
     )
     left = await judge_waiting(session, run.id)
-    run.report = {
-        **advanced(run, done=max(0, total - left)),
-        "judge": _judge_report(run.report.get("judge"), tally),
-    }
+    # Счёт уже записан судьёй от суммы на входе прохода.
+    run.report = advanced(run, done=max(0, total - left))
     return tally
 
 
@@ -294,19 +273,21 @@ async def execute(
     if run is None:
         raise UnknownRunError(f"прогона сбора №{run_id} нет")
     hypothesis = await session.get(SalesHypothesisModel, run.hypothesis_id)
-    segment = (hypothesis.description or "").strip() if hypothesis is not None else ""
     started = datetime.now(UTC)
     # Проход идёт: причины прежней остановки, конца прежнего прохода и хода повтора у него нет.
     run.error, run.finished_at = None, None
     run.report = without_again(run.report)
     await segment_paid.settle(session, run)
+    # Пока задача ждала в очереди, описание могли снять. Проверяем до обращения к модели и выдаче.
+    if hypothesis is None:
+        return await _stop(session, run, "прогон остановлен: гипотеза не найдена", now)
+    segment = (hypothesis.description or "").strip()
+    if not segment and JudgeMode(run.mode) is not JudgeMode.OFF:
+        return await _stop(session, run, f"прогон остановлен: {NO_SEGMENT}", now)
     if (words := await unready_pass(session, run)) is not None:
         return await _stop(session, run, words, now)
     if not bought(run):
         await _serp(session, run, deps, started)
-    if not segment and JudgeMode(run.mode) is not JudgeMode.OFF:
-        # Описание стёрли после запуска: судить не с чем, а угадывать сегмент модель не должна.
-        return await _stop(session, run, f"прогон остановлен: {NO_SEGMENT}", now)
     tally = await _judge(session, run, deps, segment=segment, started=started, now=now)
     if tally.stopped is not None:
         return await _stop(session, run, f"{JUDGE_STOPPED}{tally.stopped}", now)

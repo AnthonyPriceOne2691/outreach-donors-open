@@ -16,8 +16,8 @@
    в пути, дошедшее, остановленное человеком, — тем же правилом, что у отправки (одна роль на
    сайт, `elsewhere.roles`: письмо такому лиду отправка сняла бы). Письмо продаж — не другое
    направление: у компании бывает несколько лидов одной гипотезы (чужую — правило 7);
-5. годность адреса — общий `contacts/quality.rejection_reason` целиком
-   и ролевой ящик на бесплатной почте;
+5. годность адреса — общий `contacts/quality.rejection_reason`, адреса роботов,
+   служебные ящики и ролевой ящик на бесплатной почте;
 6. почта домена самого адреса — `contacts/mx.mail_route`: один запрос DNS
    на уникальный домен, параллельно, повтор на таймауте внутри;
 7. компания другой гипотезы: держит «готовый» — отказ, непроверенный — ждать (`company_hold`);
@@ -79,6 +79,7 @@ from backend.features.sales.clean_report import NOT_VERIFIED, CleaningReport, Ou
 from backend.features.sales.hunter_codes import StillCheckingError, refused
 from backend.features.sales.intake import host_key
 from backend.features.sales.models import LeadStatus, RejectionReason, SalesLeadModel
+from backend.features.sales.not_writing import mailbox_reason
 from backend.features.sales.verifier import (
     FIXTURE,
     OPERATION,
@@ -167,7 +168,7 @@ def _busy(lead: SalesLeadModel, known: Known) -> str | None:
 def _unusable(lead: SalesLeadModel, _known: Known) -> str | None:
     """Общие правила годности целиком — и ролевой ящик на бесплатной почте:
     `info@gmail.com` — чужой личный ящик, а не роль компании."""
-    if reason := rejection_reason(lead.email):
+    if reason := rejection_reason(lead.email) or mailbox_reason(lead.email):
         return reason
     local, _, domain = lead.email.partition("@")
     if domain in FREE_MAILBOX_DOMAINS and local in ROLE_LOCAL_PARTS:

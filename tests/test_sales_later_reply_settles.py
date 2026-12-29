@@ -30,6 +30,7 @@ import logging
 from collections.abc import Awaitable, Callable
 from datetime import UTC, datetime, timedelta
 from functools import partial
+from pathlib import Path
 from typing import Any
 
 import pytest
@@ -43,6 +44,7 @@ from backend.features.sales.replies import SWITCHED_OFF, SalesReplies
 from backend.features.sales.reply_handoff import HANDED_OVER, NOT_HANDED_OVER
 from backend.features.sales.reply_kind import KindFound, SalesKind
 from backend.features.sales.verifier import FixtureVerifier
+from mypy import api
 from sqlalchemy import select, text
 from sqlalchemy.exc import OperationalError, SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -375,6 +377,57 @@ async def test_decided_reviewed_and_auto_replies_keep_their_snapshots(
     assert (await _reread(session, auto)).model_parse == UNSURE, "автоответ человека не ждёт"
     settled = await _reread(session, waiting)
     assert settled.model_parse == _settled(UNSURE, later, "не сейчас")
+
+
+def test_sales_mypy(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Проверка типов Продаж со штатными настройками и отдельным кешем."""
+    root = Path(__file__).resolve().parents[1]
+    monkeypatch.chdir(root)
+    stdout, stderr, status = api.run(
+        [
+            "--config-file",
+            "pyproject.toml",
+            "--cache-dir",
+            str(tmp_path / "mypy"),
+            "backend/features/sales",
+        ]
+    )
+    assert status == 0, f"mypy завершился с кодом {status}\n{stdout}\n{stderr}"
+
+
+@pytest.mark.parametrize(
+    ("earlier_sender", "later_sender", "matches"),
+    [
+        pytest.param(None, None, False, id="missing-address"),
+        pytest.param("", "", False, id="empty-address"),
+        pytest.param("   ", "  ", False, id="blank-address"),
+        pytest.param("a@shop.example.test", None, False, id="unknown-later-sender"),
+        pytest.param("a@shop.example.test", "a@shop.example.test", True, id="same-sender"),
+        pytest.param("a@shop.example.test", "b@shop.example.test", False, id="other-sender"),
+        pytest.param(" A@Shop.example.test ", " a@SHOP.example.test ", True, id="normalized"),
+    ],
+)
+async def test_refusal_settles_only_an_identified_matching_sender(
+    session: AsyncSession,
+    earlier_sender: str | None,
+    later_sender: str | None,
+    matches: bool,
+) -> None:
+    dialog = await _waiting(session, "shop.example.test", "a@shop.example.test", "Who is this?")
+    earlier = dialog.reply
+    earlier.from_email = earlier_sender
+    later = await _wrote(session, dialog, "Not interested.")
+    later.from_email = later_sender
+    await session.flush()
+
+    settled = await settle_earlier(session, later, "не интересно", same_sender_only=True)
+    await session.commit()
+
+    assert settled == ((earlier.id,) if matches else ())
+    saved = await _reread(session, earlier)
+    expected = _settled(UNSURE, later, "не интересно") if matches else UNSURE
+    assert saved.model_parse == expected
+    assert review_of(saved, Stage.SALES).waiting is not matches
 
 
 async def test_waiting_answer_of_another_dialog_is_left_alone(session: AsyncSession) -> None:
