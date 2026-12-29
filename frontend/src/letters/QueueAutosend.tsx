@@ -1,6 +1,7 @@
 /**
- * Очередь, которая уходит сама, — строкой под кнопкой пачки (29.10.2026: запущенная очередь
- * уходит каждый день сама).
+ * Режим автоотправки и результат последнего прохода под кнопкой пачки.
+ * Включённый режим сохраняется и при неизвестном исходе письма.
+ * Когда проход стоит, показываем причину и действия человека раньше прогноза.
  *
  * Идёт — «Очередь уходит сама с … · включил … · ушло N», под ней — чем кончился последний
  * проход, словами сервера (ящики на паузе до …, писать некому — продолжит завтра, почта
@@ -50,14 +51,23 @@ function labeled(line: string, label: string | undefined): string {
   return label === undefined ? line : `${label}: ${line.charAt(0).toLowerCase()}${line.slice(1)}`;
 }
 
-/** «Очередь уходит сама с 29.10, 10:05 · включил … · ушло 12». */
+/** Сервер оставляет запуск включённым, пока ждёт решения по письму.
+ *  Отдельного признака неизвестного исхода в QueueAutosendView нет.
+ *  Выключенный рубильник имеет тот же приоритет, что в passLine. */
+export function unknownOutcomeHeld(autosend: QueueAutosend): boolean {
+  return (
+    autosend.running &&
+    !autosend.off &&
+    /исход письма №\d+ неизвестен|«Исход неизвестен»/i.test(autosend.state ?? '')
+  );
+}
+
+/** Состояние режима, время включения, инициатор и число ушедших писем. */
 export function runningLine(autosend: QueueAutosend, label?: string): string {
   const who = autosend.started_by ? ` · включил ${autosend.started_by}` : '';
   const sent = formatNumber(autosend.sent);
-  return labeled(
-    `Очередь уходит сама с ${formatDateTime(autosend.since)}${who} · ушло ${sent}`,
-    label,
-  );
+  const mode = unknownOutcomeHeld(autosend) ? 'Автоотправка включена' : 'Очередь уходит сама';
+  return labeled(`${mode} с ${formatDateTime(autosend.since)}${who} · ушло ${sent}`, label);
 }
 
 /** «Сама больше не уходит с 29.10, 18:00: остановлено кнопкой … (кем)». */
@@ -71,12 +81,13 @@ export function stoppedLine(autosend: QueueAutosend, label?: string): string {
 }
 
 /** «Остаток уйдёт ≈ за 3 дня, к 01.11» — или слова прогноза, почему срока нет. */
-export function etaLine(eta: QueueEta): string {
+export function etaLine(eta: QueueEta, held = false): string {
   if (eta.day === null || eta.sending_days === null) return eta.words;
   const days = eta.sending_days;
   // День прогноза — дата без времени («2026-11-01»): число и месяц — из неё самой, без пояса.
   const [, month, day] = eta.day.split('-');
   const span = `${formatNumber(days)} ${plural(days, 'день', 'дня', 'дней')}`;
+  if (held) return `Прогноз для остатка очереди — ≈ ${span}, к ${day}.${month}`;
   return `Остаток уйдёт ≈ за ${span}, к ${day}.${month}`;
 }
 
@@ -93,8 +104,8 @@ export function passLine(autosend: QueueAutosend): string | null {
   return `${formatDateTime(autosend.passed_at)}: ${viewerClockWords(words, autosend.passed_at)}`;
 }
 
-/** Срок очереди, которая уходит сама, — раз в минуту, как прогноз у продаж. */
-function EtaLine({ stage }: { stage: Stage }) {
+/** Обновляем прогноз очереди раз в минуту, как у продаж. */
+function EtaLine({ stage, held }: { stage: Stage; held: boolean }) {
   const eta = useQuery({
     queryKey: ['letters', 'queue-eta', stage],
     queryFn: () => queueEta(stage),
@@ -103,7 +114,7 @@ function EtaLine({ stage }: { stage: Stage }) {
   if (!eta.data) return null;
   return (
     <Text size="sm" c="dimmed">
-      {etaLine(eta.data)}
+      {etaLine(eta.data, held)}
     </Text>
   );
 }
@@ -121,13 +132,17 @@ export function QueueAutosendLine({
     onSuccess: onChanged,
   });
   if (!autosend.running) {
-    return autosend.stopped_at ? (
-      <Text size="sm" c="dimmed">
+    if (!autosend.stopped_at) return null;
+    // Когда очередь кончилась, причина остановки одновременно служит итогом прохода.
+    const endedOnPass = autosend.state !== null && autosend.state === autosend.stop_reason;
+    return (
+      <Text size="sm" c={endedOnPass ? undefined : 'dimmed'}>
         {stoppedLine(autosend, label)}
       </Text>
-    ) : null;
+    );
   }
   const passed = passLine(autosend);
+  const held = unknownOutcomeHeld(autosend);
   return (
     <Stack gap={4}>
       <Group gap="sm" justify="space-between">
@@ -145,12 +160,15 @@ export function QueueAutosendLine({
           </Button>
         ) : null}
       </Group>
-      <EtaLine stage={stage} />
-      {passed === null ? null : (
-        <Text size="sm" c="dimmed">
-          {passed}
+      {passed === null ? null : <Text size="sm">{passed}</Text>}
+      {held ? (
+        <Text size="sm" fw={500}>
+          Проверьте журнал платформы по адресу и времени. В блоке «Исход неизвестен» выберите
+          «Ушло», если письмо найдено, или «Вернуть в очередь», только если его нет в журнале.
+          Пока исход не установлен, не отправляйте письмо повторно.
         </Text>
-      )}
+      ) : null}
+      <EtaLine stage={stage} held={held} />
       {stop.isError ? (
         <Text size="sm" c="red">
           Не остановили: {refusalOf(stop.error)}
