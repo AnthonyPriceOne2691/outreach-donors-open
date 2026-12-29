@@ -111,7 +111,8 @@ def _steps(steps: tuple[int, ...]) -> str:
 
 def _sends(n: Numbers) -> str:
     return (
-        f"первое письмо получили лидов — {n.funnel.sent}; писем по шагам цепочки: {_steps(n.steps)}"
+        f"лидов с отправленным первым письмом — {n.funnel.sent}; "
+        f"писем по шагам цепочки: {_steps(n.steps)}"
     )
 
 
@@ -311,7 +312,7 @@ def number_lines(name: str, n: Numbers) -> Iterator[Line]:
         ("контакты", name, "готово к письмам", n.ready),
         ("контакты", name, "отсеяно очисткой", n.rejected),
         ("контакты", name, "ждут очистки", n.cleaning),
-        ("отправки", name, "первое письмо получили лидов", n.funnel.sent),
+        ("отправки", name, "лидов с отправленным первым письмом", n.funnel.sent),
         ("отправки", name, "в очереди лидов (воронка недели)", n.funnel.queued),
     )
     yield from (
