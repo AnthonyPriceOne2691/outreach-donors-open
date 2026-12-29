@@ -1462,7 +1462,7 @@
       "worst": "records:56"
     },
     "backend/features/contacts/sweep_input.py": {
-      "lines": 236,
+      "lines": 263,
       "complexity": 9,
       "worst": "_is_domain:96"
     },
@@ -2552,9 +2552,9 @@
       "worst": "donor_geo_of:29"
     },
     "backend/features/letters/offer_standing.py": {
-      "lines": 476,
+      "lines": 499,
       "complexity": 9,
-      "worst": "_niche_example:360"
+      "worst": "_niche_example:380"
     },
     "backend/features/letters/optout.py": {
       "lines": 261,
