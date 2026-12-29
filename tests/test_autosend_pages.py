@@ -86,3 +86,36 @@ async def test_autosend_reads_past_the_first_page(
         assert passed.state == f"ушло 1, {batch.TEMPLATED} — 200"
     else:
         assert passed.state == "ушло 1"
+
+
+@pytest.mark.usefixtures("filled_legal")
+async def test_nearest_opening_is_on_the_second_page(
+    session: AsyncSession, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """В 06:00 UTC оба окна закрыты, берлинское откроется раньше нью-йоркского."""
+    _office_hours(monkeypatch)
+    monkeypatch.setattr(outreach_cfg, "AUTOSEND_ZONE", "America/New_York")
+    await _first_page(session)
+    await _queue(session, 1)
+    letters = (await session.scalars(select(MessageModel).order_by(MessageModel.id))).all()
+    assert len(letters) == 201
+    last = letters[-1]
+    assert last.contact_id is not None
+    await session.execute(
+        update(DonorModel).where(DonorModel.domain_id == last.domain_id).values(geo="de")
+    )
+    await session.execute(update(MessageModel).values(uniqueness_pct=0.2))
+    await session.commit()
+    mode = await _started(session)
+    now = WEDNESDAY_NOON.replace(hour=6)
+
+    passed = await autosend.run(session, NullTransport(), mode, now=now)
+
+    assert passed.state == (
+        "ждёт рабочего времени получателей — ближайшее откроется в 09:00 по их времени "
+        "(ср 04.11, Europe/Berlin)"
+    )
+    assert passed.stall is None
+    assert mode.stopped_at is None
+    assert mode.state == passed.state
+    assert await _statuses(session) == [MessageStatus.QUEUED] * 201
