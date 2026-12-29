@@ -331,7 +331,7 @@ def _first_problem(dialog: Linked, message: MessageModel, shut: accept_all.Close
     verdict = corridor_verdict(message.uniqueness_pct or 0.0)
     if verdict is not None:
         return f"{verdict} — письмо продаж уходит только в коридоре, соберите очередь заново"
-    return EDITED if edited(dialog.lead, message) else None
+    return EDITED if edited(dialog.lead, message) else letter.subject_problem(message.subject)
 
 
 class FollowupStoppedError(SuppressedError):

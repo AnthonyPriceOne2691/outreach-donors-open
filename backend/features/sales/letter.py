@@ -89,7 +89,14 @@ def signed(body: str, found: Sender) -> str:
     return f"{body.rstrip()}\n\n{block(found)}"
 
 
-def problem(body: str, found: Sender) -> str | None:
+def subject_problem(subject: str | None) -> str | None:
+    """Тема первого письма после подстановок, включая повторную сверку перед отправкой."""
+    if (left := UNFILLED.search(subject or "")) is not None:
+        return f"в теме письма подстановка без значения: {left.group(0)}"
+    return None
+
+
+def problem(body: str, found: Sender, *, subject: str | None = None) -> str | None:
     """Что не так с готовым письмом продаж — словами; `None` — письмо цело."""
     if found.missing:
         return f"у отправителя {'; '.join(found.missing)} — {WHERE}"
@@ -110,7 +117,7 @@ def problem(body: str, found: Sender) -> str | None:
             )
     if (left := UNFILLED.search(body)) is not None:
         return f"в письме подстановка без значения: {left.group(0)}"
-    return None
+    return subject_problem(subject)
 
 
 def answered(body: str, found: Sender) -> str:

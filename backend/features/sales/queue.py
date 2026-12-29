@@ -278,7 +278,7 @@ def _current(row: _Lead, plan: Plan, found: Sender) -> bool:
         plan.chain.version,
     )
     fresh = same and not edited(row.lead, row.queued)
-    return fresh and letter.problem(row.queued.body or "", found) is None
+    return fresh and letter.problem(row.queued.body or "", found, subject=row.queued.subject) is None
 
 
 async def _prepare(
@@ -336,7 +336,7 @@ def _signed(tried: corridor.Tried, found: Sender) -> compose.Letter | str:
     if tried.letter is None:
         return OFF_CORRIDOR
     body = letter.signed(tried.letter.body, found)
-    problem = letter.problem(body, found)
+    problem = letter.problem(body, found, subject=tried.letter.subject)
     if problem is not None:
         return problem
     return compose.Letter(
@@ -357,6 +357,8 @@ async def _store(
     встал на добивках, лида сняли (`off_queue.still_ready`) или письмо ушло, пока его собирали."""
     if later.capped:
         return CAPPED
+    if (problem := later.unfilled(plan.chain, plan.values)) is not None:
+        return problem
     if (withdrawn := await off_queue.still_ready(session, row.lead.id)) is not None:
         return withdrawn
     texts = later.stored(plan.chain.version)
