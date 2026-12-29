@@ -23,6 +23,8 @@ from backend.features.sales.models import SalesKbEntryModel
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+ROOT = Path(__file__).resolve().parent.parent
+
 BRIEF = {
     "kind": "brief",
     "language": "ru",
@@ -140,25 +142,15 @@ def test_missing_file_is_refused_in_words(tmp_path: Path) -> None:
     assert str(refused.value).startswith(f"файл {tmp_path / 'нет.json'} не открылся: No such file")
 
 
-def test_a_file_inside_the_repository_is_not_read_at_all(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """Отказ по расположению файла в синтетической копии до попытки чтения."""
-    root = tmp_path.resolve()
-    (root / ".git").mkdir()
-    (root / "backend/features/sales").mkdir(parents=True)
-    (root / "delivery").mkdir()
-    inside = root / "delivery" / "база.json"
+def test_a_file_inside_the_repository_is_not_read_at_all() -> None:
+    """Файла нет и не создаётся: отказ — по месту, до чтения."""
+    inside = ROOT / "delivery" / "база.json"
 
-    def forbidden_read(path: Path) -> bytes:
-        pytest.fail(f"Попытка чтения файла внутри репозитория — {path}")
-
-    monkeypatch.setattr(Path, "read_bytes", forbidden_read)
     with pytest.raises(KbFileError) as refused:
         kb_load.read(inside)
 
     assert str(refused.value) == (
-        f"файл {inside} лежит в копии репозитория {root} — факты компании уехали бы "
+        f"файл {inside} лежит в копии репозитория {ROOT} — факты компании уехали бы "
         "в публичную историю; положите файл вне репозитория"
     )
     assert not inside.exists()
