@@ -24,11 +24,11 @@ from backend.features.sales.agent import moves, replay, replay_kb, replay_sets
 from backend.features.sales.models import KbKind
 from scripts import sales_replay
 from sqlalchemy.ext.asyncio import AsyncSession
-from tests.test_sales_agent_brief import world
 from tests.test_sales_model import ROOT
 from tests.test_sales_replay import (
     LABELS,
     NEW,
+    REPLAY_NAME,
     WORSE,
     Plug,
     Writer,
@@ -36,6 +36,7 @@ from tests.test_sales_replay import (
     model,
     offline,
     version_dir,
+    world,
 )
 
 __all__ = ["model", "offline"]  # фикстуры подставной модели и «без базы» — отсюда их видит pytest
@@ -122,6 +123,12 @@ async def test_cycle_same_behaviour_is_not_worse_and_both_runs_are_saved(
     assert old.version["declared"]["moves"] == packaged
     assert new.version["declared"]["moves"] == "sales-moves-x"
     assert len(old.results) == len(new.results) == 5
+    for run in (old, new):
+        assert run.complete
+        [english] = [result for result in run.results if result.label == "not_now"]
+        assert english.violations == ()
+        assert english.outcome is replay.Outcome.AS_IS
+        assert english.draft.rstrip().endswith(REPLAY_NAME)
 
 
 async def test_cycle_runs_the_new_version_on_its_knowledge_base_file(
