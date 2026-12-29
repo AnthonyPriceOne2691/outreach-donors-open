@@ -294,19 +294,21 @@ async def execute(
     if run is None:
         raise UnknownRunError(f"прогона сбора №{run_id} нет")
     hypothesis = await session.get(SalesHypothesisModel, run.hypothesis_id)
-    segment = (hypothesis.description or "").strip() if hypothesis is not None else ""
     started = datetime.now(UTC)
     # Проход идёт: причины прежней остановки, конца прежнего прохода и хода повтора у него нет.
     run.error, run.finished_at = None, None
     run.report = without_again(run.report)
     await segment_paid.settle(session, run)
+    # Пока задача ждала в очереди, описание могли снять. Проверяем до обращения к модели и выдаче.
+    if hypothesis is None:
+        return await _stop(session, run, "прогон остановлен: гипотеза не найдена", now)
+    segment = (hypothesis.description or "").strip()
+    if not segment and JudgeMode(run.mode) is not JudgeMode.OFF:
+        return await _stop(session, run, f"прогон остановлен: {NO_SEGMENT}", now)
     if (words := await unready_pass(session, run)) is not None:
         return await _stop(session, run, words, now)
     if not bought(run):
         await _serp(session, run, deps, started)
-    if not segment and JudgeMode(run.mode) is not JudgeMode.OFF:
-        # Описание стёрли после запуска: судить не с чем, а угадывать сегмент модель не должна.
-        return await _stop(session, run, f"прогон остановлен: {NO_SEGMENT}", now)
     tally = await _judge(session, run, deps, segment=segment, started=started, now=now)
     if tally.stopped is not None:
         return await _stop(session, run, f"{JUDGE_STOPPED}{tally.stopped}", now)
