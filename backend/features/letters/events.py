@@ -72,14 +72,12 @@ from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from typing import assert_never
 
-from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from backend.features.contacts.dead import bury, bury_address
 from backend.features.core import stages
-from backend.features.core.domain import MessageStatus, Stage, SuppressionReason
+from backend.features.core.domain import MessageStatus, Stage
 from backend.features.core.models.donor import ContactModel
-from backend.features.core.models.ops import SuppressionModel
 from backend.features.core.models.outreach import CampaignModel, MessageModel, SenderModel
 from backend.features.letters import deferrals, optout, unknown_outcome
 from backend.features.letters.delivery_trouble import Trouble, reason_of
@@ -389,15 +387,4 @@ async def _complained(
         await optout.complained(session, message, event.email)
         return
 
-    found = await session.execute(
-        select(SuppressionModel.id).where(SuppressionModel.domain_id == message.domain_id)
-    )
-    if found.first() is not None:
-        return
-    session.add(
-        SuppressionModel(
-            domain_id=message.domain_id,
-            reason=SuppressionReason.COMPLAINED,
-            created_by=optout.COMPLAINT,
-        )
-    )
+    await optout.complained_domain(session, message.domain_id)
