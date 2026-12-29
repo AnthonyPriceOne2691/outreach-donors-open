@@ -16,7 +16,7 @@ import httpx
 import pytest
 from backend.config import sales as cfg
 from backend.features.sales import handoff
-from backend.features.sales.kommo import CreatedLead, KommoFixture, NewLead
+from backend.features.sales.kommo import CreatedLead, KommoFixture, KommoUnavailableError, NewLead
 from backend.features.sales.models import HandoffKommo, HandoffTelegram
 from backend.features.sales.telegram import SalesBot, TelegramError
 from redis.exceptions import ConnectionError as RedisConnectionError
@@ -65,8 +65,13 @@ class _DiesInsideTheDeal(KommoFixture):
     """Kommo сделку завёл, а ответа задача не дождалась: умерла посреди записи."""
 
     dying = True
+    offline = False
+    writes = 0
 
     async def create_complex_lead(self, lead: NewLead) -> CreatedLead:
+        if self.offline:
+            raise KommoUnavailableError("нет соединения до отправки запроса")
+        self.writes += 1
         made = await super().create_complex_lead(lead)
         if self.dying:
             raise _Killed
@@ -102,31 +107,53 @@ async def test_deal_number_outlives_a_job_killed_before_its_note(
     assert (row.kommo, row.kommo_lead_id) == (HandoffKommo.DONE, 9301)
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason=(
-        "решение владельца: окно «Kommo сделку завёл — номер ещё не записан» — задача, "
-        "умершая в нём (выкатка посреди запроса), на повторе заводит вторую сделку; правка — "
-        "состояние «запись идёт» до запроса и разбор его следующей задачей"
-    ),
-)
+@pytest.mark.parametrize("after_retry", [False, True], ids=["первая запись", "после отказа связи"])
 async def test_job_killed_inside_the_deal_write_makes_no_second_deal(
-    session: AsyncSession, http: httpx.AsyncClient, alerts: Alerts
+    session: AsyncSession, http: httpx.AsyncClient, alerts: Alerts, after_retry: bool
 ) -> None:
+    """Остановка после создания сделки оставляет одну сделку и одну тревогу о проверке."""
     dialog = await sales_dialog(session)
     row = await handoff.start(session, dialog.thread.id, enqueue=lambda _id: None, now=lambda: NOW)
     kommo = _DiesInsideTheDeal()
+    moment = NOW
+    if after_retry:
+        kommo.offline = True
+        await handoff.process(session, row.id, deps(http, alerts, kommo))
+        row = await reread(session, row.id)
+        assert row.kommo is HandoffKommo.RETRY
+        assert row.telegram is HandoffTelegram.SENT
+        assert not kommo.leads
+        moment += timedelta(seconds=cfg.HANDOFF_RETRY_SEC + 1)
+        assert await handoff.due(session, now=moment) == [row.id]
+        kommo.offline = False
+
     jobs = _job_sessions(session)
     async with jobs() as dying:
         with pytest.raises(_Killed):
-            await handoff.process(dying, row.id, deps(http, alerts, kommo))
+            await handoff.process(dying, row.id, deps(http, alerts, kommo, at=moment))
     kommo.dying = False
-    stale = NOW + timedelta(seconds=cfg.HANDOFF_CLAIM_SEC + 1)
+    row = await reread(session, row.id)
+    assert row.kommo is HandoffKommo.UNCONFIRMED
+    assert row.kommo_lead_id is None
+    assert kommo.writes == 1
+    assert not any("проверить в Kommo" in text for text in alerts)
+    stale = moment + timedelta(seconds=max(cfg.HANDOFF_CLAIM_SEC, cfg.HANDOFF_RETRY_SEC) + 1)
+    assert await handoff.due(session, now=stale) == [row.id]
 
     async with jobs() as next_job:
         await handoff.process(next_job, row.id, deps(http, alerts, kommo, at=stale))
 
     assert len(kommo.leads) == 1, "повтор после гибели посреди записи завёл вторую сделку"
+    assert sum("проверить в Kommo" in text for text in alerts) == 1
+    later = stale + timedelta(seconds=cfg.HANDOFF_RETRY_SEC + 1)
+    assert await handoff.due(session, now=later) == []
+    async with jobs() as duplicate:
+        await handoff.process(duplicate, row.id, deps(http, alerts, kommo, at=later))
+    row = await reread(session, row.id)
+    assert row.kommo is HandoffKommo.UNCONFIRMED
+    assert row.kommo_lead_id is None
+    assert kommo.writes == 1
+    assert sum("проверить в Kommo" in text for text in alerts) == 1
 
 
 # --- D2: срок прохода и постановка задачи ------------------------------------------------
