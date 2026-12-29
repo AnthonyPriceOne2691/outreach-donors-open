@@ -326,6 +326,10 @@ async def test_domain_timeout_reports_unchecked_without_a_listing(
             await session.commit()
         with caplog.at_level(logging.INFO, logger=domain_dbl.__name__):
             await domain_dbl.check_domains()
+            assert "не проверено" in caplog.text
+            assert "в DBL" not in caplog.text
+            caplog.clear()
+            await domain_dbl.check_domains()
 
     resolve.assert_awaited_once_with("timeout.example.dbl.spamhaus.org.", "A", lifetime=5.0)
     [report] = [

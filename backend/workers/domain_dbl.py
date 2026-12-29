@@ -44,7 +44,10 @@ async def check_domains() -> None:
 
             async def check(domains: tuple[str, ...]) -> list[str]:
                 await session.rollback()
-                return await listed_domains(domains)
+                try:
+                    return await listed_domains(domains)
+                except dns.resolver.LifetimeTimeout as exc:
+                    raise domain_day.DayError("DNS не ответил в отведённое время") from exc
 
             with connection() as redis:
                 report = await domain_day.run_once(
