@@ -22,7 +22,9 @@ YEAR = Offer(product="article", price=Decimal("900"), currency="USD", period="ye
 
 
 async def _parse(
-    session: AsyncSession, text: str, found: Extracted
+    session: AsyncSession,
+    text: str,
+    found: Extracted,
 ) -> tuple[Parsed, ReplyModel]:
     thread = await details._thread(session)
     reply = ReplyModel(
@@ -49,6 +51,7 @@ async def _parse(
     [
         (f"{details.DONOR} $150\nother.example $100", "100", (), "сайта"),
         ("first.example $100\nsecond.example $150", "100", (), "сайта"),
+        ("other.example $100", "100", (), "сайта"),
         ("Статья $100, ссылка $50", "50", (ARTICLE, LINK), "ссылки"),
         ("$100 в месяц или $900 в год", "100", (MONTH, YEAR), "месяц"),
         ("100 в месяц или 900 в год", "100", (), "месяц"),
@@ -75,7 +78,8 @@ async def test_conflicting_price_waits_for_review(
     parsed, reply = await _parse(session, text, found)
     assert not parsed.stored_price
     assert parsed.needs_review
-    assert parsed.review_reason is not None and reason in parsed.review_reason
+    assert parsed.review_reason is not None
+    assert reason in parsed.review_reason
     assert parsed.confidence == reply.confidence == 0.0
     assert waiting_for_review(reply.kind, reply.confidence, reviewed=False)
     assert reply.reviewed_at is None
@@ -140,7 +144,8 @@ async def test_wrong_currency_cannot_replace_existing_price(session: AsyncSessio
     )
     parsed = await Parser(session, model).parse(reply.id)
     await session.flush()
-    assert parsed.needs_review and not parsed.stored_price
+    assert parsed.needs_review
+    assert not parsed.stored_price
     donor = await details._donor(session)
     assert donor.last_price == Decimal("120")
     assert donor.last_price_reply_id == original.id

@@ -6,6 +6,7 @@
 
 from __future__ import annotations
 
+import logging
 import re
 from decimal import Decimal
 
@@ -18,6 +19,8 @@ from backend.features.replies.extract import MAX_ATTACHED_CHARS, Extracted
 from backend.features.replies.inbound import Incoming
 from backend.features.replies.quoting import written_by_hand
 from backend.features.replies.repository import ReplyRepository
+
+logger = logging.getLogger(__name__)
 
 _HOST = re.compile(
     r"(?<![\w@.-])(?:[\w-]{1,63}\.)+(?:[^\W\d_]{2,63}|xn--[a-z0-9-]{2,59})(?![\w-])",
@@ -34,6 +37,7 @@ def _host_key(host: str) -> str:
     try:
         return name.encode("idna").decode("ascii")
     except UnicodeError:
+        logger.warning("Разбор цены: имя сайта не удалось привести к IDNA")
         return name
 
 
@@ -52,10 +56,13 @@ def _priced_hosts(text: str) -> dict[str, set[Decimal]]:
 
 
 async def _wrong_site(
-    session: AsyncSession, reply: ReplyModel, text: str, price: Decimal
+    session: AsyncSession,
+    reply: ReplyModel,
+    text: str,
+    price: Decimal,
 ) -> bool:
     sites = _priced_hosts(text)
-    if len(sites) < 2:
+    if not sites:
         return False
     domain_id = await ReplyRepository(session).domain_of(reply)
     if domain_id is None:
@@ -126,7 +133,10 @@ def _evidence(incoming: Incoming) -> str:
 
 
 async def check_purpose(
-    session: AsyncSession, reply: ReplyModel, incoming: Incoming, found: Extracted
+    session: AsyncSession,
+    reply: ReplyModel,
+    incoming: Incoming,
+    found: Extracted,
 ) -> Extracted:
     """Только снизить уверенность. Цены и список предложений остаются при ответе."""
     price = found.price_white if found.price_white is not None else found.price_grey
