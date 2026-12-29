@@ -79,6 +79,7 @@ from contextvars import ContextVar
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
 from enum import StrEnum
+from time import monotonic
 
 from sqlalchemy import func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -91,7 +92,13 @@ from backend.features.core.stages import SalesNotConnectedError
 from backend.features.core.window import Pace
 from backend.features.letters import batch, mailbox, unknown_outcome
 from backend.features.letters.chain import FIRST_STEP
-from backend.features.letters.sending import NoSenderError, OtherRoleError, SendError, Sending
+from backend.features.letters.sending import (
+    NoSenderError,
+    OtherRoleError,
+    OutsideWindowError,
+    SendError,
+    Sending,
+)
 from backend.features.letters.transport import (
     LetterRefusalError,
     Mail,
@@ -348,28 +355,38 @@ class Pass:
     #: Почему проход не шлёт или кончился раньше писем в окне — видом и словами.
     stop: Stop | None = None
     stopped: str | None = None
+    #: Последнее письмо уже захвачено почтой, следующего в очереди нет.
+    last_unknown: bool = False
 
 
 async def run(session: AsyncSession, transports: Mail, *, now: datetime) -> Pass:
     """Один проход: снимок, затем письма в окне по одному с ящика, пока есть кому писать."""
+    started = monotonic()
     seen = await facts(session, now)
     found = Pass(due=seen.due)
     stop = seen.stop()
     if stop is not None:
         found.stop, found.stopped = stop
+        found.last_unknown = (
+            found.stop is Stop.UNKNOWN and not seen.waiting.queued and not seen.waiting.held
+        )
         return found
     resting = await rests(session, now)
     used: dict[int, datetime] = {}
-    sending = Sending(session, transports, now=now)
     for letter_id in seen.waiting.ids:
+        # Пока почта отвечала на предыдущее письмо, окно могло закрыться.
+        # Сохраняем заданное начало прохода и учитываем переход границы секунды.
+        current = now + timedelta(seconds=monotonic() - started)
+        moment = max(now, current.replace(microsecond=0))
+        sending = Sending(session, transports, now=moment)
         with mailbox.resting(resting.keys() | used.keys()):
-            halt = await _one(sending, letter_id, found, now)
+            halt = await _one(sending, letter_id, found, moment)
         if halt is not None:
-            found.stop, found.stopped = _why_stopped(halt, resting, used, now)
+            found.stop, found.stopped = _why_stopped(halt, resting, used, moment)
             break
         box = await _box_of(session, letter_id) if letter_id in found.sent else None
         if box is not None:
-            used[box] = now + pause_of(box, letter_id)
+            used[box] = moment + pause_of(box, letter_id)
     else:
         _to_the_end(found)
     went = bool(found.sent) and found.stop not in STALLS
@@ -404,6 +421,10 @@ async def _one(
     except OtherRoleError as exc:  # снято, а не отказ: письмо ушло из очереди, идём дальше
         logger.debug("продажи: автоотправка — письмо №%s снято при отправке: %s", letter_id, exc)
         found.withdrawn[letter_id] = str(exc)
+        return None
+    except OutsideWindowError as exc:
+        # Письмо ждёт следующего окна. У других получателей оно ещё может быть открыто.
+        logger.debug("продажи: автоотправка — письмо №%s ждёт окна: %s", letter_id, exc)
         return None
     except SendError as exc:
         # Отказ транспорта `Sending._hand_over` отдаёт причиной исключения: отказ не по письму
