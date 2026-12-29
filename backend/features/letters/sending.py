@@ -246,6 +246,9 @@ class Sending:
         sender = await self._sender(target, from_sender_id)
         own = own_headers(target.message.id, sender_email=sender.email, real=transport.real)
 
+        # Пока ждали DNS и выбирали ящик, окно получателя могло закрыться.
+        await self._check_window(target)
+
         # Факт отправки — в базе до вызова почты, и захватом: второй
         # одновременный запрос получает отказ здесь, а не письмо донору.
         await self._claim(target, sender, own)
