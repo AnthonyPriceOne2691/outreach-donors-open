@@ -408,7 +408,12 @@ def _person(row: dict[LeadField, str]) -> str:
     """Имя целиком: «Имя» и «Фамилия» складываются, полное имя не повторяется."""
     given = row.get(LeadField.NAME) or row.get(LeadField.FIRST_NAME, "")
     last = row.get(LeadField.LAST_NAME, "")
-    return f"{given} {last}".strip() if last not in given else given
+    # Фамилия может состоять из нескольких слов или совпадать с началом имени.
+    full_name = " ".join(given.split())
+    surname = " ".join(last.split())
+    if not surname or f" {surname} " in f" {full_name} ":
+        return given
+    return f"{given} {last}".strip()
 
 
 def _value(line: int, field: LeadField, text: str, notes: list[Problem]) -> str | None:
