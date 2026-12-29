@@ -21,7 +21,7 @@ from __future__ import annotations
 
 import logging
 
-from sqlalchemy import Select, func, select
+from sqlalchemy import Select, false, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from backend.features.core.domain import Stage
@@ -56,10 +56,12 @@ def _earlier(reply: ReplyModel, *, same_sender_only: bool) -> Select[tuple[Reply
         .where(ReplyModel.thread_id == reply.thread_id, ReplyModel.id < reply.id)
         .order_by(ReplyModel.id)
     )
-    if same_sender_only:
-        sender = (reply.from_email or "").strip().lower()
-        query = query.where(func.lower(func.trim(ReplyModel.from_email)) == sender, sender != "")
-    return query
+    if not same_sender_only:
+        return query
+    sender = (reply.from_email or "").strip().lower()
+    if not sender:
+        return query.where(false())
+    return query.where(func.lower(func.trim(ReplyModel.from_email)) == sender)
 
 
 async def settle_earlier(
