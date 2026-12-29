@@ -15,7 +15,12 @@ from backend.features.contacts import address_check
 from backend.features.contacts.provider import ProviderLostError, ProviderQuotaError
 from backend.features.contacts.search import CONTACTS_OPERATION, search_contacts
 from backend.features.core.domain import Stage, UsageProvider
-from backend.features.core.models.ops import USAGE_ESTIMATED, USAGE_FACT, HunterCapModel, UsageRecordModel
+from backend.features.core.models.ops import (
+    USAGE_ESTIMATED,
+    USAGE_FACT,
+    HunterCapModel,
+    UsageRecordModel,
+)
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 from tests.conftest import make_donor
@@ -149,7 +154,9 @@ async def test_duplicates_keep_first_seen_order_under_cap(session: AsyncSession)
     assert verifier.asked == [second.email, first.email]
     assert result[second.id].kind is address_check.Kind.VALID
     assert result[first.id].kind is address_check.Kind.VALID
-    assert result[third.id] == address_check.Checked(address_check.Kind.HELD, address_check.reached(2))
+    assert result[third.id] == address_check.Checked(
+        address_check.Kind.HELD, address_check.reached(2)
+    )
     assert await _verification_spend(session) == [(1, USAGE_FACT), (1, USAGE_FACT)]
 
 
