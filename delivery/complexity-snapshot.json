@@ -2442,9 +2442,9 @@
       "worst": "finish:37"
     },
     "backend/features/letters/followup_claim.py": {
-      "lines": 127,
+      "lines": 125,
       "complexity": 4,
-      "worst": "claim:69"
+      "worst": "claim:65"
     },
     "backend/features/letters/followup_pace.py": {
       "lines": 98,
@@ -2489,7 +2489,7 @@
     "backend/features/letters/forecast_schedule.py": {
       "lines": 158,
       "complexity": 8,
-      "worst": "_day:94"
+      "worst": "_day:93"
     },
     "backend/features/letters/form_letter.py": {
       "lines": 209,
@@ -2832,9 +2832,9 @@
       "worst": "_now:42"
     },
     "backend/features/ops/limit_mail.py": {
-      "lines": 294,
+      "lines": 293,
       "complexity": 10,
-      "worst": "_domains_words:155"
+      "worst": "_domains_words:157"
     },
     "backend/features/ops/limit_model.py": {
       "lines": 314,
@@ -2849,7 +2849,7 @@
     "backend/features/ops/mail_caps.py": {
       "lines": 41,
       "complexity": 3,
-      "worst": "followup_daily:21"
+      "worst": "followup_daily:19"
     },
     "backend/features/ops/mail_watch.py": {
       "lines": 413,
@@ -2912,9 +2912,9 @@
       "worst": "listen:103"
     },
     "backend/features/outreach/hourly_history.py": {
-      "lines": 66,
+      "lines": 65,
       "complexity": 2,
-      "worst": "this_hour_of:36"
+      "worst": "this_hour_of:35"
     },
     "backend/features/outreach/limits.py": {
       "lines": 153,
