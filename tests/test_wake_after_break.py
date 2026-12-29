@@ -26,6 +26,7 @@ from backend.features.letters.transport import NullTransport
 from backend.features.outreach import capacity, limits, senders
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
+from tests.test_letters_queue import _build
 from tests.test_sending_limits import _queue
 
 PAUSE = datetime(2026, 12, 16, 10, tzinfo=UTC)
@@ -49,6 +50,9 @@ def _limits(monkeypatch: pytest.MonkeyPatch) -> None:
 
 async def _paused(session: AsyncSession, *, young: bool) -> tuple[SenderModel, SendingDomainModel]:
     await _queue(session, 66, ["wake@mail.example.test"], cap=20)
+    # Первый проход собирает 50 писем. Дополняем очередь оставшимися 16.
+    await _build(session)
+    await session.flush()
     box = (await session.scalars(select(SenderModel))).one()
     box.warmup_started_at = PAUSE - 40 * DAY
     box.warmup_first_sent_at = None if young else PAUSE - 30 * DAY
@@ -60,6 +64,8 @@ async def _paused(session: AsyncSession, *, young: bool) -> tuple[SenderModel, S
     before = Sending(session, NullTransport(), now=PAUSE - DAY)
     letters = (await session.scalars(select(MessageModel).order_by(MessageModel.id))).all()
     assert len(letters) == 66
+    assert len({letter.domain_id for letter in letters}) == 66
+    assert all(letter.step == 0 and letter.status is MessageStatus.QUEUED for letter in letters)
     for letter in letters[:5]:
         await before.send(letter.id)
         await session.refresh(letter)
