@@ -7,10 +7,10 @@
 в Kommo на службу поддержки. Ответ человека в переписке ожидание тоже не снимал: диалог, где лиду уже
 ответили, оставался «ждёт человека».
 
-**Что снимается.** Ответы человека этого диалога, которые ждут человека (`threads.review_of`), с
-номером не больше ответа, который человек видел (`reply_id`): «после ответа» у писем собеседника —
-по номеру, как у черновика (`agent.drafts.stale`). Пришедший позже человек не читал — тот ждёт
-дальше. Снимок — словами решения (`handoff_manual.release`: «закрыт без ответа: <кто>», «ответили в
+**Что снимается.** Решение относится к выбранному ответу и более ранним ожидающим ответам
+того же автора. Адрес берём из входящего письма. Без известного адреса решение относится
+только к выбранному ответу. Чужие вопросы и письма с большим номером остаются в очереди.
+Если границей служит автоответ, закрыть можно ожидания единственного известного автора. Снимок — словами решения (`handoff_manual.release`: «закрыт без ответа: <кто>», «ответили в
 переписке: <кто>»), поля решения человека (`reviewed_by`, `reviewed_at`) — как у передачи: задача
 разбора такой ответ больше не берёт («решён человеком»), лента показывает слова итогом под ответом
 (`ThreadFeed`).
@@ -34,7 +34,7 @@ from datetime import UTC, datetime
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from backend.features.core.domain import Stage
+from backend.features.core.domain import ReplyKind, Stage
 from backend.features.core.models.outreach import ReplyModel
 from backend.features.outreach import stage_of
 from backend.features.outreach.threads import review_of
@@ -61,16 +61,17 @@ class CloseRefusedError(CloseError):
 
 @dataclass(frozen=True, slots=True)
 class Closed:
-    """Чем кончилось нажатие: какие ответы сняты с ожидания и сколько пришедших позже ждут дальше."""
+    """Снятые ответы и оставшиеся ожидания после границы и до неё."""
 
     released: tuple[int, ...]
     later: int
+    earlier: int = 0
 
 
 async def close(
     session: AsyncSession, thread_id: int, *, reply_id: int, by: str, now: datetime | None = None
 ) -> Closed:
-    """Закрыть без ответа: снять с ожидания ответы диалога по `reply_id` включительно.
+    """Закрыть ожидающие ответы выбранного автора по `reply_id` включительно.
 
     Коммитит сессию."""
     stage = await stage_of.of_thread(session, thread_id)  # номер больше столбца — тоже «нет»
@@ -87,6 +88,11 @@ async def close(
         )
     at = now or datetime.now(UTC)
     released = _release_until(replies, reply_id, f"{CLOSED}: {by}", by=by, at=at)
+    earlier = sum(1 for reply in replies if reply.id < reply_id and _waits(reply))
+    if not released and earlier:
+        raise CloseRefusedError(
+            f"в диалоге №{thread_id} остались другие вопросы — выберите нужный ответ"
+        )
     if not released:
         raise CloseRefusedError(
             f"в диалоге №{thread_id} ответ №{reply_id} и ответы до него уже не ждут человека — "
@@ -98,13 +104,13 @@ async def close(
         "продажи: ответ закрыт без ответа",
         extra={"thread_id": thread_id, "released": released, "later": later},
     )
-    return Closed(released, later)
+    return Closed(released, later, earlier)
 
 
 async def answered(
     session: AsyncSession, thread_id: int, *, reply_id: int, by: str, now: datetime | None = None
 ) -> tuple[int, ...]:
-    """Человек ответил в переписке на `reply_id`: снять с ожидания ответы продаж по него включительно.
+    """Снять ожидание у `reply_id` и более ранних ответов того же автора.
 
     Переписка не продаж или ответ не этой переписки — ничего. Не коммитит: точку сохранения держит
     вызывающий."""
@@ -121,7 +127,9 @@ def said(done: Closed) -> str:
     """Итог нажатия словами — строкой под кнопкой и уведомлением."""
     count = len(done.released)
     head = "Закрыто без ответа" if count == 1 else f"Закрыто без ответа (ответов — {count})"
-    if done.later == 0:
+    if done.earlier:
+        tail = f"в переписке ещё ждут человека ответы — {done.earlier + done.later}"
+    elif done.later == 0:
         tail = "переписка больше не ждёт человека"
     elif done.later == 1:
         tail = "новый ответ лида пришёл позже и ждёт человека"
@@ -133,7 +141,11 @@ def said(done: Closed) -> str:
 async def _replies(session: AsyncSession, thread_id: int) -> Sequence[ReplyModel]:
     """Ответы диалога по номеру — в том порядке, в каком их видит переписка."""
     found = await session.scalars(
-        select(ReplyModel).where(ReplyModel.thread_id == thread_id).order_by(ReplyModel.id)
+        select(ReplyModel)
+        .where(ReplyModel.thread_id == thread_id)
+        .order_by(ReplyModel.id)
+        .with_for_update()
+        .execution_options(populate_existing=True)
     )
     return found.all()
 
@@ -146,12 +158,28 @@ def _waits(reply: ReplyModel) -> bool:
     return review_of(reply, Stage.SALES).waiting
 
 
+def _sender(reply: ReplyModel) -> str:
+    return (reply.from_email or "").strip().lower()
+
+
+def _author(replies: Sequence[ReplyModel], selected: ReplyModel) -> str:
+    """Автоответ может служить границей только при однозначном выборе автора."""
+    if selected.kind is not ReplyKind.AUTO_REPLY:
+        return _sender(selected)
+    authors = {_sender(r) for r in replies if r.id < selected.id and _waits(r)}
+    return authors.pop() if len(authors) == 1 else ""
+
+
 def _release_until(
     replies: Sequence[ReplyModel], reply_id: int, words: str, *, by: str, at: datetime
 ) -> tuple[int, ...]:
-    """Ждущие ответы по `reply_id` включительно — словами решения; остальные остаются как были."""
+    """Решение по вопросу не снимает ожидание у другого участника переписки."""
+    selected = next(reply for reply in replies if reply.id == reply_id)
+    author = _author(replies, selected)
     return tuple(
         reply.id
         for reply in replies
-        if reply.id <= reply_id and release(reply, words, by=by, at=at)
+        if reply.id <= reply_id
+        and (reply.id == reply_id or (author and _sender(reply) == author))
+        and release(reply, words, by=by, at=at)
     )
