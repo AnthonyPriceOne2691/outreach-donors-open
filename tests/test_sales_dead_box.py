@@ -6,6 +6,7 @@ from datetime import UTC, datetime, timedelta
 
 import pytest
 from backend.features.core.domain import ContactSource, MessageStatus, Stage
+from backend.features.core.models.domain import DomainModel
 from backend.features.core.models.donor import ContactModel
 from backend.features.core.models.outreach import CampaignModel, MessageModel
 from backend.features.letters.sending import NotReadyError, Sending
@@ -30,9 +31,14 @@ async def _history(
     failure: str = HARD,
     delivered: datetime | None = None,
 ) -> None:
+    # Доставка другого направления не должна занимать сайт самого лида.
+    history_domain = DomainModel(host=f"history-{lead.id}.example.test")
+    session.add(history_domain)
+    await session.flush()
+    assert history_domain.id != lead.domain_id
     campaign = CampaignModel(stage=stage, name="История доставки")
     contact = ContactModel(
-        domain_id=lead.domain_id,
+        domain_id=history_domain.id,
         email=lead.email.upper(),
         source=next(iter(ContactSource)),
     )
@@ -41,7 +47,7 @@ async def _history(
     session.add(
         MessageModel(
             campaign_id=campaign.id,
-            domain_id=lead.domain_id,
+            domain_id=history_domain.id,
             contact_id=contact.id,
             status=MessageStatus.BOUNCED,
             sent_at=at,
@@ -53,7 +59,7 @@ async def _history(
         session.add(
             MessageModel(
                 campaign_id=campaign.id,
-                domain_id=lead.domain_id,
+                domain_id=history_domain.id,
                 contact_id=contact.id,
                 status=MessageStatus.DELIVERED,
                 sent_at=at - timedelta(days=1),
