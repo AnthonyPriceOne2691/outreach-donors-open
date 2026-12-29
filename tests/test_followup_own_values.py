@@ -10,7 +10,12 @@ import pytest
 from backend.config import outreach as cfg
 from backend.features.core import stages
 from backend.features.core.domain import ReplyKind, Stage
-from backend.features.core.models.outreach import CampaignModel, MessageModel, ReplyModel, SenderModel
+from backend.features.core.models.outreach import (
+    CampaignModel,
+    MessageModel,
+    ReplyModel,
+    SenderModel,
+)
 from backend.features.core.stages import MailPolicy
 from backend.features.core.window import SendWindow
 from backend.features.letters import followup_pace, forecast
