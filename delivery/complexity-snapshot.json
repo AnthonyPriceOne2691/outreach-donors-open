@@ -2477,9 +2477,9 @@
       "worst": "_policy_hours:95"
     },
     "backend/features/letters/followups.py": {
-      "lines": 497,
-      "complexity": 9,
-      "worst": "send_due:370"
+      "lines": 499,
+      "complexity": 10,
+      "worst": "_deliver:439"
     },
     "backend/features/letters/forecast.py": {
       "lines": 416,

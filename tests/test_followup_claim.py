@@ -101,7 +101,9 @@ async def test_only_the_current_claim_can_restore_the_due_date_once() -> None:
 
 
 @pytest.mark.usefixtures("filled_legal")
-async def test_confirmed_followup_is_not_postponed_by_a_late_refusal() -> None:
+async def test_confirmed_followup_is_not_postponed_by_a_late_refusal(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
     """Событие платформы назначило следующий срок до отказа первой передаче."""
     async with committed_sessions() as factory, factory() as worker, factory() as other:
         first, _ = await _chain_start(worker, followup_days=[1, 2])
@@ -129,7 +131,13 @@ async def test_confirmed_followup_is_not_postponed_by_a_late_refusal() -> None:
                 await other.commit()
                 raise TransportError("Запоздалый отказ")
 
-        report = await followups.send_due(worker, transport=Confirmed(), limit=1, now=DUE)
+        caplog.clear()
+        with caplog.at_level(logging.INFO, logger=followups.__name__):
+            report = await followups.send_due(worker, transport=Confirmed(), limit=1, now=DUE)
+        [entry] = [record for record in caplog.records if record.name == followups.__name__]
+        assert entry.funcName == "_deliver"
+        assert entry.levelno == logging.INFO
+        assert "шаг или срок уже изменён" in entry.getMessage()
         await worker.refresh(first)
         await worker.refresh(second)
         assert first.next_action_at is None
@@ -158,11 +166,19 @@ async def test_confirmed_followup_is_not_postponed_by_a_late_refusal() -> None:
 
 
 @pytest.mark.usefixtures("filled_legal")
-async def test_current_refusal_counts_once_and_restores_the_due_date(session: AsyncSession) -> None:
+async def test_current_refusal_counts_once_and_restores_the_due_date(
+    session: AsyncSession, caplog: pytest.LogCaptureFixture
+) -> None:
     """Обычный отказ учитывается в лимите и возвращает срок своей цепочке."""
     first, _ = await _chain_start(session, followup_days=[1, 2])
-    report = await followups.send_due(session, transport=Refusing(), limit=1, now=DUE)
+    caplog.clear()
+    with caplog.at_level(logging.INFO, logger=followups.__name__):
+        report = await followups.send_due(session, transport=Refusing(), limit=1, now=DUE)
 
+    [entry] = [record for record in caplog.records if record.name == followups.__name__]
+    assert entry.funcName == "_deliver"
+    assert entry.levelno == logging.WARNING
+    assert "отложена" in entry.getMessage()
     assert (report.handed, report.refused, report.postponed) == (1, 1, 1)
     await session.refresh(first)
     assert first.next_action_at == DUE + followup_pace.POSTPONE

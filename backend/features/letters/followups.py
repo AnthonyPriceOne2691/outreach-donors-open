@@ -218,20 +218,19 @@ class Chain:
         prepared: MessageModel | None,
         exc: BaseException,
         report: PassReport,
-    ) -> None:
-        """Учесть отказ транспорта один раз и вернуть срок только своей попытке."""
+    ) -> bool:
+        """Учесть отказ один раз и сообщить, удалось ли вернуть срок своей попытке."""
         by_mail = followup_refusal.by_mail(exc)
         waiting = await followup_claim.can_retry(self._session, prepared)
-        if waiting and await self.restore(claimed, delay=window.postpone(exc, POSTPONE)):
+        restored = waiting and await self.restore(claimed, delay=window.postpone(exc, POSTPONE))
+        if restored:
             if by_mail and prepared is not None:
                 followup_refusal.refused(prepared, exc, self.moment(), report)
             report.postponed += 1
-            logger.warning("добивки: %s — отложена (%s)", claimed.host, exc)
-        else:
-            if by_mail:
-                report.refused += 1
-            logger.info("добивки: %s — шаг или срок уже изменён", claimed.host)
+        elif by_mail:
+            report.refused += 1
         await self._session.commit()
+        return restored
 
     async def stop(self, claimed: Claimed, words: str) -> None:
         """Цепочка кончилась с причиной `words`: срок погашен захватом; причина — у письма, после
@@ -488,7 +487,10 @@ async def _deliver(
         logger.info("добивки: %s — шаг %s уже не в очереди (%s)", claimed.host, claimed.step, exc)
         return
     except (NoSenderError, SendError, SalesNotConnectedError) as exc:
-        await chain.postpone(claimed, prepared, exc, report)
+        if await chain.postpone(claimed, prepared, exc, report):
+            logger.warning("добивки: %s — отложена (%s)", claimed.host, exc)
+        else:
+            logger.info("добивки: %s — шаг или срок уже изменён (%s)", claimed.host, exc)
     else:
         await session.commit()
         chain.rested(claimed, message.id)
