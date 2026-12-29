@@ -159,6 +159,32 @@ async def test_hourly_limit_and_running_pause(
     assert (await resume_day.plan(session, now=now)).followups == 1
 
 
+async def test_hourly_cap_postpones_from_attempt(
+    session: AsyncSession, world: w.World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(cfg, "FOLLOWUP_PER_SENDER_PER_HOUR", 1)
+    now = NOW.replace(hour=15, minute=30)
+    previous = NOW.replace(hour=14, minute=40)
+    await _history(session, world, 30, world.sales_box, previous, 1)
+    pending, lead = await queue._make(session, world, 31, followup=True)
+    lead.timezone = "Europe/Berlin"
+    await session.flush()
+    before = await sample._snapshot(session)
+    # В Берлине окно закрывается в 16:00 UTC. Повтор возможен только в 16:30.
+    day = await resume_day.plan(session, now=now)
+    assert day.blocked is None
+    assert day.followups == 0
+    assert day.letters == ()
+    monkeypatch.setattr(sales_cfg, "SEND_CLOSES", time(18))
+    extended = await resume_day.plan(session, now=now)
+    assert extended.followups == 1
+    [letter] = extended.letters
+    assert letter.row.message_id == pending.id
+    assert letter.sender_id == world.sales_box.id
+    assert letter.at == NOW.replace(hour=16, minute=30)
+    assert await sample._snapshot(session) == before
+
+
 async def test_first_gap_is_shared_between_zones(session: AsyncSession, world: w.World) -> None:
     for number, zone in enumerate(("Europe/Berlin", "Europe/Paris", "America/New_York")):
         msg, lead = await queue._make(session, world, number)

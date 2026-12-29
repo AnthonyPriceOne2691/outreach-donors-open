@@ -156,7 +156,9 @@ class _First:
 
 
 def _firsts(
-    slots: list[_Slot], today: capacity.Today, pace: window.Pace | None
+    slots: list[_Slot],
+    today: capacity.Today,
+    pace: window.Pace | None,
 ) -> list[Planned]:
     plan = _First(today, pace.gap if pace else timedelta(0))
     remaining = today.left.total()
@@ -164,9 +166,10 @@ def _firsts(
     for slot in slots:
         if len(result) >= remaining:
             break
-        if slot.row.first and slot.row.message_id not in result:
-            if (letter := plan.take(slot)) is not None:
-                result[slot.row.message_id] = letter
+        if not slot.row.first or slot.row.message_id in result:
+            continue
+        if (letter := plan.take(slot)) is not None:
+            result[slot.row.message_id] = letter
     return list(result.values())
 
 
@@ -197,12 +200,12 @@ class _Chain:
         if not cap or self.room == 0 or slot.box is None:
             return None
         at = max(slot.start, self.free)
-        if len(self.recent) >= cap:
-            at = max(at, self.recent[-cap] + followup_caps.HOUR + timedelta.resolution)
-        for first in self.firsts:
-            if first > at:
+        while at < slot.end:
+            at = self._after_firsts(at)
+            if len(self.recent) < cap or self.recent[-cap] < at - followup_caps.HOUR:
                 break
-            at = max(at, first + self.gap)
+            # Проход переносит срок от попытки, даже если место освободится раньше.
+            at += followup_pace.POSTPONE
         if at >= slot.end:
             return None
         self.recent.append(at)
@@ -210,6 +213,13 @@ class _Chain:
         if self.room is not None:
             self.room -= 1
         return Planned(slot.row, slot.box, at)
+
+    def _after_firsts(self, at: datetime) -> datetime:
+        for first in self.firsts:
+            if first > at:
+                break
+            at = max(at, first + self.gap)
+        return at
 
 
 async def _followups(
