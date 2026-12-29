@@ -297,7 +297,7 @@ async def execute_run(deps: RunDeps, request: RunRequest) -> RunReport:
     # прогоны идут параллельно, и без метки их строки не разделить. Счёт каждого вызова
     # модели — тоже (`llm_spend.scope`): его пишет сам вызов, с прогоном и под его потолком.
     with run_context(run.id), llm_spend.scope(run_id=run.id):
-        report = RunReport(plan=plan)
+        report = RunReport(plan=plan, country=request.country)
         status = RunStatus.DONE
         failed: BaseException | None = None
 
