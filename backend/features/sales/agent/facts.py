@@ -32,6 +32,7 @@ from enum import StrEnum
 
 from backend.features.sales.agent.moves import Cta, Move, Table, table
 from backend.features.sales.agent.situation import Situation
+from backend.features.sales.geo import country_code
 from backend.features.sales.kb import Fact, speaks
 from backend.features.sales.models import KbKind
 from backend.features.sales.sender import Sender
@@ -130,18 +131,55 @@ def _tagged(entries: Sequence[Fact], tags: Sequence[str]) -> list[Fact]:
     return [entry for entry in entries if not wanted.isdisjoint(entry.tags)]
 
 
-def _service_candidates(entries: Sequence[Fact], kind: KbKind, tags: Sequence[str]) -> list[Fact]:
-    """Цены отбираем по услуге до выбора языка, без возврата к чужим ценам."""
-    found = [entry for entry in entries if entry.kind is kind]
-    if kind is KbKind.PRICE_POLICY and tags:
-        return _tagged(found, tags)
-    return found
+def _countries(values: Sequence[str]) -> set[str]:
+    return {code for value in values if (code := country_code(value)) is not None}
+
+
+def _price_countries(entry: Fact) -> set[str]:
+    """Страна тарифа задаётся тегом или отдельной частью заголовка «Аудит, Германия»."""
+    return _countries((*entry.tags, *entry.title.split(",")[1:]))
+
+
+def _local_prices(entries: Sequence[Fact], country: str) -> list[Fact]:
+    """Общая цена годится только при отсутствии местной цены той же услуги."""
+    local: list[Fact] = []
+    general: list[Fact] = []
+    for entry in entries:
+        countries = _price_countries(entry)
+        if country in countries:
+            local.append(entry)
+        elif not countries:
+            general.append(entry)
+    return local or general
+
+
+def _price_candidates(
+    entries: list[Fact], tags: Sequence[str], country: str | None
+) -> list[Fact]:
+    """Страна лида имеет приоритет. Совпадение страны не заменяет совпадение услуги."""
+    code = country_code(country or "")
+    mentioned = _countries(tags)
+    if code is None and len(mentioned) == 1:
+        code = next(iter(mentioned))
+    if code is None:
+        return _tagged(entries, tags) if tags else entries
+    services = [tag for tag in tags if country_code(tag) is None]
+    matching = _tagged(entries, services) if tags else entries
+    return _local_prices(matching, code)
 
 
 def _of_kind(
-    entries: Sequence[Fact], kind: KbKind, *, language: str, tags: Sequence[str], narrow: bool
+    entries: Sequence[Fact],
+    kind: KbKind,
+    *,
+    language: str,
+    tags: Sequence[str],
+    narrow: bool,
+    country: str | None,
 ) -> list[Fact]:
-    found = _service_candidates(entries, kind, tags)
+    found = [entry for entry in entries if entry.kind is kind]
+    if kind is KbKind.PRICE_POLICY:
+        found = _price_candidates(found, tags, country)
     found = [entry for entry in found if speaks(entry, language)] or found
     if narrow and tags:
         return _tagged(found, tags) or found
@@ -149,7 +187,12 @@ def _of_kind(
 
 
 def chosen(
-    entries: Sequence[Fact], *, move: Move, situation: Situation, language: str
+    entries: Sequence[Fact],
+    *,
+    move: Move,
+    situation: Situation,
+    language: str,
+    country: str | None = None,
 ) -> list[Fact]:
     """Записи базы под ход — не больше `MAX_FACTS`."""
     rules = table()
@@ -162,6 +205,7 @@ def chosen(
             language=language,
             tags=situation.tags,
             narrow=kind in rules.by_tags,
+            country=country,
         )
     ]
     return picked[:MAX_FACTS]
@@ -192,9 +236,10 @@ def select(
     language: str,
     sender: Sender,
     deferred: Sequence[str] = (),
+    country: str | None = None,
 ) -> Selected:
     """Строки брифа под ход: что сделать, куда позвать, записи базы, персона, ссылки."""
-    found = chosen(entries, move=move, situation=situation, language=language)
+    found = chosen(entries, move=move, situation=situation, language=language, country=country)
     links = links_of(sender)
     cta = next((option for option in move.cta if option.value in links), None)
     lines = [
