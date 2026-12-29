@@ -4012,9 +4012,9 @@
       "worst": "_verdict:214"
     },
     "backend/features/sales/segment_judging.py": {
-      "lines": 306,
-      "complexity": 6,
-      "worst": "judge_run:276"
+      "lines": 348,
+      "complexity": 9,
+      "worst": "judge_run:314"
     },
     "backend/features/sales/segment_keywords.py": {
       "lines": 172,
@@ -4082,9 +4082,9 @@
       "worst": "market:108"
     },
     "backend/features/sales/segment_run.py": {
-      "lines": 439,
+      "lines": 420,
       "complexity": 10,
-      "worst": "execute:289"
+      "worst": "execute:268"
     },
     "backend/features/sales/segment_scope.py": {
       "lines": 186,
@@ -4092,9 +4092,9 @@
       "worst": "remembered:150"
     },
     "backend/features/sales/segment_serp.py": {
-      "lines": 500,
+      "lines": 496,
       "complexity": 8,
-      "worst": "_rows:208"
+      "worst": "_rows:198"
     },
     "backend/features/sales/segment_sites.py": {
       "lines": 328,
