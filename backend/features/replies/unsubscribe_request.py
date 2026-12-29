@@ -21,7 +21,7 @@ _NEGATED = re.compile(
 _DENIED_REQUEST = re.compile(
     r"\b(?:(?:did|do|does|have|has)\s+not|(?:did|do|does|have|has)n['’]?t|never)"
     r"\s+(?:ever\s+)?(?:ask(?:ed)?|request(?:ed)?|want(?:ed)?|intend(?:ed)?)"
-    r"(?:\s+you)?\s+to\s+$",
+    r"\s+(?:(?:you\s+)?to|(?:that\s+)?you(?:\s+should)?)\s+$",
     re.I,
 )
 _MENTION = re.compile(
