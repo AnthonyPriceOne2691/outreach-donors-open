@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import logging
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 
@@ -490,6 +491,27 @@ async def test_bad_gateway_reply_needs_manual_check(
     assert stand.queued == [row_id]
     stand.alert.assert_awaited_once()
     stand.gateway.create_complex_lead.assert_not_awaited()
+
+
+async def test_gateway_format_warning_keeps_response_out_of_logs(
+    stand: rollback._Case, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    requests = _wire(stand, monkeypatch, b"<html>echo.example</html>")
+    row_id = await stand.hand()
+    with caplog.at_level(logging.WARNING, logger=handoff.__name__):
+        result = await jobs.run(row_id)
+    assert result["state"] == handoff.State.UNCONFIRMED.value
+    thread_id = await _unconfirmed_card(stand, row_id)
+    [record] = [item for item in caplog.records if item.name == handoff.__name__]
+    assert record.levelno == logging.WARNING
+    assert "нужна ручная сверка" in record.getMessage()
+    assert vars(record)["lead_kommo"] == row_id
+    assert vars(record)["thread_id"] == thread_id
+    assert record.exc_info is None
+    assert "echo.example" not in caplog.text
+    assert "echo.example" not in repr(vars(record))
+    assert len(requests) == 1
+    stand.alert.assert_awaited_once()
 
 
 async def test_gateway_confirms_one_number(

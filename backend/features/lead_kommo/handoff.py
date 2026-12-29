@@ -350,6 +350,10 @@ async def _write(
         deal_id = deal_number(created.id)
     except KommoFormatError:
         # Тело чужого ответа может содержать данные лида. Сохраняем тревогу попытки.
+        logger.warning(
+            "лиды: ответ шлюза Kommo не по форме, нужна ручная сверка",
+            extra={"lead_kommo": row.id, "thread_id": row.thread_id},
+        )
         deal_id = None
     except KommoError as exc:
         state = _refusal_state(exc)
