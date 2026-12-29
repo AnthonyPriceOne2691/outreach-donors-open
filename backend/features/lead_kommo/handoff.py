@@ -125,14 +125,17 @@ async def _previous_lead(
 async def _by_address(
     session: AsyncSession, domain_id: int, address: str, *, lock: bool
 ) -> LeadKommoModel | None:
-    """Передача исходного адреса или адреса взятого ответа той же переписки."""
-    query = (
-        select(LeadKommoModel)
-        .join(ThreadModel, ThreadModel.id == LeadKommoModel.thread_id)
+    """Найти первую передачу через взятые адреса связанных диалогов рекламодателя."""
+    email = func.lower(func.btrim(ReplyModel.from_email))
+    links = (
+        select(ThreadModel.id.label("thread_id"), email.label("email"))
         .join(ReplyModel, ReplyModel.thread_id == ThreadModel.id)
+        .join(CampaignModel, CampaignModel.id == ThreadModel.campaign_id)
+        .outerjoin(LeadKommoModel, LeadKommoModel.thread_id == ThreadModel.id)
         .where(
             ThreadModel.domain_id == domain_id,
-            func.lower(func.btrim(ReplyModel.from_email)) == address,
+            CampaignModel.stage == Stage.ADVERTISERS,
+            email != "",
             or_(
                 ReplyModel.id == LeadKommoModel.reply_id,
                 and_(
@@ -142,6 +145,25 @@ async def _by_address(
                 ),
             ),
         )
+        .distinct()
+        .cte("lead_addresses")
+    )
+    connected = (
+        select(links.c.thread_id)
+        .where(links.c.email == address)
+        .cte("connected_threads", recursive=True)
+    )
+    other = links.alias("other_address")
+    # UNION завершает обход даже при повторении адресов в нескольких диалогах.
+    connected = connected.union(
+        select(other.c.thread_id)
+        .select_from(connected)
+        .join(links, links.c.thread_id == connected.c.thread_id)
+        .join(other, other.c.email == links.c.email)
+    )
+    query = (
+        select(LeadKommoModel)
+        .where(LeadKommoModel.thread_id.in_(select(connected.c.thread_id)))
         .order_by(LeadKommoModel.id)
         .limit(1)
         .execution_options(populate_existing=True)

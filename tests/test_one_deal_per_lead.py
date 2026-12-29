@@ -213,6 +213,44 @@ async def test_changed_mailbox_in_new_thread_keeps_first_deal(stand: rollback._C
     await _check_both_cards(stand, third, FIRST)
 
 
+async def test_mailbox_change_in_middle_thread_keeps_first_deal(stand: rollback._Case) -> None:
+    """Три диалога A → A/B → B сохраняют передачу первого оператора."""
+    assert await _take(stand, stand.reply_id, FIRST) == FIRST
+    assert len(stand.queued) == 1
+    row_id = stand.queued[0]
+    assert (await jobs.run(row_id))["kommo_lead_id"] == rollback.CREATED.id
+    middle = await _another_reply(stand, new_thread=True)
+    assert await _take(stand, middle, SECOND) == SECOND
+    assert stand.queued == [row_id]
+    changed = await _another_reply(replace(stand, reply_id=middle), new_thread=False)
+    assert await _take(stand, changed, SECOND) == SECOND
+    assert stand.queued == [row_id]
+    third = await _another_reply(replace(stand, reply_id=changed), new_thread=True)
+    async with stand.factory() as fresh:
+        replies = ReplyRepository(fresh)
+        original = await replies.reply(stand.reply_id)
+        repeated = await replies.reply(middle)
+        other = await replies.reply(changed)
+        latest = await replies.reply(third)
+        assert len({original.thread_id, repeated.thread_id, latest.thread_id}) == 3
+        assert repeated.thread_id == other.thread_id
+        assert original.from_email
+        assert repeated.from_email
+        assert other.from_email
+        assert latest.from_email
+        assert original.from_email.lower() == repeated.from_email.lower()
+        assert repeated.from_email.lower() != other.from_email.lower()
+        assert other.from_email.lower() == latest.from_email.lower()
+        assert repeated.reviewed_by == SECOND
+        assert other.reviewed_by == SECOND
+        assert latest.reviewed_at is None
+    assert await _take(stand, third, SECOND) == SECOND
+    assert stand.queued == [row_id]
+    await _one_deal(stand, FIRST)
+    await _check_both_cards(stand, middle, FIRST)
+    await _check_both_cards(stand, third, FIRST)
+
+
 async def test_waiting_mailbox_does_not_link_another_deal(stand: rollback._Case) -> None:
     """Адрес ждущего ответа в первой переписке ещё не относится к её передаче."""
     assert await _take(stand, stand.reply_id, FIRST) == FIRST
