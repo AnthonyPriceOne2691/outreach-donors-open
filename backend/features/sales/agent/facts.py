@@ -152,9 +152,11 @@ def _service_tags(entry: Fact) -> set[str]:
 
 
 def _price_countries(entry: Fact, confirmed: set[str]) -> set[str]:
-    """Код страны исключаем из географии при подтверждении названия услуги в базе."""
+    """Название другой услуги не превращает страну этой записи в услугу."""
     name = entry.title.partition(",")[0].strip().lower()
-    services = _service_tags(entry).intersection(confirmed | {name})
+    services = {name}
+    if name in {"общий тариф", "general rate"}:
+        services.update(confirmed)
     geographic = [tag for tag in entry.tags if tag not in services]
     return _countries((*geographic, *entry.title.split(",")[1:]))
 
