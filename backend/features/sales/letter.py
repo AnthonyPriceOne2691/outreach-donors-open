@@ -33,7 +33,7 @@ from collections.abc import Iterable, Mapping
 from backend.features.core.domain import Stage
 from backend.features.letters import compose
 from backend.features.letters.chain import FIRST_STEP
-from backend.features.sales.chain_text import UNFILLED, StepTemplate, filled
+from backend.features.sales.chain_text import UNFILLED, StepTemplate, filled, reply_prefix
 from backend.features.sales.models import SalesLeadModel
 from backend.features.sales.sender import WHERE, Sender
 from backend.features.sales.settings_text import mentions
@@ -93,6 +93,11 @@ def subject_problem(subject: str | None) -> str | None:
     """Тема первого письма после подстановок, включая повторную сверку перед отправкой."""
     if (left := UNFILLED.search(subject or "")) is not None:
         return f"в теме письма подстановка без значения: {left.group(0)}"
+    if (prefix := reply_prefix(subject or "")) is not None:
+        return (
+            f"тема начинается с «{prefix}» — приставка выдаёт первое письмо за ответ или пересылку. "
+            "Проверьте тему и подстановки, затем соберите очередь заново"
+        )
     return None
 
 

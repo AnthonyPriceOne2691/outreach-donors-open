@@ -193,6 +193,12 @@ def in_language(code: str) -> str:
     return IN_LANGUAGE.get(code) or IN_LANGUAGE.get(base) or f"на другом языке ({code})"
 
 
+def reply_prefix(subject: str) -> str | None:
+    """Приставка ответа или пересылки в шаблоне и в теме после подстановок."""
+    found = _REPLY.match(subject.lstrip())
+    return found.group(0) if found is not None else None
+
+
 def _subject(step: int, value: str | None) -> str | None:
     text = " ".join((value or "").split())
     if step != FIRST_STEP:
@@ -205,9 +211,9 @@ def _subject(step: int, value: str | None) -> str | None:
         raise ChainError("у первого письма нет темы — письмо без темы выглядит как спам")
     if len(text) > SUBJECT_LENGTH:
         raise ChainError(f"тема длиннее {SUBJECT_LENGTH} знаков ({len(text)}) — нужна короткая")
-    if (prefix := _REPLY.match(text)) is not None:
+    if (prefix := reply_prefix(text)) is not None:
         raise ChainError(
-            f"тема «{text[:40]}» начинается с «{prefix.group(0)}» — переписки ещё нет, а такая "
+            f"тема «{text[:40]}» начинается с «{prefix}» — переписки ещё нет, а такая "
             "приставка выдаёт первое письмо за ответ или пересылку: это обман адресата "
             "и прямой путь в спам"
         )
