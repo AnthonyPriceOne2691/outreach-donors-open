@@ -10,7 +10,7 @@ Kommo — `KommoFixture` и её подклассы, Telegram — `SalesBot` п�
 from __future__ import annotations
 
 import logging
-from datetime import timedelta
+from datetime import datetime, timedelta
 
 import httpx
 import pytest
@@ -20,6 +20,7 @@ from backend.features.sales.kommo import CreatedLead, KommoFixture, KommoUnavail
 from backend.features.sales.models import HandoffKommo, HandoffTelegram
 from backend.features.sales.telegram import SalesBot, TelegramError
 from redis.exceptions import ConnectionError as RedisConnectionError
+from sqlalchemy import event
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 from tests.test_sales_handoff import (
     AGAIN,
@@ -336,6 +337,45 @@ async def test_answer_during_a_job_while_the_queue_is_down_is_noted_without_anot
     assert (row.kommo, row.due_at) == (HandoffKommo.DONE, None)
 
 
+async def _overlapping_passes(
+    session: AsyncSession, due: datetime, handoff_id: int, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Второй проход входит до коммита первого. Проверяем и SQL захвата строки."""
+    connection = (await session.connection()).sync_connection
+    statements: list[str] = []
+    commit = session.commit
+    overlap: list[int] = []
+
+    def recorded(
+        _conn: object,
+        _cursor: object,
+        statement: str,
+        _parameters: object,
+        _context: object,
+        _many: bool,
+    ) -> None:
+        statements.append(" ".join(statement.upper().split()))
+
+    async def commit_after_other_pass() -> None:
+        assert session.in_transaction()
+        assert any("FOR UPDATE SKIP LOCKED" in sql for sql in statements)
+        async with _job_sessions(session)() as other:
+            assert await handoff.message_due(other, now=due) == []
+            assert await handoff.due(other, now=due) == []
+        overlap.append(handoff_id)
+        await commit()
+
+    event.listen(connection, "before_cursor_execute", recorded)
+    try:
+        with monkeypatch.context() as patch:
+            patch.setattr(session, "commit", commit_after_other_pass)
+            assert await handoff.message_due(session, now=due) == [handoff_id]
+    finally:
+        event.remove(connection, "before_cursor_execute", recorded)
+    assert overlap == [handoff_id]
+    assert await handoff.message_due(session, now=due) == []
+
+
 @pytest.mark.parametrize("case", ["restore", "two_passes", "delivered", "disabled"])
 async def test_new_answer_after_final_refusal_survives_queue_failure(
     session: AsyncSession,
@@ -389,12 +429,10 @@ async def test_new_answer_after_final_refusal_survives_queue_failure(
         await handoff.process(session, row.id, recovered)
         assert await handoff.message_due(session, now=due) == []
     else:
-        assert await handoff.message_due(session, now=due) == [row.id]
         if case == "two_passes":
-            # Второй проход того же срока приходит до выполнения первой задачи.
-            async with _job_sessions(session)() as other:
-                assert await handoff.message_due(other, now=due) == []
-                assert await handoff.due(other, now=due) == []
+            await _overlapping_passes(session, due, row.id, monkeypatch)
+        else:
+            assert await handoff.message_due(session, now=due) == [row.id]
         await handoff.process(session, row.id, recovered, kommo=False)
 
     # Даже запоздавшая копия задачи не отправляет сообщение повторно.
