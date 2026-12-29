@@ -21,7 +21,10 @@ from backend.features.sales.models import SalesKbEntryModel
 
 
 async def before_queue(
-    session: AsyncSession, thread_id: int, text: str, signer: sender.Sender
+    session: AsyncSession,
+    thread_id: int,
+    text: str,
+    signer: sender.Sender,
 ) -> None:
     """Мост подготовки знает только переписку. При нескольких ответах ждём точного номера."""
     replies = await session.scalars(
@@ -42,7 +45,10 @@ async def check(session: AsyncSession, message: MessageModel, signer: sender.Sen
 
 
 async def _check_text(
-    session: AsyncSession, reply_id: int, text: str, signer: sender.Sender
+    session: AsyncSession,
+    reply_id: int,
+    text: str,
+    signer: sender.Sender,
 ) -> None:
     draft = await session.scalar(
         select(AgentDraftModel)
@@ -57,7 +63,9 @@ async def _check_text(
 
 
 async def _check_entries(
-    session: AsyncSession, draft: AgentDraftModel, ids: Sequence[int]
+    session: AsyncSession,
+    draft: AgentDraftModel,
+    ids: Sequence[int],
 ) -> None:
     """Повторная генерация переписывает черновик, поэтому сравниваем время обновления."""
     rows = await session.execute(
