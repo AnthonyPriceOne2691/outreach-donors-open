@@ -61,6 +61,11 @@ async def _parse(
         ("first.example $100\nsecond.example $150", "100", (), "сайта"),
         ("other.example $100", "100", (), "сайта"),
         ("Статья $100, ссылка $50", "50", (ARTICLE, LINK), "ссылки"),
+        ("Статья $100, ссылка $50", "50", (ARTICLE,), "ссылки"),
+        ("Статья 100, ссылка 50", "50", (ARTICLE,), "ссылки"),
+        ("Guest post $100\nLink insertion $50", "50", (ARTICLE,), "ссылки"),
+        ("100 USD за статью; 50 USD за ссылку", "50", (ARTICLE,), "ссылки"),
+        ("Статья $100, ссылка $50,50", "50.50", (ARTICLE,), "ссылки"),
         ("$100 в месяц или $900 в год", "100", (MONTH, YEAR), "месяц"),
         ("100 в месяц или 900 в год", "100", (), "месяц"),
         ("Статья 100 €", "100", (), "валюта"),
@@ -206,6 +211,35 @@ async def test_unresolved_domain_requires_review(
     assert "сайта" in parsed.review_reason
     assert reply.confidence == 0.0
     assert (await details._donor(session)).last_price is None
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "Статья от $50 до $100, ссылка $150",
+        "Статья со ссылкой $50, статья без пометки $100",
+        f"{details.DONOR} статья $50, статья $100\nother.example ссылка $50",
+    ],
+)
+async def test_incomplete_offers_keep_article_price(
+    session: AsyncSession,
+    text: str,
+) -> None:
+    found = Extracted(
+        price_white=Decimal("50"),
+        currency="USD",
+        offers=(ARTICLE,),
+        placement="sells",
+        confidence=0.95,
+    )
+    parsed, reply = await _parse(session, text, found)
+    assert parsed.stored_price
+    assert not parsed.needs_review
+    assert parsed.review_reason is None
+    assert parsed.confidence == 0.95
+    donor = await details._donor(session)
+    assert donor.last_price == Decimal("50")
+    assert donor.last_price_reply_id == reply.id
 
 
 async def test_missing_currency_keeps_existing_review(session: AsyncSession) -> None:

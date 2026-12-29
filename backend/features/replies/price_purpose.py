@@ -91,11 +91,24 @@ async def _price_context(
     return "\n".join(matching) or None
 
 
-def _wrong_product(found: Extracted, price: Decimal) -> bool:
+def _link_price_in_text(text: str, price: Decimal) -> bool:
+    """Ищем отдельную цену ссылки, если модель пропустила её в списке."""
+    clean = money._without_links(text)
+    for part in re.split(r"[\n;|]|[,.](?!\d)", clean):
+        if not _LINK.search(part) or _ARTICLE.search(part):
+            continue
+        if money.numbers_in(part) == {price}:
+            return True
+    return False
+
+
+def _wrong_product(found: Extracted, price: Decimal, context: str) -> bool:
     articles = {o.price for o in found.offers if _ARTICLE.search(o.product)}
     if not articles or price in articles:
         return False
-    return any(o.price == price and _LINK.search(o.product) for o in found.offers)
+    if any(o.price == price and _LINK.search(o.product) for o in found.offers):
+        return True
+    return _link_price_in_text(context, price)
 
 
 def _monthly(found: Extracted, text: str, price: Decimal) -> bool:
@@ -164,7 +177,7 @@ async def check_purpose(
     context = await _price_context(session, reply, text, price)
     if context is None:
         return found.lowered(0.0, "цена другого сайта или нашего сайта нет в прайсе")
-    if _wrong_product(found, price):
+    if _wrong_product(found, price, context):
         return found.lowered(0.0, "выбрана цена ссылки, хотя отдельно названа цена статьи")
     if _monthly(found, text, price):
         return found.lowered(0.0, "выбрана цена за месяц при наличии годовой цены")
