@@ -46,7 +46,7 @@ async def test_several_colleagues_wait_in_letter_order(
     assert snapshot["reason"] == handled.reason
 
 
-async def _known(session: AsyncSession, *, other: bool) -> None:
+async def _known(session: AsyncSession, *, other: bool, address: str = OLGA) -> None:
     [origin] = await _leads(session)
     hypothesis_id = origin.hypothesis_id
     if other:
@@ -56,7 +56,7 @@ async def _known(session: AsyncSession, *, other: bool) -> None:
         hypothesis_id = hypothesis.id
     session.add(
         SalesLeadModel(
-            email=OLGA,
+            email=address,
             domain_id=origin.domain_id,
             hypothesis_id=hypothesis_id,
             source=LeadSource.IMPORT,
@@ -81,7 +81,9 @@ async def test_known_or_unsubscribed_colleague_is_not_replaced(
     if case == "unsubscribed":
         session.add(
             SuppressionModel(
-                email=OLGA, stage=Stage.DONORS, reason=SuppressionReason.UNSUBSCRIBED
+                email=OLGA,
+                stage=Stage.DONORS,
+                reason=SuppressionReason.UNSUBSCRIBED,
             )
         )
         await session.flush()
@@ -103,6 +105,41 @@ async def test_known_or_unsubscribed_colleague_is_not_replaced(
     assert (model.calls, built) == (0, [])
     await session.refresh(reply)
     assert (reply.model_parse or {})["reason"] == handled.reason
+
+
+@pytest.mark.parametrize("unsubscribed", [False, True])
+async def test_external_colleague_is_not_replaced_by_company_footer(
+    session: AsyncSession, monkeypatch: pytest.MonkeyPatch, unsubscribed: bool
+) -> None:
+    first = await _sent(session, monkeypatch)
+    address = "colleague@outside.example.test"
+    if unsubscribed:
+        session.add(SuppressionModel(email=address, reason=SuppressionReason.UNSUBSCRIBED))
+        await session.flush()
+        expected = "отписался"
+    else:
+        await _known(session, other=True, address=address)
+        expected = "другой гипотезы"
+    before = [(lead.id, lead.email) for lead in await _leads(session)]
+    text = f"{LEFT}{address}\nCompany office: {SECOND}"
+    got, reply = await _accepted(session, first, text)
+    assert got.kind is ReplyKind.BOUNCE
+    sales, model, built = _sales(session)
+
+    handled = await sales.handle(reply.id)
+    await session.flush()
+    await sales.write_to_referred(handled)
+
+    assert (handled.route, handled.waits, handled.referred) == ("manual", True, None)
+    assert handled.reason is not None
+    assert address in handled.reason
+    assert expected in handled.reason
+    assert [(lead.id, lead.email) for lead in await _leads(session)] == before
+    assert (model.calls, built) == (0, [])
+    await session.refresh(reply)
+    snapshot = reply.model_parse or {}
+    assert snapshot["waits"] is True
+    assert snapshot["reason"] == handled.reason
 
 
 async def test_one_new_colleague_survives_service_addresses_and_repetition(

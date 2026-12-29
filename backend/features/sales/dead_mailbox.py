@@ -69,27 +69,27 @@ async def colleague(
     if dialog is None:
         return Decision(Route.MANUAL, True, f"{DEAD}: у диалога нет лида продаж"), None
     found = await _usable(session, reply, body, dialog)
-    company = [address for address in found if of_company(address, dialog)]
-    if company:
-        return await _choose(session, dialog, company, refer)
     if found:
-        where = ", ".join(found)
-        said = f"{DEAD} — автоответ называет адрес на чужом домене {where}: лида заводит человек"
-        return Decision(Route.MANUAL, True, said), None
+        return await _choose(session, dialog, found, refer)
     return Decision(Route.MANUAL, False, f"{DEAD} — другого адреса автоответ не назвал"), None
 
 
 async def _choose(
-    session: AsyncSession, dialog: Linked, company: list[str], refer: Refer
+    session: AsyncSession, dialog: Linked, found: tuple[str, ...], refer: Refer
 ) -> tuple[Decision, tuple[int, int] | None]:
-    """Выбираем только единственного нового коллегу, сохраняя все причины для человека."""
-    notes = await _restrictions(session, dialog, company)
+    """Адрес из подвала не заменяет известного коллегу даже на другом домене."""
+    notes = await _restrictions(session, dialog, found)
+    company = [address for address in found if of_company(address, dialog)]
     if len(company) > 1:
         notes.insert(0, "названо несколько адресов компании")
     if notes:
-        addresses = ", ".join(company)
+        addresses = ", ".join(found)
         why = "; ".join(notes)
         said = f"{DEAD} — {addresses}: {why}; решает человек"
+        return Decision(Route.MANUAL, True, said), None
+    if not company:
+        where = ", ".join(found)
+        said = f"{DEAD} — автоответ называет адрес на чужом домене {where}: лида заводит человек"
         return Decision(Route.MANUAL, True, said), None
     [address] = company
     referred = await refer(address, None)
@@ -97,18 +97,18 @@ async def _choose(
     return Decision(Route.REFERRAL, referred.waits, said), referred.ready
 
 
-async def _restrictions(session: AsyncSession, dialog: Linked, company: list[str]) -> list[str]:
+async def _restrictions(session: AsyncSession, dialog: Linked, found: tuple[str, ...]) -> list[str]:
     """Проверяем названные адреса во всех гипотезах до создания лида."""
     email = func.lower(SalesLeadModel.email)
     rows = await session.execute(
-        select(email, SalesLeadModel.hypothesis_id).where(email.in_(company))
+        select(email, SalesLeadModel.hypothesis_id).where(email.in_(found))
     )
     known: dict[str, set[int]] = {}
     for address, hypothesis in rows.tuples():
         known.setdefault(address, set()).add(hypothesis)
-    unsubscribed = await _unsubscribed(session, company)
+    unsubscribed = await _unsubscribed(session, found)
     notes: list[str] = []
-    for address in company:
+    for address in found:
         if address in known:
             other = known[address] - {dialog.lead.hypothesis_id}
             where = " другой гипотезы" if other else ""
@@ -118,12 +118,12 @@ async def _restrictions(session: AsyncSession, dialog: Linked, company: list[str
     return notes
 
 
-async def _unsubscribed(session: AsyncSession, company: list[str]) -> set[str]:
+async def _unsubscribed(session: AsyncSession, found: tuple[str, ...]) -> set[str]:
     """Учитываем действующие отписки независимо от направления рассылки."""
     email = func.lower(SuppressionModel.email)
     rows = await session.scalars(
         select(email).where(
-            email.in_(company),
+            email.in_(found),
             SuppressionModel.reason == SuppressionReason.UNSUBSCRIBED,
             holds_sales(datetime.now(UTC)),
         )
