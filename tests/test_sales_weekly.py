@@ -199,7 +199,9 @@ async def test_a1_every_section_is_filled(session: AsyncSession, rows: WeekRows)
     assert all(section.lines and all(section.lines) for section in said)
     text = {section.key: "\n".join(section.lines) for section in said}
     assert "загружено за неделю — 4: готово к письмам — 2" in text["contacts"]
-    assert "первое письмо получили лидов — 7" in text["sends"]
+    assert "лидов с отправленным первым письмом — 7" in text["sends"]
+    assert text["sends"].count("лидов с отправленным первым письмом") == 1
+    assert "первое письмо получили лидов" not in text["sends"]
     assert "1-е — 7, 2-е — 2, 3-е — 0" in text["sends"]
     assert "доставлено — 5, отказ — 1" in text["delivery"]
     assert "ответов за неделю — 4: хочет говорить — 1" in text["replies"]
@@ -236,8 +238,8 @@ async def test_a2_empty_week_says_every_section_with_zeros(
     assert lines == {
         "contacts": "загружено за неделю — 0: готово к письмам — 0, отсеяно очисткой — 0, "
         "ждут очистки — 0",
-        "sends": "первое письмо получили лидов — 0; писем по шагам цепочки: 1-е — 0, 2-е — 0, "
-        "3-е — 0",
+        "sends": "лидов с отправленным первым письмом — 0; писем по шагам цепочки: "
+        "1-е — 0, 2-е — 0, 3-е — 0",
         "delivery": "лиды первого письма недели: доставлено — 0, отказ — 0",
         "replies": "ответов за неделю — 0: хочет говорить — 0, вопрос — 0, интерес — 0, "
         "назвал другого — 0, не сейчас — 0, не интересно — 0, просит не писать — 0, "

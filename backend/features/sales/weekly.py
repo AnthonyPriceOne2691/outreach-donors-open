@@ -67,6 +67,15 @@ DRAFTS_UNTOLD = cause(
 PAUSES = "Паузы ящиков"
 
 
+def _midnight(day: date) -> datetime:
+    return datetime.combine(day, time.min, tzinfo=WEEK_ZONE)
+
+
+def calendar_period(start: date, stop: date) -> Period:
+    """Сутки, неделя или месяц по Москве. Полночь даты stop открывает следующий период."""
+    return Period(_midnight(start), _midnight(stop))
+
+
 @dataclass(frozen=True, slots=True, order=True)
 class Week:
     """Неделя отчёта: с понедельника `start` по воскресенье включительно, по Москве."""
@@ -86,16 +95,16 @@ class Week:
 
     @property
     def since(self) -> datetime:
-        return datetime.combine(self.start, time.min, tzinfo=WEEK_ZONE)
+        return _midnight(self.start)
 
     @property
     def until(self) -> datetime:
-        return datetime.combine(self.start + WEEK, time.min, tzinfo=WEEK_ZONE)
+        return _midnight(self.start + WEEK)
 
     @property
     def period(self) -> Period:
         """Полуинтервал недели — тем же типом, что период экрана воронки."""
-        return Period(self.since, self.until)
+        return calendar_period(self.start, self.start + WEEK)
 
     @property
     def days(self) -> list[date]:
@@ -106,8 +115,11 @@ class Week:
         return Week(self.start + WEEK)
 
     def words(self) -> str:
-        """«05.10–11.10» — так неделю называют отчёт и экран."""
-        return f"{self.start:%d.%m}–{self.days[-1]:%d.%m}"
+        """Для недели на стыке лет указываем год у каждой даты."""
+        last = self.days[-1]
+        if self.start.year != last.year:
+            return f"{self.start:%d.%m.%Y}–{last:%d.%m.%Y}"
+        return f"{self.start:%d.%m}–{last:%d.%m}"
 
 
 def recent(now: datetime) -> list[Week]:
