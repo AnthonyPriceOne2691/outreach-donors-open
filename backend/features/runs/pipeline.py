@@ -181,13 +181,13 @@ async def _candidates_for(deps: RunDeps, request: RunRequest, run: RunModel) -> 
     цена нужна отчёту, а повторная строка расхода уже не нужна.
     """
     if run.candidates:
-        candidates = Candidates.restored(run.candidates)
+        restored = Candidates.restored(run.candidates)
         logger.info(
             "Прогон %s продолжается по сохранённой выдаче: %s доменов, выдача не покупается заново",
             run.id,
-            len(candidates.hosts),
+            len(restored.hosts),
         )
-        return replace(candidates, cost_usd=float(run.candidates.get("cost_usd") or 0))
+        return replace(restored, cost_usd=float(run.candidates.get("cost_usd") or 0))
 
     candidates = request.candidates
     if candidates is None:
