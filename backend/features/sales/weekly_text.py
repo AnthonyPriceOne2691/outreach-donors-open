@@ -88,8 +88,11 @@ def sections(
     (сообщение в группу); `None` — целиком (экран). `fold` — экран: похожие проблемы без повода
     для беспокойства — одной строкой, их строки — в `Section.details`."""
     total = report.total
+    contacts = [_contacts(total)]
+    if fold:
+        contacts.append(f"{report.week.words()} (Москва)")
     return [
-        Section("contacts", "Контакты", [_contacts(total)]),
+        Section("contacts", "Контакты", contacts),
         Section("sends", "Отправки", [_sends(total)]),
         Section("delivery", "Доставляемость", _delivery(total, report.mail)),
         Section("replies", "Ответы", _replies(total)),
@@ -111,17 +114,38 @@ def _steps(steps: tuple[int, ...]) -> str:
 
 def _sends(n: Numbers) -> str:
     return (
-        f"первое письмо получили лидов — {n.funnel.sent}; писем по шагам цепочки: {_steps(n.steps)}"
+        f"лиды первого письма недели: отправлено — {n.funnel.sent}; "
+        f"писем по шагам цепочки: {_steps(n.steps)}"
     )
+
+
+def _in_transit(n: Numbers) -> int:
+    """Лиды первого письма недели без подтверждения доставки и без отказа."""
+    return n.funnel.sent - n.funnel.delivered - n.funnel.bounced
 
 
 def _delivery(n: Numbers, mail: Mail) -> list[str]:
     """Доставляемость: воронка недели, жалобы, паузы и ящики. Какой ящик и почему встал на
     паузу — в проблемах: это тревога недели."""
-    weekly = _pairs(("доставлено", n.funnel.delivered), ("отказ", n.funnel.bounced))
+    weekly = _pairs(
+        ("доставлено", n.funnel.delivered),
+        ("отказ", n.funnel.bounced),
+        ("в пути", _in_transit(n)),
+    )
     boxes = _pairs(("жалоб на спам", mail.complaints), ("пауз ящиков", len(mail.pauses)))
     idle = f"сейчас не пишут ящиков — {mail.idle} из {mail.boxes}"
     return [f"лиды первого письма недели: {weekly}", f"{boxes}; {idle}"]
+
+
+ANSWER_SHARE = "доля ответивших среди отправленных"
+
+
+def _answer_share(n: Numbers) -> str:
+    """Доля ответивших среди лидов первого письма недели, включая поздние ответы."""
+    if n.funnel.sent == 0:
+        return "—"
+    percent = f"{100 * n.funnel.answered / n.funnel.sent:.1f}"
+    return percent.removesuffix(".0").replace(".", ",") + "%"
 
 
 def _replies(n: Numbers) -> list[str]:
@@ -131,6 +155,7 @@ def _replies(n: Numbers) -> list[str]:
         f"ответов за неделю — {n.answers}: {kinds}",
         f"автоответов — {n.replies[AUTO]} (ответом не считаются); "
         f"из лидов первого письма недели {funnel}",
+        f"{ANSWER_SHARE} — {_answer_share(n)}",
     ]
 
 
@@ -311,7 +336,7 @@ def number_lines(name: str, n: Numbers) -> Iterator[Line]:
         ("контакты", name, "готово к письмам", n.ready),
         ("контакты", name, "отсеяно очисткой", n.rejected),
         ("контакты", name, "ждут очистки", n.cleaning),
-        ("отправки", name, "первое письмо получили лидов", n.funnel.sent),
+        ("отправки", name, "отправлено (лиды недели)", n.funnel.sent),
         ("отправки", name, "в очереди лидов (воронка недели)", n.funnel.queued),
     )
     yield from (
@@ -321,12 +346,14 @@ def number_lines(name: str, n: Numbers) -> Iterator[Line]:
     yield from (
         ("доставляемость", name, "доставлено (лиды недели)", n.funnel.delivered),
         ("доставляемость", name, "отказ (лиды недели)", n.funnel.bounced),
+        ("доставляемость", name, "в пути (лиды недели)", _in_transit(n)),
         ("ответы", name, "ответов за неделю", n.answers),
     )
     yield from (("ответы", name, KIND_WORDS[kind], n.replies[kind]) for kind in KINDS)
     yield from (
         ("ответы", name, "автоответов", n.replies[AUTO]),
         ("ответы", name, "ответили (лиды недели)", n.funnel.answered),
+        ("ответы", name, ANSWER_SHARE, _answer_share(n)),
         ("ответы", name, "переданы (лиды недели)", n.funnel.handed_off),
         ("диалоги", name, "активных", n.dialogs.active),
         ("диалоги", name, "молчащих", n.dialogs.silent),
@@ -338,6 +365,7 @@ def number_lines(name: str, n: Numbers) -> Iterator[Line]:
 
 
 def _lines(report: WeeklyReport) -> Iterator[Line]:
+    yield ("период", "Всего", "неделя по Москве", report.week.words())
     for row in report.rows:
         yield from number_lines(row.name, row.numbers)
     yield from number_lines("Всего", report.total)

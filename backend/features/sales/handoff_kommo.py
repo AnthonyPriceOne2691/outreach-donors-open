@@ -60,6 +60,11 @@ RECOVERED = no_cause("Kommo снова отвечает, и запись дош�
 #: Kommo ждёт записи — задаче есть что делать.
 WORK = (HandoffKommo.PENDING, HandoffKommo.RETRY)
 
+#: До запроса сохраняем эту причину вместе с UNCONFIRMED. Если задача погибла,
+#: следующий проход сообщает о проверке и заменяет причину окончательной.
+WRITE_STARTED = "Kommo: запись сделки начата, подтверждение ещё не получено"
+INTERRUPTED = "запись сделки прервалась до сохранения номера, проверить в Kommo"
+
 #: Что пишется в журнал передачи, когда новый ответ не лёг примечанием: метода нет у шлюза.
 NOT_NOTED = (
     "примечание в Kommo не поддержано шлюзом — ответ лида уходит телемаркетологу сообщением "
@@ -70,6 +75,16 @@ NOT_NOTED = (
 def headline(row: SalesHandoffModel) -> str:
     """Начало тревоги: номера, а не адрес лида — чат эксплуатации не место для них."""
     return f"продажи: передача лида №{row.lead_id} (диалог №{row.thread_id})"
+
+
+async def report_interrupted(session: AsyncSession, row: SalesHandoffModel, alert: Alert) -> None:
+    """После гибели задачи исход создания неизвестен. Повторять запрос нельзя."""
+    if row.kommo is not HandoffKommo.UNCONFIRMED or row.last_error != WRITE_STARTED:
+        return
+    row.last_error = f"Kommo: {INTERRUPTED}"
+    await alert(marked(f"{headline(row)}: {INTERRUPTED}", REFUSALS[HandoffKommo.UNCONFIRMED]))
+    # Повтор Telegram после сбоя не должен повторять уже выданную тревогу.
+    await session.commit()
 
 
 async def write(
@@ -89,13 +104,18 @@ async def write(
     row.attempts += 1
     try:
         if row.kommo_lead_id is None:
-            await _new_deal(kommo, row, card)
-            # Номер сделки — в базу до следующего запроса: потерять его значит
-            # на повторе завести вторую.
+            await _new_deal(session, kommo, row, card)
+            # Номер и прежнее рабочее состояние сохраняем вместе. При остановке
+            # на примечании следующая задача продолжит с уже известным номером.
+            row.kommo, row.last_error = before, None
             await session.commit()
         warning = await _note(kommo, row, card)
     except KommoError as exc:
         row.kommo, row.last_error = _refusal_state(exc), f"Kommo: {exc}"
+        if row.kommo is HandoffKommo.RETRY:
+            # Запрос можно повторить. Гибель задачи на тревоге или сообщении
+            # не должна оставлять в базе признак незавершённого создания сделки.
+            await session.commit()
         logger.warning(
             "продажи: Kommo не принял передачу лида",
             extra={"handoff_id": row.id, "kommo": row.kommo.value, "error": str(exc)},
@@ -114,13 +134,18 @@ async def write(
         )
 
 
-async def _new_deal(kommo: KommoClient, row: SalesHandoffModel, card: Card) -> None:
+async def _new_deal(
+    session: AsyncSession, kommo: KommoClient, row: SalesHandoffModel, card: Card
+) -> None:
     """Сделка с контактом и компанией — номер в строку передачи. Клиент, который везёт
     первое примечание в самой сделке, получает его в `NewLead.note`, и ответ отмечается
     записанным вместе с номером. Ответ потерян — поиск решает, повторять ли."""
     carried = kommo.can.note_in_lead and card.reply_id is not None
     lead = replace(card.new_lead, note=wording.note(card)) if carried else card.new_lead
-    known = await kommo.find_contact(card.email)
+    known = await kommo.find_contact(card.email) if kommo.can.search else None
+    # Поиск безопасно повторить. Создание сделки после потери процесса — уже нет.
+    row.kommo, row.last_error = HandoffKommo.UNCONFIRMED, WRITE_STARTED
+    await session.commit()
     try:
         row.kommo_lead_id = (await kommo.create_complex_lead(lead)).id
     except (KommoUnconfirmedError, KommoFormatError) as exc:
