@@ -221,6 +221,11 @@ def _monthly(found: Extracted, text: str, price: Decimal) -> bool:
     periods = {o.period for o in found.offers if o.price == price}
     if "month" in periods and any(o.period == "year" for o in found.offers):
         return True
+    return _monthly_in_text(text, price)
+
+
+def _monthly_in_text(text: str, price: Decimal) -> bool:
+    """При наличии обоих периодов проверяем срок рядом с выбранной ценой."""
     if not (_MONTH.search(text) and _YEAR.search(text)):
         return False
     for number in money._NUMBER.finditer(text):

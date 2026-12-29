@@ -16,6 +16,7 @@ ALARM_LIMITS = {
 LIMITS = {
     "backend/api/replies/lead_kommo_api.py": 5,
     "backend/features/replies/lead_auto.py": 5,
+    "backend/features/replies/price_purpose.py": 10,
     "backend/features/crawl/judge_normalize.py": 10,
     "backend/features/crawl/judge_pass.py": 12,
     "backend/features/runs/planning.py": 7,

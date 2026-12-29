@@ -138,6 +138,8 @@ async def _parse(
         ("Статья $100, ссылка $50,50", "50.50", (ARTICLE,), "ссылки"),
         ("$100 в месяц или $900 в год", "100", (MONTH, YEAR), "месяц"),
         ("100 в месяц или 900 в год", "100", (), "месяц"),
+        ("900 в год или 100 в месяц", "100", (), "месяц"),
+        ("100 или 900", "100", (MONTH, YEAR), "месяц"),
         ("Статья 100 €", "100", (), "валюта"),
         ("Article €100", "100", (), "валюта"),
         (f"{details.DONOR} 100 €\nother.example $100", "100", (), "валюта"),
@@ -308,6 +310,9 @@ async def test_conflicting_price_pair_waits_for_review(
         (f"{details.DONOR} $100\nother.example $150", None),
         (f"other.example €100\n{details.DONOR} $100", None),
         ("100 в год или 150 в месяц", None),
+        ("100", None),
+        ("Цена статьи 100 USD", None),
+        ("100 в месяц", None),
         ("Article $100. Link insertion $150.", None),
         ("Статья $100\n> Вопрос о цене 100 €", None),
     ],
@@ -425,6 +430,21 @@ async def test_incomplete_offers_keep_article_price(
     assert parsed.confidence == 0.95
     donor = await details._donor(session)
     assert donor.last_price == Decimal("50")
+    assert donor.last_price_reply_id == reply.id
+
+
+@pytest.mark.parametrize("text", ["900 в год", "100 в месяц или 900 в год"])
+async def test_yearly_price_still_reaches_donor(session: AsyncSession, text: str) -> None:
+    found = Extracted(
+        price_white=Decimal("900"), currency="USD", placement="sells", confidence=0.95
+    )
+    parsed, reply = await _parse(session, text, found)
+    assert parsed.stored_price
+    assert not parsed.needs_review
+    assert parsed.review_reason is None
+    assert parsed.confidence == reply.confidence == 0.95
+    donor = await details._donor(session)
+    assert donor.last_price == Decimal("900")
     assert donor.last_price_reply_id == reply.id
 
 
