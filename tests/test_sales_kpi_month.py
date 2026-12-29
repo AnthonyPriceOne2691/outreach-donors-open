@@ -30,6 +30,8 @@ def test_current_month_at_moscow_new_year() -> None:
     assert previous.stop == period.start == now
     assert not previous.incomplete
     assert period.incomplete
+    completed = kpi_export.select_samples([], period=previous)
+    assert "incomplete" not in json.loads(kpi_export.export_json(completed, previous))
     empty = kpi_export.select_samples([], period=period)
     report = json.loads(kpi_export.export_json(empty, period))
     assert report["incomplete"] is True

@@ -432,7 +432,7 @@ def export_json(samples: dict[Group, Sample], period: Period = DEFAULT_PERIOD) -
         }
         for group, sample in samples.items()
     ]
-    payload = {
+    payload: dict[str, object] = {
         "period": {"from": period.start.date().isoformat(), "to": period.last_day.isoformat()},
         "categories": categories,
     }
