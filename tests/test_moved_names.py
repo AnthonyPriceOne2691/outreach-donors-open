@@ -6,14 +6,17 @@ from datetime import UTC, datetime, timedelta
 from unittest.mock import AsyncMock, Mock
 
 import pytest
+from backend.config import outreach as cfg
 from backend.features.core import stages
 from backend.features.core.domain import Stage
 from backend.features.letters import followups, forecast, forecast_schedule
 from backend.features.letters.forecast_plan import Chains
+from backend.features.letters.transport import NullTransport
 from backend.features.ops import limit_mail, mail_caps
 from backend.features.outreach import followup_caps
 from sqlalchemy import false
 from sqlalchemy.ext.asyncio import AsyncSession
+from tests.test_followup_own_values import _policy, _sales_box
 from tests.test_followups import _chain_start
 from tests.test_followups_pace import DUE
 
@@ -33,6 +36,32 @@ async def test_policy_and_connection_are_read_at_call(
     assert found[Stage.SALES] is stages.CURRENT
     connected.return_value = False
     assert Stage.SALES not in await followups._followup_policies(session)
+
+
+@pytest.mark.usefixtures("filled_legal")
+async def test_forecast_and_send_read_the_same_policy(
+    session: AsyncSession, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(cfg, "FOLLOWUP_PER_SENDER_PER_DAY", 5)
+    monkeypatch.setattr(cfg, "FOLLOWUP_PER_SENDER_PER_HOUR", 10)
+    box, (pending,) = await _sales_box(session, 1)
+    assert pending.next_action_at is not None
+    assert pending.next_action_at <= DUE
+    _policy(monkeypatch, stages.MailPolicy(followup_per_sender_per_day=0, followup_gap_min=0))
+    policy = AsyncMock(wraps=stages.mail_policy)
+    monkeypatch.setattr(stages, "mail_policy", policy)
+
+    prediction = await forecast.forecast(session, Stage.SALES, days=2, back=0, now=DUE)
+    policy.assert_any_await(session, Stage.SALES, forecast.WHAT)
+    assert [day.followups for day in prediction.days] == [0, 0]
+    assert prediction.followup_at == {}
+
+    policy.reset_mock()
+    report = await followups.send_due(session, transport=NullTransport(), limit=1, now=DUE)
+    policy.assert_any_await(session, Stage.SALES, "Правила добивок")
+    assert (report.sent, report.postponed, dict(report.capped)) == (0, 1, {box: 1})
+    await session.refresh(pending)
+    assert pending.next_action_at == followup_caps.day_start(DUE) + timedelta(days=1)
 
 
 async def test_sales_registry_is_read_at_call(
