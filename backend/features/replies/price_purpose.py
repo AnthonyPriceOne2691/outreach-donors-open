@@ -41,14 +41,30 @@ def _host_key(host: str) -> str:
         return name
 
 
+def _price_first(line: str, sites: list[re.Match[str]]) -> bool:
+    """Определяем порядок колонок по краям строки, не захватывая соседний сайт."""
+    before = line[: sites[0].start()]
+    after = line[sites[-1].end() :]
+    if money.amounts_in(before) and not money.amounts_in(after):
+        return True
+    return bool(money.numbers_in(before)) and not money.numbers_in(after)
+
+
 def _priced_hosts(text: str) -> dict[str, list[str]]:
-    """Сохраняем цену вместе с валютой до следующего сайта в строке."""
+    """Цена с валютой может стоять перед доменом или после него в той же строке."""
     result: dict[str, list[str]] = {}
     for line in text.splitlines():
         sites = list(_HOST.finditer(line))
+        if not sites:
+            continue
+        price_first = _price_first(line, sites)
         for index, site in enumerate(sites):
-            end = sites[index + 1].start() if index + 1 < len(sites) else len(line)
-            fragment = line[site.end() : end]
+            if price_first:
+                start = sites[index - 1].end() if index else 0
+                fragment = line[start : site.start()]
+            else:
+                end = sites[index + 1].start() if index + 1 < len(sites) else len(line)
+                fragment = line[site.end() : end]
             if money.numbers_in(fragment):
                 result.setdefault(_host_key(site.group()), []).append(fragment)
     return result
