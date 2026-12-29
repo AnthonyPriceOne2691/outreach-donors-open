@@ -10,6 +10,7 @@ from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, replace
 from datetime import UTC, date, datetime, time, timedelta
 from heapq import heapify, heappop, heappush
+from importlib import import_module
 
 from backend.config import outreach as cfg
 from backend.features.core.domain import Stage
@@ -145,8 +146,7 @@ def for_stage(
 
     Ближайший срок ящика при этом всегда учитывает фактическую паузу.
     """
-    from backend.features.letters import forecast
-
+    forecast = import_module("backend.features.letters.forecast")
     scheduled, first = forecast._schedule(chains, now, days)
     if (
         stage is Stage.SALES

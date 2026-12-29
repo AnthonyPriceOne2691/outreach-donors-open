@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from collections.abc import Iterable
 from datetime import datetime, timedelta
+from importlib import import_module
 from typing import cast
 
 from sqlalchemy import ColumnElement, and_, func, or_, select
@@ -22,14 +23,12 @@ def chain_followup() -> ColumnElement[bool]:
 
 def in_hourly_lane() -> ColumnElement[bool]:
     """Общее условие для прохода добивок и перезапроса цены."""
-    from backend.features.outreach import followup_caps
-
+    followup_caps = import_module("backend.features.outreach.followup_caps")
     return or_(followup_caps.chain_followup(), MessageModel.step == RECHECK_STEP)
 
 
 def _recent(now: datetime) -> ColumnElement[bool]:
-    from backend.features.outreach import followup_caps
-
+    followup_caps = import_module("backend.features.outreach.followup_caps")
     return and_(followup_caps.in_hourly_lane(), MessageModel.sent_at >= now - followup_caps.HOUR)
 
 

@@ -7,6 +7,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from datetime import datetime
+from importlib import import_module
 
 from sqlalchemy import ColumnElement, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -17,6 +18,7 @@ from backend.features.core.models.outreach import CampaignModel, MessageModel
 from backend.features.letters import followup_refusal, thread_first
 from backend.features.letters.building import attempt_of
 from backend.features.outreach.repository import followup_pending
+
 
 class FollowupError(RuntimeError):
     """Добивку отправить нельзя, и причина названа."""
@@ -67,8 +69,7 @@ async def claim(
     awake: tuple[ColumnElement[bool], ...],
 ) -> Claimed | None:
     """Погасить ближайший доступный срок. При равенстве сроков первым идёт старшее письмо."""
-    from backend.features.letters import followups
-
+    followups = import_module("backend.features.letters.followups")
     pick = (
         select(MessageModel.id)
         .where(*followups._due(moment), take, *awake)
@@ -107,7 +108,7 @@ async def claim(
             "добивка уйдёт без заголовков цепочки",
             host,
         )
-    return followups.Claimed(
+    claimed: Claimed = followups.Claimed(
         previous_id=row[0],
         thread_id=row[1],
         campaign_id=row[2],
@@ -120,3 +121,4 @@ async def claim(
         attempt=attempt_of(row[8]),
         previous_key=row[8],
     )
+    return claimed

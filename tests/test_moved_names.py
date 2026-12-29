@@ -97,6 +97,18 @@ async def test_limit_reads_policy_and_old_cap_name(
     assert source == "OUTREACH_FOLLOWUP_PER_SENDER_PER_DAY"
 
 
+async def test_limit_reads_replaced_stages_module(
+    session: AsyncSession, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    bridge = Mock()
+    bridge.mail_policy = AsyncMock(side_effect=stages.SalesNotConnectedError("проверка"))
+    bridge.SalesNotConnectedError = stages.SalesNotConnectedError
+    monkeypatch.setattr(limit_mail, "stages", bridge)
+    result = await mail_caps.followup_daily(session, Stage.SALES)
+    bridge.mail_policy.assert_awaited_once_with(session, Stage.SALES, "Лимит добивок с ящика")
+    assert result == (None, mail_caps.UNAVAILABLE)
+
+
 async def test_limit_row_reads_old_daily_name(
     session: AsyncSession, monkeypatch: pytest.MonkeyPatch
 ) -> None:

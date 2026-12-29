@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import logging
+from importlib import import_module
 from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:
@@ -17,8 +18,7 @@ UNAVAILABLE = "политика этапа недоступна"
 
 async def followup_daily(session: AsyncSession, stage: Stage) -> tuple[int | None, str]:
     """Вернуть действующий предел и источник. При отказе предел остаётся неизвестным."""
-    from backend.features.ops import limit_mail
-
+    limit_mail = import_module("backend.features.ops.limit_mail")
     try:
         policy = await limit_mail.stages.mail_policy(session, stage, "Лимит добивок с ящика")
     except limit_mail.stages.SalesNotConnectedError:
@@ -36,4 +36,5 @@ async def followup_daily(session: AsyncSession, stage: Stage) -> tuple[int | Non
         if cap is None
         else "политика этапа MailPolicy.followup_per_sender_per_day"
     )
-    return limit_mail.followup_caps.daily_cap(cap), source
+    daily: int = limit_mail.followup_caps.daily_cap(cap)
+    return daily, source

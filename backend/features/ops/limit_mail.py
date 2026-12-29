@@ -27,7 +27,7 @@ from sqlalchemy import func, select
 
 from backend.config import outreach as cfg
 from backend.config import sales as sales_cfg
-from backend.features.core import stages as stages
+from backend.features.core import stages
 from backend.features.core.domain import Stage
 from backend.features.core.models.outreach import MessageModel, SenderModel, SendingDomainModel
 from backend.features.core.window import SendWindow
@@ -44,8 +44,9 @@ if TYPE_CHECKING:
 
     from backend.features.core.limit_rows import LimitRow
 
-SERVICE, UNIT = "Почта", "писем"
+__all__ = ["followup_caps", "rows", "stages"]
 
+SERVICE, UNIT = "Почта", "писем"
 _followup_daily = mail_caps.followup_daily
 COST_NOTE = "Платят тарифом почтовой платформы, а не за письмо"
 
