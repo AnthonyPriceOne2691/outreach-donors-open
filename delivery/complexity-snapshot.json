@@ -3977,9 +3977,9 @@
       "worst": "_schedule:262"
     },
     "backend/features/sales/resume_queue.py": {
-      "lines": 209,
+      "lines": 215,
       "complexity": 7,
-      "worst": "_group:138"
+      "worst": "_group:144"
     },
     "backend/features/sales/resume_reasons.py": {
       "lines": 246,

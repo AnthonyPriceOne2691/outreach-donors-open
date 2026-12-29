@@ -185,7 +185,10 @@ async def test_read_requires_sender_primary_key(
 ) -> None:
     message, _ = await queue._make(session, world, 21)
     await _copy(session, connection)
-    decisions, day, stuck = await resume_queue._read(NOW, None)
+    decisions, day = await resume_queue._read(NOW, None)
+    report_decisions, report_day, stuck = await resume_queue._read_report(NOW, None)
+    assert report_decisions == decisions
+    assert report_day == day
     assert stuck == []
     assert [(item.row.message_id, item.reason) for item in decisions] == [
         (message.id, Reason.READY),

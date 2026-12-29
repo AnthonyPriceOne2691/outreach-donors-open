@@ -98,7 +98,7 @@ async def _stuck(
     return [(number, since.astimezone(UTC).date()) for number, since in rows.tuples()]
 
 
-async def _read(
+async def _read_report(
     now: datetime, hypothesis: int | None
 ) -> tuple[list[Decision], resume_day.Day, list[tuple[int, date]]]:
     async with SessionFactory() as session, kpi_export.snapshot(session) as reader:
@@ -108,6 +108,12 @@ async def _read(
     if hypothesis is not None:
         decisions = [item for item in decisions if item.row.hypothesis_id == hypothesis]
     return decisions, day, stuck
+
+
+async def _read(now: datetime, hypothesis: int | None) -> tuple[list[Decision], resume_day.Day]:
+    """Сохраняем прежний результат для расчёта прогноза первого дня."""
+    decisions, day, _ = await _read_report(now, hypothesis)
+    return decisions, day
 
 
 def _cells(item: Decision) -> tuple[object, ...]:
@@ -187,7 +193,7 @@ def _screen(
 async def main(argv: Sequence[str] | None = None) -> int:
     args = _arguments(argv)
     try:
-        decisions, day, stuck = await _read(args.date, args.hypothesis)
+        decisions, day, stuck = await _read_report(args.date, args.hypothesis)
     except (SQLAlchemyError, RuntimeError, OSError, OverflowError, ValueError):
         print("Не удалось прочитать очередь или рассчитать первый день.", file=sys.stderr)
         return 1
