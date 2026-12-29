@@ -32,7 +32,7 @@ from collections.abc import Awaitable, Callable
 from datetime import UTC, datetime, timedelta
 from enum import StrEnum
 
-from sqlalchemy import func, or_, select, update
+from sqlalchemy import and_, func, or_, select, update
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -125,14 +125,22 @@ async def _previous_lead(
 async def _by_address(
     session: AsyncSession, domain_id: int, address: str, *, lock: bool
 ) -> LeadKommoModel | None:
-    """Первая передача этого адреса в пределах одного рекламодателя."""
+    """Передача исходного адреса или адреса взятого ответа той же переписки."""
     query = (
         select(LeadKommoModel)
         .join(ThreadModel, ThreadModel.id == LeadKommoModel.thread_id)
-        .join(ReplyModel, ReplyModel.id == LeadKommoModel.reply_id)
+        .join(ReplyModel, ReplyModel.thread_id == ThreadModel.id)
         .where(
             ThreadModel.domain_id == domain_id,
             func.lower(func.btrim(ReplyModel.from_email)) == address,
+            or_(
+                ReplyModel.id == LeadKommoModel.reply_id,
+                and_(
+                    ReplyModel.kind == ReplyKind.HUMAN,
+                    ReplyModel.reviewed_at.is_not(None),
+                    ReplyModel.decision.is_(None),
+                ),
+            ),
         )
         .order_by(LeadKommoModel.id)
         .limit(1)

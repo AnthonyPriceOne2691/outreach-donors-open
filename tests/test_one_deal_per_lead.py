@@ -184,6 +184,61 @@ async def _check_both_cards(stand: rollback._Case, second: int, author: str) -> 
             assert view.lead_kommo.kommo_lead_id == rollback.CREATED.id
 
 
+async def test_changed_mailbox_in_new_thread_keeps_first_deal(stand: rollback._Case) -> None:
+    """После смены адреса в первом диалоге новый диалог сохраняет исходную сделку."""
+    assert await _take(stand, stand.reply_id, FIRST) == FIRST
+    assert len(stand.queued) == 1
+    row_id = stand.queued[0]
+    assert (await jobs.run(row_id))["kommo_lead_id"] == rollback.CREATED.id
+    changed = await _another_reply(stand, new_thread=False)
+    assert await _take(stand, changed, SECOND) == SECOND
+    assert stand.queued == [row_id]
+    third = await _another_reply(replace(stand, reply_id=changed), new_thread=True)
+    async with stand.factory() as fresh:
+        replies = ReplyRepository(fresh)
+        original = await replies.reply(stand.reply_id)
+        other = await replies.reply(changed)
+        latest = await replies.reply(third)
+        assert original.thread_id == other.thread_id
+        assert latest.thread_id != other.thread_id
+        assert original.from_email and other.from_email and latest.from_email
+        assert original.from_email.lower() != other.from_email.lower()
+        assert latest.from_email.lower() == other.from_email.lower()
+        assert other.reviewed_by == SECOND
+    assert await _take(stand, third, SECOND) == SECOND
+    assert stand.queued == [row_id]
+    await _one_deal(stand, FIRST)
+    await _check_both_cards(stand, third, FIRST)
+
+
+async def test_waiting_mailbox_does_not_link_another_deal(stand: rollback._Case) -> None:
+    """Адрес ждущего ответа в первой переписке ещё не относится к её передаче."""
+    assert await _take(stand, stand.reply_id, FIRST) == FIRST
+    assert len(stand.queued) == 1
+    row_id = stand.queued[0]
+    assert (await jobs.run(row_id))["kommo_lead_id"] == rollback.CREATED.id
+    waiting = await _another_reply(stand, new_thread=False)
+    third = await _another_reply(replace(stand, reply_id=waiting), new_thread=True)
+    async with stand.factory() as session:
+        repository = ReplyRepository(session)
+        pending = await repository.reply(waiting)
+        assert pending.reviewed_at is None
+        reply = await repository.reply(third)
+        assert reply.thread_id is not None
+        assert reply.thread_id != pending.thread_id
+        assert pending.from_email and reply.from_email
+        assert pending.from_email.lower() == reply.from_email.lower()
+        await repository.take_lead(reply, by=SECOND, now=NOW)
+        await session.commit()
+    async with stand.factory() as fresh:
+        saved = await ReplyRepository(fresh).reply(third)
+        assert saved.thread_id is not None
+        view = await threads.one_thread(saved.thread_id, UserModel(email=SECOND), fresh)
+        assert view.lead_kommo is None
+    assert stand.queued == [row_id]
+    await _one_deal(stand, FIRST)
+
+
 async def test_blank_address_does_not_link_another_deal(stand: rollback._Case) -> None:
     """Пробельный адрес взятого ответа не связывает две переписки рекламодателя."""
     assert await _take(stand, stand.reply_id, FIRST) == FIRST
