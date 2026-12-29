@@ -3542,9 +3542,9 @@
       "worst": "_check_entries:65"
     },
     "backend/features/sales/earlier_replies.py": {
-      "lines": 60,
+      "lines": 88,
       "complexity": 4,
-      "worst": "settle_earlier:33"
+      "worst": "settle_earlier:65"
     },
     "backend/features/sales/elsewhere.py": {
       "lines": 82,
@@ -3562,9 +3562,9 @@
       "worst": "autosend_stop:25"
     },
     "backend/features/sales/funnel.py": {
-      "lines": 275,
+      "lines": 284,
       "complexity": 5,
-      "worst": "counts:196"
+      "worst": "counts:205"
     },
     "backend/features/sales/geo.py": {
       "lines": 396,
@@ -3577,9 +3577,9 @@
       "worst": "lead_of:191"
     },
     "backend/features/sales/handoff_card.py": {
-      "lines": 195,
+      "lines": 199,
       "complexity": 10,
-      "worst": "told:154"
+      "worst": "told:156"
     },
     "backend/features/sales/handoff_console.py": {
       "lines": 278,
@@ -3592,9 +3592,9 @@
       "worst": "_queue_again:207"
     },
     "backend/features/sales/handoff_kommo.py": {
-      "lines": 238,
+      "lines": 262,
       "complexity": 10,
-      "worst": "write:90"
+      "worst": "write:111"
     },
     "backend/features/sales/handoff_manual.py": {
       "lines": 265,
@@ -3602,14 +3602,14 @@
       "worst": "_ready:121"
     },
     "backend/features/sales/handoff_telegram.py": {
-      "lines": 253,
+      "lines": 257,
       "complexity": 8,
       "worst": "step:90"
     },
     "backend/features/sales/handoff_text.py": {
-      "lines": 217,
+      "lines": 235,
       "complexity": 8,
-      "worst": "note:179"
+      "worst": "note:197"
     },
     "backend/features/sales/hold_words.py": {
       "lines": 92,
@@ -3752,9 +3752,9 @@
       "worst": "check:313"
     },
     "backend/features/sales/mailing.py": {
-      "lines": 302,
+      "lines": 298,
       "complexity": 7,
-      "worst": "board:173"
+      "worst": "board:170"
     },
     "backend/features/sales/models.py": {
       "lines": 500,
@@ -3912,9 +3912,9 @@
       "worst": "refer:96"
     },
     "backend/features/sales/replies.py": {
-      "lines": 495,
-      "complexity": 8,
-      "worst": "handle:197"
+      "lines": 494,
+      "complexity": 7,
+      "worst": "_ask:477"
     },
     "backend/features/sales/reply_handoff.py": {
       "lines": 196,
@@ -4262,9 +4262,9 @@
       "worst": "—"
     },
     "backend/features/sales/weekly_text.py": {
-      "lines": 434,
+      "lines": 440,
       "complexity": 8,
-      "worst": "_problems:254"
+      "worst": "_problems:260"
     },
     "backend/features/sales/zone_country.py": {
       "lines": 70,
