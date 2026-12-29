@@ -77,13 +77,27 @@ def without_links(text: str) -> str:
 
 
 def normalized(link: str) -> str:
-    """Ссылка для сравнения: без схемы, `www.`, косой черты в конце и регистра;
-    Telegram — одним видом (`@имя` ≡ `t.me/имя`)."""
-    value = link.strip().lower().rstrip("/")
-    value = re.sub(r"^https?://", "", value)
-    value = re.sub(r"^www\.", "", value)
-    value = re.sub(r"^telegram\.me/", "t.me/", value)
-    return f"t.me/{value[1:]}" if value.startswith("@") else value
+    """Сравниваем домен без регистра, сохраняя регистр пути, параметров и фрагмента.
+    Схему, `www.` и конечную косую черту убираем. Telegram приводим к `t.me/имя`."""
+    value = link.strip().rstrip("/")
+    value = re.sub(r"^https?://", "", value, flags=re.IGNORECASE)
+    value = re.sub(r"^www\.", "", value, flags=re.IGNORECASE)
+    if value.startswith("@"):
+        return f"t.me/{value[1:]}"
+    host, *suffix = re.split(r"([/?#])", value, maxsplit=1)
+    host = host.lower()
+    if host == "telegram.me" and suffix and suffix[0] == "/":
+        host = "t.me"
+    return host + "".join(suffix)
+
+
+def has_cyrillic(text: str) -> bool:
+    """Есть ли кириллические буквы в тексте вне ссылок и адресов."""
+    return any(
+        unicodedata.name(char, "").startswith("CYRILLIC ")
+        for char in without_links(text)
+        if char.isalpha()
+    )
 
 
 def language_of(text: str) -> str | None:

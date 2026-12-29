@@ -19,7 +19,8 @@
 **Выборка без эмбеддингов** — база из десятков записей. Виды — каждому письму
 (`always`), обещанные и под ход; запись — на языке письма, а нет записей вида на
 нём — на любом (писатель переведёт); виды из `by_tags` сужаются до тегов письма,
-если теги названы и нашлись. Записей и знаков — с потолком: бриф не документ.
+если теги названы и нашлись. Для цен при заданных тегах совпадение обязательно:
+цену другой услуги брать нельзя. Записей и знаков — с потолком: бриф не документ.
 """
 
 from __future__ import annotations
@@ -128,6 +129,10 @@ def _of_kind(
     entries: Sequence[Fact], kind: KbKind, *, language: str, tags: Sequence[str], narrow: bool
 ) -> list[Fact]:
     found = [entry for entry in entries if entry.kind is kind]
+    if kind is KbKind.PRICE_POLICY and tags:
+        # Сначала выбираем услугу. Цены на другом языке допустимы только для неё.
+        wanted = set(tags)
+        found = [entry for entry in found if not wanted.isdisjoint(entry.tags)]
     found = [entry for entry in found if speaks(entry, language)] or found
     if narrow and tags:
         found = [entry for entry in found if set(entry.tags) & set(tags)] or found
