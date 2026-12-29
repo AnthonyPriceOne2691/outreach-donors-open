@@ -421,9 +421,21 @@ def _compare_csv(path: Path, report: str) -> None:
             days,
             action,
         ]
-    content = path.read_text(encoding="utf-8")
+    _assert_csv_privacy(path.read_text(encoding="utf-8"))
+
+
+def _assert_csv_privacy(content: str) -> None:
+    folded = content.casefold()
     for hidden in ("@", "Synthetic reply", "failure", "previous-notification", "прочит"):
-        assert hidden not in content.lower()
+        assert hidden.casefold() not in folded, f"В CSV попал маркер {hidden}"
+
+
+@pytest.mark.parametrize("reply", ["Synthetic reply", "synthetic reply", "SYNTHETIC REPLY"])
+def test_csv_privacy_rejects_reply_in_any_case(reply: str) -> None:
+    """Проверка должна обнаруживать текст ответа при любом регистре контрольной фразы."""
+    content = f"{HEADER}\n1,2,3,4,дошло,дошло,нет,0,{reply} body\n"
+    with pytest.raises(AssertionError, match="В CSV попал маркер Synthetic reply"):
+        _assert_csv_privacy(content)
 
 
 async def test_csv_matches_review_and_repeats_without_writes(
