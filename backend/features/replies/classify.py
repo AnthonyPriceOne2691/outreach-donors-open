@@ -25,7 +25,7 @@ from collections.abc import Callable
 from dataclasses import dataclass
 
 from backend.features.core.domain import ReplyKind
-from backend.features.replies import phrases, robots, ticket_phrases
+from backend.features.replies import bounce_context, phrases, robots, ticket_phrases
 from backend.features.replies.inbound import Incoming
 from backend.features.replies.money import amounts_in
 from backend.features.replies.quoting import written_by_hand
@@ -147,6 +147,14 @@ def _bounce_by_headers(incoming: Incoming, _body: str) -> bool:
     )
 
 
+def _bounce_by_subject(incoming: Incoming, _body: str) -> bool:
+    """Тема переписки может повторять тему уведомления почты."""
+    subject = _subject(incoming)
+    return bool(phrases.BOUNCE_SUBJECT_RE.search(subject)) and (
+        _from_mail_system(incoming) or bounce_context.notification_subject(subject)
+    )
+
+
 def _bounce_by_text(incoming: Incoming, body: str) -> bool:
     return _from_mail_system(incoming) and bool(phrases.BOUNCE_TEXT_RE.search(body))
 
@@ -164,24 +172,14 @@ def _looks_automatic(incoming: Incoming) -> bool:
     return _signed_by_machine(incoming) or _robot_sender(incoming) or _auto_subject(incoming)
 
 
-def _unread_here(incoming: Incoming, body: str) -> bool:
-    """«Ящик не читается» — но не от робота noreply: он говорит о себе,
-    а адрес, которому мы писали, жив — по нему уже завели заявку."""
-    return not robots.no_reply(incoming.from_email) and bool(phrases.NOT_READ_RE.search(body))
-
-
 def _dead_mailbox(incoming: Incoming, body: str) -> bool:
-    """Автоответ «ящик больше не читается», «человек ушёл».
+    """Автомат сообщает о закрытии ящика или уходе сотрудника.
 
-    Вид — отказ доставки, потому что нужны его последствия: адрес негоден,
-    и открывается следующий адрес донора. Как автоответ такое письмо
-    оставляло добивки мёртвому ящику, а другие адреса донора
-    не пробовались никогда. Живой ответ сюда не попадает: «больше
-    не активна» в нём — про страницу, поэтому смотрим только письма
-    автомата.
+    Неактивность страницы не меняет состояние почтового адреса.
+    Уведомление noreply о непрочитанных письмах относится к самому роботу.
     """
-    return _looks_automatic(incoming) and (
-        bool(phrases.NO_LONGER_RE.search(body)) or _unread_here(incoming, body)
+    return _looks_automatic(incoming) and bounce_context.dead_mailbox(
+        body, no_reply=robots.no_reply(incoming.from_email)
     )
 
 
@@ -431,11 +429,7 @@ def _robot_without_file(incoming: Incoming, _body: str) -> bool:
 #: Адрес робота — последним: всё, что он мог бы перебить, уже решено выше.
 RULES: tuple[tuple[str, ReplyKind, _Check], ...] = (
     ("отказ доставки по заголовкам", ReplyKind.BOUNCE, _bounce_by_headers),
-    (
-        "отказ доставки по теме",
-        ReplyKind.BOUNCE,
-        lambda inc, _: bool(phrases.BOUNCE_SUBJECT_RE.search(_subject(inc))),
-    ),
+    ("отказ доставки по теме", ReplyKind.BOUNCE, _bounce_by_subject),
     ("отказ доставки по тексту письма почты", ReplyKind.BOUNCE, _bounce_by_text),
     (DEAD_MAILBOX, ReplyKind.BOUNCE, _dead_mailbox),
     ("сумма в тексте важнее фразы", ReplyKind.HUMAN, _sum_outweighs_phrase),
