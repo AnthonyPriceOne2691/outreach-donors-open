@@ -215,7 +215,11 @@ def _excluded(case: Case) -> bool:
 
 
 def _only_elsewhere(case: Case) -> bool:
-    return bool(case.known.only) and not (case.places & case.segment) and not case.market
+    """Прямое ограничение места работы сильнее подсказки доменной зоны.
+
+    Совпадение со страной сегмента учитываем по тексту сайта, включая страну бизнеса.
+    """
+    return bool(case.known.only) and not (case.places & case.segment)
 
 
 def _local_elsewhere(case: Case) -> bool:
