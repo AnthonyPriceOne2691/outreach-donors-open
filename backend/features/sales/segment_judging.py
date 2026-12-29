@@ -84,6 +84,7 @@ from backend.features.sales.segment_models import (
 from backend.features.sales.segment_scope import Scope
 from backend.features.sales.segment_window import (
     NO_CREDITS,
+    SPLIT_TOKENS,
     Ask,
     JudgeTally,
     Landing,
@@ -105,6 +106,7 @@ __all__ = [
     "PassTally",
     "Waiting",
     "cut",
+    "judge_report",
     "judge_run",
     "policy_of_run",
     "read_scope",
@@ -118,6 +120,19 @@ STOPLIST_OWN = "домен в стоп-листе продаж — отсечё�
 STOPLIST_SHARED = "домен в общем стоп-листе — отсечён до судьи, адрес не ищем"
 
 Candidate = SalesSegmentCandidateModel
+
+#: Накопительные числа обычного прогона. У пересуда свой набор и свой отчёт.
+_SUMMED = (
+    "judged",
+    "from_cache",
+    "by_rule",
+    "would_cut",
+    "cut_off",
+    "tokens",
+    *SPLIT_TOKENS,
+    "quote_retried",
+    "quote_retry_held",
+)
 
 
 @dataclass(slots=True)
@@ -144,6 +159,13 @@ class PassTally(JudgeTally):
         }
 
 
+def judge_report(before: dict[str, Any] | None, tally: JudgeTally) -> dict[str, Any]:
+    """Счёт всех проходов от снимка на входе, причина остановки — текущего прохода."""
+    now = tally.as_dict()
+    earlier = before or {}
+    return {**now, **{key: int(earlier.get(key, 0)) + int(now.get(key, 0)) for key in _SUMMED}}
+
+
 def waiting_judge() -> ColumnElement[bool]:
     """Кого судить: не судили — или модель не ответила, а человек ещё не решил."""
     return or_(
@@ -157,6 +179,15 @@ class Waiting:
     """Полосы прохода прогона: ложатся, пока кандидат ждёт судью (`waiting_judge`)."""
 
     taken: list[tuple[Site, Landing]] = field(default_factory=list)
+    run: SalesSegmentRunModel | None = None
+    tally: PassTally = field(default_factory=PassTally)
+    before: dict[str, Any] = field(default_factory=dict)
+
+    def checkpoint(self) -> None:
+        """Каждый раз прибавляем весь текущий проход к одному снимку прежних проходов."""
+        if self.run is not None:
+            judge = judge_report(self.before, self.tally)
+            self.run.report = {**(self.run.report or {}), "judge": judge}
 
     def take(self, site: Site, found: Landing) -> None:
         self.taken.append((site, found))
@@ -165,6 +196,7 @@ class Waiting:
         for site, found in self.taken:
             await land(session, site.candidate_id, found, moment, guard=waiting_judge())
         self.taken.clear()
+        self.checkpoint()
 
 
 async def _pending(session: AsyncSession, run_id: int) -> list[Site]:
@@ -243,6 +275,8 @@ async def read_scope(
     segment: str,
     tally: JudgeTally,
     moment: datetime,
+    *,
+    sink: Waiting | None = None,
 ) -> Scope | None:
     """Разбор описания прогона (`segment_scope`): того же описания — из отчёта прогона, без модели;
     иначе вызов модели под потолком продаж — итог или сбой словами ложится в отчёт, токены — в счёт
@@ -269,6 +303,10 @@ async def read_scope(
         tally.stopped = NO_CREDITS
         return None
     entry = segment_scope.entry(digest, found, asked.tokens)
+    if sink is not None:
+        # Запишем счёт до SQL-обновления ключа разбора в той же транзакции.
+        sink.checkpoint()
+        await session.flush()
     await segment_scope.write(session, run, entry)
     return found if isinstance(found, Scope) else None
 
@@ -297,9 +335,13 @@ async def judge_run(
     asked = None if mode is JudgeMode.OFF else client
     scope, policy = None, CountryPolicy()
     run = await session.get(SalesSegmentRunModel, run_id)
+    report = (run.report or {}) if run is not None else {}
+    sink = Waiting(run=run, tally=tally, before=dict(report.get("judge") or {}))
     if waiting and asked is not None and run is not None:
-        scope = await read_scope(session, run, asked, segment, tally, moment)
+        scope = await read_scope(session, run, asked, segment, tally, moment, sink=sink)
         policy = await policy_of_run(session, run)
     ask = Ask(segment, mode, asked, home, moment, letters=letters, scope=scope, policy=policy)
-    await judge_sites(session, waiting, ask, Waiting(), tally)
+    await judge_sites(session, waiting, ask, sink, tally)
+    # Пустой проход и остановка после последней партии тоже обновляют итог.
+    sink.checkpoint()
     return tally

@@ -119,7 +119,8 @@ function Connection({ view }: { view: SalesQueueView }) {
           продажи подключены
         </Badge>
         <Text size="sm" c="dimmed" className="queueConnected">
-          Учётка почты, отписка и «Отправитель» на месте — письма соберутся и уйдут.
+          Учётка почты, отписка и «Отправитель» на месте. Письмо со старой ценой ждёт повторной
+          сборки, с непроверенным адресом — проверки адреса.
         </Text>
       </Group>
     );
@@ -147,7 +148,7 @@ function Connection({ view }: { view: SalesQueueView }) {
 /** Цепочка языка одной строкой: полна ли и чья — словами сервера. */
 function chainLine(state: ChainState): string {
   const whose = state.source === 'own' ? 'своя цепочка гипотезы' : 'общая цепочка';
-  if (state.missing.length === 0) return `${whose} полна — лиды на этом языке получат письма.`;
+  if (state.missing.length === 0) return `${whose} полна — все шаблоны на этом языке есть.`;
   return `${whose}: нет ${state.missing.join(', ')} — лиды на этом языке ждут.`;
 }
 

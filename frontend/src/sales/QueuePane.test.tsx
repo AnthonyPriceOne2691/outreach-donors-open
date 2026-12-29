@@ -252,11 +252,38 @@ describe('очередь писем продаж', () => {
       ),
     ).toBeInTheDocument();
     expect(
-      screen.getByText('своя цепочка гипотезы полна — лиды на этом языке получат письма.'),
+      screen.getByText('своя цепочка гипотезы полна — все шаблоны на этом языке есть.'),
     ).toBeInTheDocument();
+    expect(screen.queryByText(/лиды на этом языке получат письма/)).toBeNull();
     expect(screen.getByRole('button', { name: 'Собрать очередь' })).toBeEnabled();
     // Пачка берёт очередь этапа целиком: число — письма всех гипотез, а не этой.
     expect(screen.getByRole('button', { name: 'Отправить очередь · 7' })).toBeEnabled();
+  });
+
+  it('подключение и полная цепочка не обещают отправку до обновления цены и проверки адреса', async () => {
+    const reason = 'Старая цена — нужна повторная сборка. Адрес лида ждёт проверки.';
+    await openQueue(
+      {
+        [FORECAST_ROUTE]: {
+          body: {
+            ...FORECAST,
+            queue_eta: { day: null, sending_days: null, hours: null, words: reason },
+          },
+        },
+      },
+      {
+        ...READY,
+        autosend: { enabled: true, line: reason, short: reason },
+        batch_off: BATCH_OFF,
+      },
+    );
+
+    expect(screen.getByText(reason)).toBeVisible();
+    const connection = screen.getByText(/^Учётка почты/);
+    expect(connection).toHaveTextContent('Письмо со старой ценой ждёт повторной сборки');
+    expect(connection).toHaveTextContent('с непроверенным адресом — проверки адреса');
+    expect(screen.queryByText(/письма соберутся и уйдут|получат письма/)).toBeNull();
+    expect(connection).not.toHaveTextContent(/\d{2}\.\d{2}/);
   });
 
   it('автоотправка и автосборка выключены — коротко словами сервера, с настройкой — в «i»', async () => {
