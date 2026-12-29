@@ -165,6 +165,23 @@ def test_short_service_does_not_confirm_country_of_another_service(tag: str) -> 
         assert selected == [service]
 
 
+@pytest.mark.parametrize("tag", ["it", "ai"])
+def test_local_country_tag_cannot_replace_requested_service(tag: str) -> None:
+    service = kb.Fact(6, PRICE, "ru", tag.upper(), "€850", (tag,))
+    local_audit = kb.Fact(7, PRICE, "ru", "Аудит", "€450", (tag,))
+    situation = Situation(Label.ASKS_PRICE, tags=(tag,))
+    move = moves.table().move(situation.label)
+    for entries in ([service, local_audit], [local_audit, service]):
+        selected = facts.chosen(
+            entries,
+            move=move,
+            situation=situation,
+            language="ru",
+            country=tag,
+        )
+        assert selected == [service]
+
+
 def test_country_precedes_language_and_recognizes_titles() -> None:
     local = replace(DE, language="en", tags=("аудит",))
     foreign = replace(US, tags=("аудит",))

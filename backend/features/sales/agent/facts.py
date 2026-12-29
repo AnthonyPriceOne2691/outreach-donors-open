@@ -142,20 +142,22 @@ def _countries(values: Sequence[str]) -> set[str]:
     return {code for value in values if (code := _country_tag(value)) is not None}
 
 
+_GENERAL_PRICE_TITLES = frozenset({"общий тариф", "general rate"})
+
+
 def _service_tags(entry: Fact) -> set[str]:
-    """Короткая метка услуги может совпадать с кодом страны, например IT или AI."""
+    """Код страны сам по себе не подтверждает услугу с другим названием."""
     name = entry.title.partition(",")[0].strip().lower()
-    services = {tag for tag in entry.tags if _country_tag(tag) is None or tag == name}
-    if not services and len(entry.tags) == 1:
+    if name in _GENERAL_PRICE_TITLES and len(entry.tags) == 1:
         return set(entry.tags)
-    return services
+    return {tag for tag in entry.tags if _country_tag(tag) is None or tag == name}
 
 
 def _price_countries(entry: Fact, confirmed: set[str]) -> set[str]:
     """Название другой услуги не превращает страну этой записи в услугу."""
     name = entry.title.partition(",")[0].strip().lower()
     services = {name}
-    if name in {"общий тариф", "general rate"}:
+    if name in _GENERAL_PRICE_TITLES:
         services.update(confirmed)
     geographic = [tag for tag in entry.tags if tag not in services]
     return _countries((*geographic, *entry.title.split(",")[1:]))
