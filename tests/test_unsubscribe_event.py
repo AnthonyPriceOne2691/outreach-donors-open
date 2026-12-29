@@ -25,7 +25,10 @@ async def _queued(session: AsyncSession, host: str, stage: Stage) -> MessageMode
     session.add(campaign)
     await session.flush()
     contact_id = await session.scalar(
-        select(ContactModel.id).where(ContactModel.domain_id == domain.id, ContactModel.email == EMAIL)
+        select(ContactModel.id).where(
+            ContactModel.domain_id == domain.id,
+            ContactModel.email == EMAIL,
+        )
     )
     assert contact_id is not None
     letter = MessageModel(
@@ -63,7 +66,8 @@ async def _sent(session: AsyncSession, queued: MessageModel) -> MessageModel:
 
 @pytest.mark.parametrize("kind", ["unsubscribe", "group_unsubscribe"])
 async def test_unsubscribe_stops_one_address_on_two_sites(
-    session: AsyncSession, kind: str
+    session: AsyncSession,
+    kind: str,
 ) -> None:
     first = await _queued(session, "first.example.test", Stage.DONORS)
     second = await _queued(session, "second.example.test", Stage.ADVERTISERS)
