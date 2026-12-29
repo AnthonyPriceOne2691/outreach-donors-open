@@ -60,6 +60,7 @@ from backend.features.replies.extract import ExtractClient, Extracted
 from backend.features.replies.inbound import Incoming
 from backend.features.replies.parse_claim import claim_parse
 from backend.features.replies.parse_input import parse_input
+from backend.features.replies.price_purpose import check_purpose
 from backend.features.replies.repository import Addressee, ReplyRepository
 from backend.features.replies.unbound import intake_words
 from backend.shared import llm_spend
@@ -374,6 +375,7 @@ class Parser:
         skipped = await self._not_for_model(reply)
         if skipped is not None:
             return replace(skipped, tokens_spent=found.tokens_spent)
+        found = await check_purpose(self._session, reply, incoming, found)
         _write_back(reply, found)
 
         consequences = outcome.decide(reply.kind, found)
