@@ -73,6 +73,20 @@ def test_single_country_tag_without_letter_tags() -> None:
     assert _prices([foreign, general, local], ()) == [foreign, general, local]
 
 
+@pytest.mark.parametrize("tag", ["us", "сша", "usa", "fr", "франция"])
+def test_single_foreign_country_tag_cannot_confirm_itself(tag: str) -> None:
+    foreign = replace(US, title="Аудит", tags=(tag,))
+    situation = Situation(Label.ASKS_PRICE, tags=(tag,))
+    selected = facts.chosen(
+        [foreign],
+        move=moves.table().move(situation.label),
+        situation=situation,
+        language="ru",
+        country="de",
+    )
+    assert selected == []
+
+
 def test_numeric_service_tag_is_not_a_country() -> None:
     general = replace(GENERAL, title="Аудит, B2B", tags=("b2b",))
     foreign = replace(US, tags=("b2b", "us"))
