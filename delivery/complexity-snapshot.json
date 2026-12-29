@@ -2981,6 +2981,11 @@
       "complexity": 5,
       "worst": "thread_ids:124"
     },
+    "backend/features/replies/bounce_context.py": {
+      "lines": 61,
+      "complexity": 6,
+      "worst": "dead_mailbox:55"
+    },
     "backend/features/replies/by_sender.py": {
       "lines": 195,
       "complexity": 8,
@@ -2997,9 +3002,9 @@
       "worst": "decode:92"
     },
     "backend/features/replies/classify.py": {
-      "lines": 491,
+      "lines": 477,
       "complexity": 6,
-      "worst": "_service_promise:295"
+      "worst": "_service_promise:285"
     },
     "backend/features/replies/confirmation.py": {
       "lines": 122,
@@ -3170,6 +3175,11 @@
       "lines": 257,
       "complexity": 6,
       "worst": "explain:219"
+    },
+    "backend/features/replies/unsubscribe_request.py": {
+      "lines": 90,
+      "complexity": 7,
+      "worst": "_direct_request:53"
     },
     "backend/features/review/__init__.py": {
       "lines": 2,
