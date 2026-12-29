@@ -11,6 +11,8 @@
 
 from __future__ import annotations
 
+import runpy
+import sys
 from collections import Counter
 from datetime import UTC, datetime, timedelta
 
@@ -26,8 +28,14 @@ from backend.features.sales.models import (
     SalesLeadModel,
     SalesThreadModel,
 )
+from backend.shared.database import base
 from sqlalchemy import event, select
-from sqlalchemy.ext.asyncio import AsyncConnection, AsyncSession
+from sqlalchemy.ext.asyncio import (
+    AsyncConnection,
+    AsyncSession,
+    async_sessionmaker,
+    create_async_engine,
+)
 from tests import test_sales_send_world as w
 
 WEEK = datetime(2026, 12, 28, tzinfo=UTC)
@@ -289,3 +297,57 @@ async def test_command_uses_fresh_read_only_snapshot(
         assert await handoff_review.command(reader, now=NOW) == 0
         assert capsys.readouterr().out == first
         assert not reader.in_transaction()
+
+
+@pytest.mark.parametrize("fail_read", [False, True], ids=["success", "read-error"])
+def test_handoff_review_module_entrypoint(
+    session: AsyncSession,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    fail_read: bool,
+) -> None:
+    """Запуск как python -m с отдельным пулом тестовой базы для своего цикла asyncio."""
+    bind = session.bind
+    assert bind is not None
+    test_engine = bind.engine if isinstance(bind, AsyncConnection) else bind
+    engine = create_async_engine(test_engine.url, echo=True)
+    events: list[str] = []
+
+    class Reader(AsyncSession):
+        async def rollback(self) -> None:
+            await super().rollback()
+            events.append("rollback")
+
+        async def close(self) -> None:
+            await super().close()
+            events.append("close")
+
+    @event.listens_for(engine.sync_engine, "engine_disposed")
+    def disposed(_engine: object) -> None:
+        events.append("dispose")
+
+    @event.listens_for(engine.sync_engine, "before_cursor_execute")
+    def before_query(_conn: object, _cursor: object, sql: str, *_args: object) -> None:
+        assert engine.echo is False
+        if fail_read and sql.lstrip().upper().startswith("SELECT"):
+            raise RuntimeError("synthetic read failure")
+
+    factory = async_sessionmaker(bind=engine, class_=Reader)
+    monkeypatch.setattr(base, "SessionFactory", factory)
+    monkeypatch.setattr(base, "engine", engine)
+    # Модуль уже импортирован для остальных тестов. Запускаем его заново как __main__.
+    monkeypatch.delitem(sys.modules, handoff_review.__name__)
+    if fail_read:
+        with pytest.raises(RuntimeError, match="synthetic read failure"):
+            runpy.run_module(handoff_review.__name__, run_name="__main__", alter_sys=True)
+        assert capsys.readouterr().out == ""
+    else:
+        with pytest.raises(SystemExit) as stopped:
+            runpy.run_module(handoff_review.__name__, run_name="__main__", alter_sys=True)
+        assert stopped.value.code == 0
+        output = capsys.readouterr().out
+        assert "Telegram принял сообщение" in output
+        assert output.endswith("Всего лидов — 0\n")
+        assert "SELECT" not in output
+    assert engine.echo is False
+    assert events == ["rollback", "close", "dispose"]
