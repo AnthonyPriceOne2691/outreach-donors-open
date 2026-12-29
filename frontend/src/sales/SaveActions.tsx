@@ -10,15 +10,16 @@ interface Props {
   ready: boolean;
   /** Сохранение ждёт сервера. */
   busy: boolean;
+  cancelDisabled?: boolean;
   onCancel: () => void;
   /** Подпись кнопки записи: «Сохранить», у новой записи — «Завести». */
   label?: string;
 }
 
-export function SaveActions({ ready, busy, onCancel, label = 'Сохранить' }: Props) {
+export function SaveActions({ ready, busy, cancelDisabled, onCancel, label = 'Сохранить' }: Props) {
   return (
     <Group justify="flex-end" mt="sm">
-      <Button variant="subtle" className="press" onClick={onCancel}>
+      <Button variant="subtle" className="press" disabled={cancelDisabled} onClick={onCancel}>
         Отмена
       </Button>
       <Button type="submit" className="press" disabled={!ready} loading={busy}>
