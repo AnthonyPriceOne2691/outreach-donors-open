@@ -16,7 +16,13 @@ interface Props {
   label?: string;
 }
 
-export function SaveActions({ ready, busy, cancelDisabled, onCancel, label = 'Сохранить' }: Props) {
+export function SaveActions({
+  ready,
+  busy,
+  cancelDisabled = false,
+  onCancel,
+  label = 'Сохранить',
+}: Props) {
   return (
     <Group justify="flex-end" mt="sm">
       <Button variant="subtle" className="press" disabled={cancelDisabled} onClick={onCancel}>

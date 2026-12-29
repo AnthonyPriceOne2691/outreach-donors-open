@@ -19,6 +19,7 @@ import type { HypothesisCard } from '../api/salesTypes';
 import { ADMIN, TOKEN_KEY } from '../test/fixtures';
 import { renderWith } from '../test/render';
 import { serve } from '../test/server';
+import type { HypothesisEdited } from './hypothesisData';
 import { NO_PLANS } from './planFixtures';
 import type { Answer, Call, Recorded } from '../test/server';
 
@@ -63,7 +64,13 @@ function remembering(start: HypothesisCard[]): Record<string, Route> {
       if (body.name !== undefined) row.name = body.name.split(/\s+/).filter(Boolean).join(' ');
       if (body.description !== undefined) row.description = body.description.trim() || null;
       return {
-        body: { hypothesis_id: row.id, name: row.name, description: row.description },
+        body: {
+          hypothesis_id: row.id,
+          name: row.name,
+          description: row.description,
+          other_countries: 'review',
+          excluded_countries: [],
+        } satisfies HypothesisEdited,
       };
     };
   }
