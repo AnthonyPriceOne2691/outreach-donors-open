@@ -32,6 +32,7 @@ import { refusalOf } from '../api/client';
 import { queueEta, stopAutosend } from '../api/letters';
 import type { LetterAudience } from '../api/letters';
 import type { Stage } from '../api/stages';
+import type { UnknownLettersView } from '../api/unknownOutcome';
 import { formatDateTime, formatNumber, plural } from '../format';
 import { viewerClockWords } from './viewerClock';
 
@@ -119,6 +120,56 @@ function EtaLine({ stage, held }: { stage: Stage; held: boolean }) {
   );
 }
 
+/** Блок UnknownOutcome сам загружает список и обновляет его раз в минуту.
+ *  Наблюдаем за тем же кэшем без дополнительного запроса. Решение доступно,
+ *  только когда в списке этой вкладки появилось именно задержавшее проход письмо. */
+function OutcomeHint({
+  stage,
+  audience,
+  state,
+  canSend,
+}: {
+  stage: Stage;
+  audience: LetterAudience;
+  state: string | null;
+  canSend: boolean;
+}) {
+  const id = state?.match(/письм(?:а|е) №(\d+)/i)?.[1];
+  const unknown = useQuery<UnknownLettersView>({
+    queryKey: ['letters', 'unknown', stage, audience],
+    enabled: false,
+  });
+  const listed =
+    id !== undefined &&
+    !unknown.isError &&
+    unknown.data?.letters.some((letter) => String(letter.id) === id);
+
+  if (!canSend) {
+    return (
+      <Text size="sm" fw={500}>
+        Дождитесь сообщения платформы. Если исход останется неизвестным, решение по журналу
+        платформы примет сотрудник с правом на отправку. Пока исход не установлен, не отправляйте
+        письмо повторно.
+      </Text>
+    );
+  }
+  if (!listed) {
+    return (
+      <Text size="sm" fw={500}>
+        Дождитесь сообщения платформы или появления этого письма в блоке «Исход неизвестен».
+        Пока исход не установлен, не отправляйте письмо повторно.
+      </Text>
+    );
+  }
+  return (
+    <Text size="sm" fw={500}>
+      Проверьте журнал платформы по адресу и времени. В блоке «Исход неизвестен» выберите
+      «Ушло», если письмо найдено, или «Вернуть в очередь», только если его нет в журнале.
+      Пока исход не установлен, не отправляйте письмо повторно.
+    </Text>
+  );
+}
+
 export function QueueAutosendLine({
   stage,
   audience = 'links',
@@ -162,11 +213,12 @@ export function QueueAutosendLine({
       </Group>
       {passed === null ? null : <Text size="sm">{passed}</Text>}
       {held ? (
-        <Text size="sm" fw={500}>
-          Проверьте журнал платформы по адресу и времени. В блоке «Исход неизвестен» выберите
-          «Ушло», если письмо найдено, или «Вернуть в очередь», только если его нет в журнале.
-          Пока исход не установлен, не отправляйте письмо повторно.
-        </Text>
+        <OutcomeHint
+          stage={stage}
+          audience={audience}
+          state={autosend.state}
+          canSend={canStop}
+        />
       ) : null}
       <EtaLine stage={stage} held={held} />
       {stop.isError ? (
