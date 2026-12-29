@@ -138,7 +138,7 @@ function Now({ row, followup }: { row: LimitRow; followup: string | null }) {
       <span>{head}</span>
       {(followup !== null || head !== row.now) && (
         <InfoHint
-          name={`Текущее ограничение: ${row.service}, ${followup ?? row.action}`} 
+          name={`Текущее ограничение: ${row.service}, ${followup ?? row.action}`}
           width={300}
           interactive
         >
