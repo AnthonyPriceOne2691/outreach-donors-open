@@ -15,7 +15,7 @@ import pytest
 from backend.features.core.domain import MessageStatus, ReplyKind, Stage, ThreadStatus
 from backend.features.core.models.outreach import MessageModel, ReplyModel, ThreadModel
 from backend.features.letters.followups import send_due
-from backend.features.letters.sending import SendOutcome, Sending
+from backend.features.letters.sending import Sending, SendOutcome
 from backend.features.letters.transport import Outgoing
 from backend.features.outreach.threads import review_of
 from backend.features.replies.inbound import Incoming
