@@ -24,6 +24,20 @@ def test_price_keeps_region_outside_letter_languages() -> None:
     assert [(gap.language, gap.words) for gap in conflicts] == [("pt-br", expected)]
 
 
+def test_price_conflict_on_shared_second_tag() -> None:
+    """№2835. Цены двух записей пересекаются только по второй метке."""
+    entries = [
+        kb.Fact(1, KbKind.PRICE_POLICY, "en-us", "Basic", "$100", ("basic", "review")),
+        kb.Fact(2, KbKind.PRICE_POLICY, "en-gb", "Plus", "$120", ("plus", "review")),
+    ]
+
+    found = kb_gaps.gaps(entries)
+    conflicts = [gap for gap in found if gap.price_conflict]
+    expected = "Две цены у «review»: $100 и $120, агент может назвать любую"
+    assert [(gap.language, gap.words) for gap in conflicts] == [("en", expected)]
+    assert [line for line in kb_gaps.lines(found) if line.startswith("Две цены")] == [expected]
+
+
 def test_price_en_region() -> None:
     entries = [_price(1, "en", "$100"), _price(2, "en-us", "$120")]
     situation = Situation(Label.ASKS_PRICE, tags=("audit",))

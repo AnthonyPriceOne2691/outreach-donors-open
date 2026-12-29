@@ -39,6 +39,16 @@ def test_only_austria_rejects_even_with_a_german_zone(host: str, other: OtherCou
     assert sj.effective(verdict, JudgeMode.SHADOW) == (Lane.WOULD_REJECT, reason)
 
 
+def test_only_austria_matches_one_of_two_segment_countries() -> None:
+    """№2835. Достаточно совпадения с одной страной сегмента."""
+    scope = replace(GERMANY, countries=frozenset({"DE", "AT"}))
+    verdict = sj.settle(
+        host="atelier-sample.com", policy=CountryPolicy(), scope=scope, said=sj.Said(AUSTRIA)
+    )
+
+    assert (verdict.lane, verdict.rule) == (Lane.ACCEPT, "segment_market")
+
+
 def test_german_zone_still_counts_without_a_restriction() -> None:
     facts = replace(AUSTRIA, served=(Place(("AT",), "Lieferung nach Österreich"),), only="")
     verdict = sj.settle(
