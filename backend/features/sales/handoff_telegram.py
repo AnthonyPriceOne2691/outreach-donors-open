@@ -53,7 +53,7 @@ from typing import TYPE_CHECKING
 from backend.config import sales as cfg
 from backend.features.ops.alarms import cause, marked, no_cause
 from backend.features.sales import handoff_text as wording
-from backend.features.sales.handoff_kommo import headline
+from backend.features.sales.handoff_kommo import headline, needs_dialog, note_warning
 from backend.features.sales.handoff_text import Card
 from backend.features.sales.models import HandoffTelegram, SalesHandoffModel
 from backend.features.sales.telegram import TelegramError
@@ -113,8 +113,8 @@ def _deal_url(row: SalesHandoffModel, deps: Deps) -> str | None:
 
 
 def _words(row: SalesHandoffModel, card: Card, deps: Deps, deal: str | None, *, again: bool) -> str:
-    """Текст сообщения. Новое письмо переданного лида через шлюз Kommo в сделку не легло —
-    клиент примечаний не пишет (`can.add_notes`): к ссылке на сделку — ссылка на диалог.
+    """Текст сообщения. Для нового письма через шлюз, при окончательном отказе или
+    потере подтверждения примечания добавляем к ссылке на сделку ссылку на диалог.
     Человек дал телефон — последней строкой «Телефон: …» (`handoff_text.phone_line`); у передачи
     есть причина для телемаркетолога — строкой «Причина: …» перед ней (`handoff_text.why_line`)."""
     unnoted = again and deps.kommo is not None and not deps.kommo.can.add_notes
@@ -124,6 +124,7 @@ def _words(row: SalesHandoffModel, card: Card, deps: Deps, deal: str | None, *, 
         row.kommo,
         again=again,
         unnoted=unnoted,
+        note_unconfirmed=again and needs_dialog(row, card.reply_id),
         phones=card.phones,
         why=card.why,
     )
@@ -228,7 +229,10 @@ async def _not_delivered(
     группой, когда личное не дошло (`_heads_up`), — в конце тревоги. Возвращает, что решено, —
     для строки журнала."""
     row.telegram_tries, row.telegram_due_at = failed.tries, failed.due_at
-    row.last_error = f"{prefix}: {failed.error(exc)}"
+    # Повтор личного сообщения или копии заново собирает текст из строки передачи.
+    warning = note_warning(row)
+    error = f"{prefix}: {failed.error(exc)}"
+    row.last_error = f"{warning}\n{error}" if warning else error
     tail = "" if group is None else f"; {group}"
     if failed.due_at is not None:
         then = failed.due_at.isoformat()

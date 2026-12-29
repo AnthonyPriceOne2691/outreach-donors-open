@@ -38,7 +38,7 @@ SIGNS = r"[$€£₽¥%№#]"
 #: правилом «предложение о собеседнике» (`judge_theirs.py`): одно слово — одно решение.
 MONEY = (
     r"\b(?:доллар|евро|рубл|руб\b|цен|стоим|стои[тл]|обойд|оплат|плат|бесплатн|даром|скидк"
-    r"|бюджет|тариф|прайс|деш[её]в|дорог|выгод|процент|акци|бонус|подар|пробн"
+    r"|доплат|переплат|бюджет|тариф|прайс|деш[её]в|дорог|выгод|процент|акци|бонус|подар|пробн"
     r"|dollar|euro|usd\b|eur\b|rub\b|price|pricing|cost|fees?\b|rat(?:e|es|ed|ing)\b"
     r"|charge|pay|paid|free|discount|budget|tariff|cheap|expensive|affordable|deal|percent"
     r"|promo|bonus|gift|trial|offer)"
