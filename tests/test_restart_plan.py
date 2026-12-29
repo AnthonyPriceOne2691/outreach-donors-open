@@ -216,6 +216,72 @@ async def test_window_ends_at_utc_midnight(
     assert (await _plan(session, late)).followups == 0
 
 
+async def test_domain_released_during_day(session: AsyncSession, filled_legal: None) -> None:
+    """В 08:00 ящиков ещё нет, в 08:15 единственный домен заканчивает выдержку."""
+    await _letters(session, 1, 1)
+    [box] = list(await session.scalars(select(SenderModel)))
+    box.warmup_started_at = None
+    release = START + timedelta(minutes=15)
+    domain = SendingDomainModel(domain=box.domain, stage=STAGE, daily_limit=20, young_until=release)
+    session.add(domain)
+    await session.flush()
+    before = await queue_review.queue_review(session, now=START)
+    assert before.total == 1
+    assert before.rows[0].reason is queue_review.Reason.NO_BOX
+    after = await queue_review.queue_review(session, now=release)
+    assert after.rows[0].reason is queue_review.Reason.READY
+    result = await _plan(session)
+    assert result.first == 1
+    assert result.boxes[0].first == 1
+    domain.paused_at = START
+    assert (await _plan(session)).first == 0
+
+
+@pytest.mark.parametrize(
+    ("hour", "minute", "expected"),
+    [(16, 30, 2), (16, 45, 1), (16, 46, 0), (17, 0, 0), (17, 15, 0)],
+)
+async def test_domain_release_at_window_end(
+    session: AsyncSession, filled_legal: None, hour: int, minute: int, expected: int
+) -> None:
+    """До окончания выдержки письма не расходуют время рабочего окна."""
+    await _letters(session, 4, 1)
+    [box] = list(await session.scalars(select(SenderModel)))
+    box.warmup_started_at = None
+    session.add(
+        SendingDomainModel(
+            domain=box.domain,
+            stage=STAGE,
+            daily_limit=20,
+            young_until=START.replace(hour=hour, minute=minute),
+        )
+    )
+    result = await _plan(session)
+    assert result.first == expected
+    assert result.boxes[0].first == expected
+
+
+async def test_domain_release_beside_open_domain(
+    session: AsyncSession, filled_legal: None
+) -> None:
+    """За последние полчаса открытый ящик успеет два письма, второй только одно."""
+    await _letters(session, 4, 2)
+    boxes = list(await session.scalars(select(SenderModel).order_by(SenderModel.id)))
+    for box in boxes:
+        box.warmup_started_at = None
+    session.add(
+        SendingDomainModel(
+            domain=boxes[1].domain,
+            stage=STAGE,
+            daily_limit=20,
+            young_until=START.replace(hour=16, minute=45),
+        )
+    )
+    result = await _plan(session, START.replace(hour=16, minute=30))
+    assert [box.first for box in result.boxes] == [2, 1]
+    assert result.first == 3
+
+
 async def test_actual_first_pause(session: AsyncSession, filled_legal: None) -> None:
     letters = await _letters(session, 4, 1)
     [box] = list(await session.scalars(select(SenderModel)))

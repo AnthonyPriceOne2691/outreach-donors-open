@@ -118,6 +118,13 @@ class _Day:
         )
         return None if spot is None else spot.sender.id
 
+    def _ready_at(self, box: SenderModel, start: datetime) -> datetime:
+        """В момент окончания выдержки фильтр отправки заново проверит домен."""
+        domain = self.domains.get(box.domain)
+        if domain is None or domain.young_until is None:
+            return start
+        return max(start, domain.young_until)
+
     def first_times(self, supply: int, rests: dict[int, datetime]) -> dict[int, list[datetime]]:
         """По одной полной паузе на письмо, как у дневного плана."""
         start, end = self.span.start, self.span.end
@@ -125,7 +132,7 @@ class _Day:
             return {}
         pace = autosend.pace()
         ready = {
-            box.id: max(start, rests.get(box.id, start))
+            box.id: max(self._ready_at(box, start), rests.get(box.id, start))
             for box in self.every
             if box.stage is self.stage and box.enabled and box.status is not SenderStatus.PAUSED
         }
@@ -266,7 +273,14 @@ async def restart_plan(session: AsyncSession, stage: Stage, *, start: date) -> R
         )
         today = day.today()
         queue = await queue_review.queue_review(session, now=now)
-        eligible = (queue_review.Reason.READY, queue_review.Reason.WINDOW)
+        # Выбор ящика при разборе отражает только момент включения. Выдержка домена
+        # может закончиться внутри окна. Остатки и запреты проверяем в минуту выбора.
+        eligible = (
+            queue_review.Reason.READY,
+            queue_review.Reason.WINDOW,
+            queue_review.Reason.NO_BOX,
+            queue_review.Reason.LIMIT,
+        )
         supply = sum(row.stage is stage and row.reason in eligible for row in queue.rows)
         first = day.first_times(supply, await autosend.rests(session, stage, now))
         # Включаем и те сроки, которые наступят позднее в пределах первых суток.
