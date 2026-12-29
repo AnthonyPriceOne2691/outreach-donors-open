@@ -14,6 +14,8 @@ from typing import Never
 import pytest
 from backend.cli import letters_queue
 from backend.features.core.domain import ContactSource, MessageStatus, Stage, SuppressionReason
+from backend.features.core.models.advertiser import CandidateModel
+from backend.features.core.models.advertisers import AdvertiserModel
 from backend.features.core.models.domain import DomainModel
 from backend.features.core.models.donor import ContactModel, DonorModel
 from backend.features.core.models.ops import SuppressionModel
@@ -23,6 +25,7 @@ from backend.features.letters.review_batch import Batch, Target, _Offer
 from sqlalchemy import event, insert, select
 from sqlalchemy.ext.asyncio import AsyncSession
 from tests.conftest import FILLED
+from tests.test_advertiser_withdraw import _bought
 from tests.test_due_review import _snapshot
 from tests.test_followups import _chain_start
 from tests.test_letters_advertisers import NOW, donor_of_the_link, queued_offer, sent_offer
@@ -174,6 +177,90 @@ async def test_advertiser_warning(
     assert row[2] == "advertisers"
     assert "цена устарела или снята" in row[5]
     assert "@" not in path.read_text(encoding="utf-8")
+
+
+@pytest.mark.parametrize("reminder", [False, True])
+async def test_excluded_offer_donor(
+    session: AsyncSession,
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    filled_legal: None,
+    reminder: bool,
+) -> None:
+    if reminder:
+        await sent_offer(session, followup_days=[1, 2])
+    else:
+        await queued_offer(session)
+    donor = await donor_of_the_link(session)
+    donor.dr = 100
+    path = tmp_path / "excluded.csv"
+    assert await _run(session, monkeypatch, _args(path, "advertisers")) == 0
+    [row] = _read(path)
+    assert row[2:4] == ["advertisers", "кому не пишем"]
+    assert row[5] == (
+        "Исключить адресата из рассылки" if reminder else "Исключить письмо из рассылки"
+    )
+
+
+@pytest.mark.parametrize(
+    ("reminder", "alternative", "reason"),
+    [
+        (False, False, "ссылка снята"),
+        (False, True, "ссылка снята"),
+        (True, False, "рекламодатель снят"),
+        (True, True, "нет ящика переписки"),
+    ],
+)
+async def test_rejected_link_and_alternative(
+    session: AsyncSession,
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    filled_legal: None,
+    reminder: bool,
+    alternative: bool,
+    reason: str,
+) -> None:
+    """Другая ссылка сохраняет рекламодателя. Первое письмо со снятой ссылкой всё равно устарело."""
+    if reminder:
+        await sent_offer(session, followup_days=[1, 2])
+    else:
+        await queued_offer(session)
+    advertiser = await session.scalar(select(AdvertiserModel))
+    assert advertiser is not None
+    assert advertiser.best_page_url
+    domain = await session.get(DomainModel, advertiser.domain_id)
+    assert domain is not None
+    letter = await session.scalar(
+        select(MessageModel).where(MessageModel.domain_id == domain.id, MessageModel.step == 0)
+    )
+    assert letter is not None
+    assert advertiser.best_page_url in (letter.body or "")
+    if reminder:
+        # Отсутствие ящика выявляется после проверки решения по рекламодателю.
+        letter.sender_id = None
+    rejected = await _bought(session)
+    rejected.target_root = domain.host
+    rejected.best_page_url = advertiser.best_page_url
+    rejected.confirmed = False
+    if alternative:
+        session.add(
+            CandidateModel(
+                crawl_run_id=rejected.crawl_run_id,
+                donor_host="other-publisher.example.test",
+                target_root=domain.host,
+                best_page_url="https://other-publisher.example.test/article",
+                verdict=rejected.verdict,
+                confirmed=True,
+            )
+        )
+    await session.flush()
+    before = await _snapshot(session)
+    path = tmp_path / "links.csv"
+    assert await _run(session, monkeypatch, _args(path, "advertisers")) == 0
+    assert await _snapshot(session) == before
+    [row] = _read(path)
+    assert row[:4] == [str(letter.id), domain.host, "advertisers", reason]
+    assert row[5].strip()
 
 
 async def test_email_stage_expiry_and_priority(
