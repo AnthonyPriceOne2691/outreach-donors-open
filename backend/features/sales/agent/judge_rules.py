@@ -97,16 +97,14 @@ def _discount_context(match: re.Match[str]) -> bool:
 
 # В базе обозначение скидки должно относиться к самому проценту.
 # Глагол после процента роста может открывать следующее предложение скидки.
+# Одна связка определяет, относится ли обозначение скидки к следующему числу.
+_DISCOUNT_GAP = r"(?:\s+(?:составит|составляет|в\s+размере|на|до|of|is|up\s+to))?\s*(?:[:—–-]\s*)?"
 _DISCOUNT_PREFIX = re.compile(
     r"\b(?:скидк\w*|дадим|даём|даем|предоставим|предложим|снизим|сделаем|уступим"
-    r"|discount\w*|give|offer|save)\b"
-    r"(?:\s+(?:составит|составляет|в\s+размере|на|до|of|is|up\s+to))?\s*[:—–-]?\s*$",
+    rf"|discount\w*|give|offer|save)\b{_DISCOUNT_GAP}$",
     re.I,
 )
-_DISCOUNT_SUFFIX = re.compile(
-    r"^\s*(?:скидк\w*|discount|off)\b(?!\s*(?:составит|в\s+размере|of|is)?\s*[:—–-]?\s*\d)",
-    re.I,
-)
+_DISCOUNT_SUFFIX = re.compile(rf"^\s*(?:скидк\w*|discount|off)\b(?!{_DISCOUNT_GAP}\d)", re.I)
 
 
 def _record_discount(match: re.Match[str]) -> bool:
