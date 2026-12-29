@@ -24,7 +24,7 @@
 ранние ждущие ответы диалога — тем же решением (`cover_earlier`), запись в журнал действий. Кто решил —
 `lead_refusal.MODEL_BY`: такой отказ человек снимает «Взять в работу» (`lead_refusal.lift_model_marks`).
 
-**Их прайс и «позже» паркуют лид** (`_park`, 02.12.2026): уточнение предложения или таймер — ему пишет
+**Прайс вне автопередачи и «позже» паркуют лид** (`_park`). Уточнение или таймер — ему пишет
 система (`lead_park.park`: строка `lead_letters` и метка модели вида), тем же коммитом, что снимок.
 Паркуется, только если всё сразу: рубильник письма включён, текст утверждён, вид уверенный
 (`Read.sure`), ответ свежий (`FRESH_HOURS`: хвост, ждавший человека до включения, сам проход не
@@ -35,7 +35,9 @@
 последний в переписке, — в диалоге не решали, переписку не ведут). Иначе ответ ждёт человека, как
 ждал, а в снимке — почему (`letter_held`).
 
-**Уверенный «интерес» — в Kommo без человека** (`_hand`, 07.12.2026; рубильник
+**Интерес, вопрос о цене или предложении, подтверждённый прайс и смешанный запрос** идут через
+`_hand`. Прайс, выбранный для передачи, исключается из уточнения до парковки. Рубильник
+(
 `OUTREACH_LEAD_KOMMO_AUTO` выключен по умолчанию): лид берёт в работу модель тем же путём, что кнопка
 (`lead_auto.hand`), задача сделки — после коммита снимка. Держат её те же правила, что отказ (`_held`),
 и ранний ждущий ответ (`EARLIER`); в снимке — передан ли (`handed`) и почему нет (`hand_held`).
@@ -91,7 +93,7 @@ from backend.features.replies import (
 from backend.features.replies.advertiser_reply import UNSURE, Read, ReplyKindClient
 from backend.features.replies.html_text import readable
 from backend.features.replies.lead_redirect import State
-from backend.features.replies.quoting import written_by_hand
+from backend.features.replies.quoting import own_text, written_by_hand
 from backend.features.replies.repository import LeadError, ReplyRepository
 from backend.shared import llm_spend
 
@@ -273,13 +275,23 @@ async def _thread_held(
     return await lead_letter_held.held(session, talk)
 
 
+def _for_kommo(reply: ReplyModel, read: Read) -> bool:
+    """Сохраняем путь уточнения прайса при выключенной или недоступной автопередаче."""
+    if read.kind is advertiser_reply.Kind.THEIR_PRICE and lead_auto.gate(read) is not None:
+        return False
+    if read.kind in (advertiser_reply.Kind.PRICE_QUESTION, advertiser_reply.Kind.THEIR_PRICE):
+        # В полностью процитированном письме нет собственных слов для решения.
+        return lead_auto.leads(read, text=own_text(readable(reply.raw_body)))
+    return lead_auto.leads(read)
+
+
 async def letter_for(
     session: AsyncSession, reply: ReplyModel, read: Read, now: datetime, *, tail: bool = False
 ) -> tuple[lead_park.Kind | None, str | None]:
     """Какое письмо встанет по ответу — или почему нет (`None`, `None` — вид к письму не ведёт).
     Только чтение: ставит `_park`, а хвост — команда `outreach lead-letters`."""
     kind = PARKS.get(read.kind) if read.kind is not None else None
-    if kind is None:
+    if kind is None or (kind is lead_park.Kind.CLARIFY and _for_kommo(reply, read)):
         return None, None
     why = _gate(kind, read, reply, now, tail=tail) or await _thread_held(session, reply, kind)
     return (None, why) if why is not None else (kind, None)
@@ -320,7 +332,7 @@ async def _hand(
 ) -> tuple[lead_auto.Handed | None, str | None]:
     """Лид — в Kommo без человека, если вид ответа к этому ведёт (`lead_auto`): взят — строка
     передачи, задача — после коммита; нет — почему. `(None, None)` — вид к передаче не ведёт."""
-    if not lead_auto.leads(read):
+    if not _for_kommo(reply, read):
         return None, None
     why = lead_auto.gate(read) or await _held(session, reply)
     if why is None and await lead_park.earlier_waiting(session, reply):
