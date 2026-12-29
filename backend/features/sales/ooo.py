@@ -72,6 +72,12 @@ _MONTH_DAY = re.compile(
     re.I,
 )
 _ISO = re.compile(r"(?<!\d)(20\d{2})-(\d{1,2})-(\d{1,2})(?!\d)")
+# Время с явным маркером может совпадать с датой. Полную дату с годом сохраняем.
+_CLOCK = r"(?:[01]?\d|2[0-3])\.[0-5]\d(?!\d|\.\d)"
+_MARKED_TIME = re.compile(
+    rf"\bat\s+{_CLOCK}|(?<![\d.]){_CLOCK}\s*(?:utc|gmt)\b",
+    re.I,
+)
 # Время с AM/PM может совпадать с допустимой датой следующего года.
 _DOTTED = re.compile(
     r"(?<![\d.])(\d{1,2})\.(\d{1,2})(?:\.(\d{4}|\d{2}))?(?![\d.]*\d|\s*[ap]\.?m\b)",
@@ -109,7 +115,7 @@ def _candidates(text: str) -> Iterator[tuple[int, int, int | None]]:
     yield from _month_day_candidates(text)
     for year, month, day in _ISO.findall(text):
         yield int(day), int(month), int(year)
-    for day, month, year in _DOTTED.findall(text):
+    for day, month, year in _DOTTED.findall(_MARKED_TIME.sub(" ", text)):
         yield int(day), int(month), _full_year(year)
     for first, second, year in _SLASHED.findall(text):
         a, b = int(first), int(second)

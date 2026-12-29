@@ -72,6 +72,37 @@ async def test_back_february_29_uses_delay_in_non_leap_year(session: AsyncSessio
     assert result.until == received + timedelta(days=7)
 
 
+@pytest.mark.parametrize(
+    ("text", "back"),
+    [
+        ("Back January 5 at 09.02 UTC", date(2027, 1, 5)),
+        ("Back January 5 at 09.02", date(2027, 1, 5)),
+        ("Back January 5, 09.02 UTC", date(2027, 1, 5)),
+        ("Back January 5, 09.02 GMT", date(2027, 1, 5)),
+        ("Back January 5 AT 09.02", date(2027, 1, 5)),
+        ("Back on 09.02", date(2027, 2, 9)),
+        ("Back on 09.02.2027 at 10.03 UTC", date(2027, 2, 9)),
+    ],
+)
+async def test_postpone_utc(session: AsyncSession, text: str, back: date) -> None:
+    received = datetime(2026, 12, 29, 11, 30, tzinfo=UTC)
+    letter = await sales_letter(session)
+    assert letter.thread_id is not None
+    letter.next_action_at = received + timedelta(days=1)
+    await session.flush()
+    reply = ReplyModel(thread_id=letter.thread_id, raw_body=text, created_at=received)
+    expected = datetime.combine(back, datetime.min.time(), tzinfo=UTC)
+
+    result = await postpone(session, reply, delay_days=7, now=received + timedelta(hours=2))
+
+    await session.flush()
+    await session.refresh(letter)
+    assert result.back == back
+    assert result.until == expected
+    assert result.moved == 1
+    assert letter.next_action_at == expected
+
+
 async def test_quoted_date_is_ignored(session: AsyncSession) -> None:
     """Более поздняя дата в цитате не сдвигает срок возвращения автора."""
     received = datetime(2026, 10, 6, 11, 30, tzinfo=UTC)
