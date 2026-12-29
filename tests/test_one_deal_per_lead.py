@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+from dataclasses import replace
 
 from backend.api.replies import routes
 from backend.api.threads import routes as threads
@@ -31,11 +32,7 @@ async def _take(
         if ready is not None:
             await ReplyRepository(session).reply(reply_id)
             await ready.wait()
-        try:
-            result = await routes.take_lead(reply_id, UserModel(email=author), session)
-        except LeadError as exc:
-            await session.rollback()
-            return str(exc)
+        result = await routes.take_lead(reply_id, UserModel(email=author), session)
         assert result.reviewed_by == author
         assert result.handoff == "off"
         return author
@@ -109,14 +106,17 @@ async def _another_reply(stand: rollback._Case, *, new_thread: bool) -> int:
 async def test_two_operators_see_the_winner(stand: rollback._Case) -> None:
     """Оба оператора прочли ответ до решения. Проигравший видит автора решения."""
     ready = asyncio.Barrier(2)
-    async with asyncio.timeout(15), asyncio.TaskGroup() as tasks:
-        first = tasks.create_task(_take(stand, stand.reply_id, FIRST, ready))
-        second = tasks.create_task(_take(stand, stand.reply_id, SECOND, ready))
-    results = [first.result(), second.result()]
-    [winner] = [result for result in results if result in {FIRST, SECOND}]
-    [refusal] = [result for result in results if result != winner]
-    assert "уже в работе" in refusal
-    assert winner in refusal
+    async with asyncio.timeout(15):
+        results = await asyncio.gather(
+            _take(stand, stand.reply_id, FIRST, ready),
+            _take(stand, stand.reply_id, SECOND, ready),
+            return_exceptions=True,
+        )
+    [winner] = [result for result in results if isinstance(result, str)]
+    [refusal] = [result for result in results if isinstance(result, LeadError)]
+    assert winner in {FIRST, SECOND}
+    assert "уже в работе" in str(refusal)
+    assert winner in str(refusal)
     assert len(stand.queued) == 1
     async with stand.factory() as fresh:
         reply = await ReplyRepository(fresh).reply(stand.reply_id)
@@ -163,3 +163,76 @@ async def test_same_person_in_new_thread_keeps_first_deal(stand: rollback._Case)
     assert await _take(stand, second, SECOND) == SECOND
     assert len(stand.queued) == 1
     await _one_deal(stand, FIRST)
+    await _check_both_cards(stand, second, FIRST)
+
+
+async def _check_both_cards(stand: rollback._Case, second: int, author: str) -> None:
+    async with stand.factory() as fresh:
+        row = (await fresh.scalars(select(LeadKommoModel))).one()
+        replies = ReplyRepository(fresh)
+        original = await replies.reply(stand.reply_id)
+        other = await replies.reply(second)
+        assert original.thread_id != other.thread_id
+        for reply in (original, other):
+            assert reply.thread_id is not None
+            view = await threads.one_thread(reply.thread_id, UserModel(email=SECOND), fresh)
+            assert view.lead_kommo is not None
+            assert view.lead_kommo.id == row.id
+            assert view.lead_kommo.reply_id == row.reply_id
+            assert view.lead_kommo.by == author
+            assert view.lead_kommo.state == handoff.State.DONE.value
+            assert view.lead_kommo.kommo_lead_id == rollback.CREATED.id
+
+
+async def test_two_threads_start_together(stand: rollback._Case) -> None:
+    """Два независимых решения одного рекламодателя сходятся на одной передаче."""
+    second = await _another_reply(stand, new_thread=True)
+    ready = asyncio.Barrier(2)
+    async with asyncio.timeout(15), asyncio.TaskGroup() as tasks:
+        left = tasks.create_task(_take(stand, stand.reply_id, FIRST, ready))
+        right = tasks.create_task(_take(stand, second, SECOND, ready))
+    assert (left.result(), right.result()) == (FIRST, SECOND)
+    async with stand.factory() as fresh:
+        saved = (await fresh.scalars(select(LeadKommoModel))).one()
+        authors = {stand.reply_id: FIRST, second: SECOND}
+        assert saved.started_by == authors[saved.reply_id]
+        winner = saved.started_by
+        first_reply = saved.reply_id
+    await _one_deal(replace(stand, reply_id=first_reply), winner)
+    await _check_both_cards(stand, second, winner)
+
+
+async def test_auto_and_operator_start_together(stand: rollback._Case) -> None:
+    """Модель и оператор начинают с одного нерешённого ответа на разных соединениях."""
+    ready = asyncio.Barrier(2)
+    read = Read(kind=Kind.PRICE_QUESTION, quote=PRICE, confidence=1.0)
+
+    async def automatic() -> bool:
+        async with stand.factory() as session:
+            reply = await ReplyRepository(session).reply(stand.reply_id)
+            assert reply.reviewed_at is None
+            assert lead_auto.gate(read) is None
+            await ready.wait()
+            handed, reason = await lead_auto.hand(session, reply, read, now=NOW)
+            assert (handed is None) == (reason is not None)
+            await session.commit()
+            await lead_auto.queue_after(handed)
+            return handed is not None
+
+    async with asyncio.timeout(15):
+        automatic_won, manual = await asyncio.gather(
+            automatic(),
+            _take(stand, stand.reply_id, FIRST, ready),
+            return_exceptions=True,
+        )
+    assert isinstance(automatic_won, bool)
+    if automatic_won:
+        if isinstance(manual, LeadError):
+            assert "уже в работе" in str(manual)
+            assert MODEL_BY in str(manual)
+        else:
+            assert manual == FIRST
+        await _one_deal(stand, MODEL_BY)
+    else:
+        assert manual == FIRST
+        await _one_deal(stand, FIRST)

@@ -38,9 +38,10 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from backend.config import outreach as cfg
 from backend.config import sales as sales_cfg
+from backend.features.core.domain import ReplyKind, Stage
 from backend.features.core.models.domain import DomainModel
 from backend.features.core.models.lead_kommo import LeadKommoModel
-from backend.features.core.models.outreach import ReplyModel, ThreadModel
+from backend.features.core.models.outreach import CampaignModel, ReplyModel, ThreadModel
 from backend.features.ops.alarms import Concern, cause, marked, no_cause
 from backend.features.replies import lead_handoff
 from backend.features.sales.handoff_text import dialog_link
@@ -118,7 +119,14 @@ async def _previous_lead(
     current = await of_thread(session, thread_id, lock=True)
     if current is not None or not address or domain_id is None:
         return current
-    previous: LeadKommoModel | None = await session.scalar(
+    return await _by_address(session, domain_id, address, lock=True)
+
+
+async def _by_address(
+    session: AsyncSession, domain_id: int, address: str, *, lock: bool
+) -> LeadKommoModel | None:
+    """Первая передача этого адреса в пределах одного рекламодателя."""
+    query = (
         select(LeadKommoModel)
         .join(ThreadModel, ThreadModel.id == LeadKommoModel.thread_id)
         .join(ReplyModel, ReplyModel.id == LeadKommoModel.reply_id)
@@ -128,9 +136,11 @@ async def _previous_lead(
         )
         .order_by(LeadKommoModel.id)
         .limit(1)
-        .with_for_update(of=LeadKommoModel)
         .execution_options(populate_existing=True)
     )
+    if lock:
+        query = query.with_for_update(of=LeadKommoModel)
+    previous: LeadKommoModel | None = await session.scalar(query)
     return previous
 
 
@@ -171,7 +181,38 @@ async def of_thread(
     found: LeadKommoModel | None = await session.scalar(
         query.execution_options(populate_existing=True)
     )
-    return found
+    if found is not None:
+        return found
+    return await _taken_in_another_thread(session, thread_id, lock=lock)
+
+
+async def _taken_in_another_thread(
+    session: AsyncSession, thread_id: int, *, lock: bool
+) -> LeadKommoModel | None:
+    """Показать общую сделку после взятия лида в новой переписке."""
+    taken = (
+        await session.execute(
+            select(ThreadModel.domain_id, ReplyModel.from_email)
+            .join(ReplyModel, ReplyModel.thread_id == ThreadModel.id)
+            .join(CampaignModel, CampaignModel.id == ThreadModel.campaign_id)
+            .where(
+                ThreadModel.id == thread_id,
+                CampaignModel.stage == Stage.ADVERTISERS,
+                ReplyModel.kind == ReplyKind.HUMAN,
+                ReplyModel.reviewed_at.is_not(None),
+                ReplyModel.decision.is_(None),
+                ReplyModel.from_email.is_not(None),
+            )
+            .order_by(ReplyModel.reviewed_at, ReplyModel.id)
+            .limit(1)
+        )
+    ).first()
+    if taken is None:
+        return None
+    address = (taken.from_email or "").strip().lower()
+    if not address:
+        return None
+    return await _by_address(session, taken.domain_id, address, lock=lock)
 
 
 def again(row: LeadKommoModel, *, now: datetime) -> bool:
