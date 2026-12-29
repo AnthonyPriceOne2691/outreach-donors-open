@@ -18,6 +18,12 @@ _NEGATED = re.compile(
     r"(?:\s+(?:please|ever|actually|пожалуйста))?[\s,]*$",
     re.I,
 )
+_DENIED_REQUEST = re.compile(
+    r"\b(?:(?:did|do|does|have|has)\s+not|(?:did|do|does|have|has)n['’]?t|never)"
+    r"\s+(?:ever\s+)?(?:ask(?:ed)?|request(?:ed)?|want(?:ed)?|intend(?:ed)?)"
+    r"(?:\s+you)?\s+to\s+$",
+    re.I,
+)
 _MENTION = re.compile(
     r"\b(?:where|why|what|how|whether|did\s+you|if(?!\s+possible\b)|"
     r"button|link|word|phrase|example|"
@@ -48,6 +54,8 @@ def _direct_request(match: re.Match[str]) -> bool:
     before = match.string[: match.start()]
     after = match.string[match.end() :]
     if _NEGATED.search(before) or _QUOTED.search(before):
+        return False
+    if _DENIED_REQUEST.search(before):
         return False
     # Упоминание ссылки в предыдущей части предложения не отменяет просьбу.
     if _MENTION.search(before.rpartition(",")[2]):
