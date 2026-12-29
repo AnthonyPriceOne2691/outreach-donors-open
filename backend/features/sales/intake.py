@@ -205,12 +205,12 @@ def preview(
 ) -> Preview:
     """Сухой прогон: что станет лидами и что нет.
 
-    Заголовок — первая строка, если в ней есть знакомое имя колонки; `header`
-    решает вместо угадывания. Сопоставление руками заменяет угаданное целиком.
+    Заголовок угадывается по знакомому имени колонки, если в первой строке нет
+    адреса почты. Явный `header` важнее. Сопоставление руками заменяет угаданное целиком.
     Умолчания `given` ложатся только туда, где колонка пуста.
     """
     first = table.records[0][1]
-    titled = bool(guess(first)) if header is None else header
+    titled = _is_header(first) if header is None else header
     titles = first if titled else []
     records = table.records[1:] if titled else table.records
     if not records:
@@ -231,6 +231,11 @@ def preview(
         defaulted_language=rows.defaulted["language"],
         defaulted_place=rows.defaulted["place"],
     )
+
+
+def _is_header(first: list[str]) -> bool:
+    """Должность Role может совпасть с заголовком в строке настоящего лида."""
+    return bool(guess(first)) and not any(EMAIL_RE.fullmatch(cell.strip()) for cell in first)
 
 
 def _columns(titles: list[str], width: int) -> list[str]:
