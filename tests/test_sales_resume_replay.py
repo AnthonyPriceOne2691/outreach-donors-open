@@ -16,17 +16,15 @@ from pathlib import Path
 import pytest
 from backend.config import outreach as cfg
 from backend.config import sales as sales_cfg
-from backend.features.core.domain import MessageStatus, Stage
-from backend.features.core.models.outreach import MessageModel, ThreadModel
+from backend.features.core.domain import MessageStatus
+from backend.features.core.models.outreach import MessageModel
 from backend.features.letters import followups
-from backend.features.letters.building import idempotency_key
-from backend.features.sales import autosend, autosend_window, resume_day, resume_queue
+from backend.features.sales import autosend, autosend_window, letter, queue, resume_day, resume_queue
 from backend.features.sales.models import SalesLeadModel, SalesThreadModel
 from backend.features.sales.resume_reasons import Reason
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncConnection, AsyncSession
 from tests import test_sales_resume_queue as cli
-from tests import test_sales_resume_reasons as queue
 from tests import test_sales_resume_rows as sample
 from tests import test_sales_send_world as w
 from tests.test_sales_send import _seen, _transports
@@ -74,39 +72,61 @@ async def _prepare(session: AsyncSession, monkeypatch: pytest.MonkeyPatch) -> Qu
         box.warmup_first_sent_at = None
     result = Queue(boxes={box.email: box.id for box in boxes})
     assert len(result.boxes) == 8
+    leads = []
     for number in range(60):
-        later = number >= 40
-        msg, lead = await queue._make(session, world, number, followup=later)
-        assert msg.thread_id is not None
-        thread = await session.get(ThreadModel, msg.thread_id)
-        assert thread is not None
+        email = f"lead{number}@company{number}.example.test"
+        lead = await w.lead(session, world.hypothesis_id, email)
+        if number < 40:
+            lead.timezone = ZONES[number // 8]
+        else:
+            lead.timezone = "Europe/Berlin" if number < 56 else "America/New_York"
+        lead.updated_at = sample.BEFORE
+        leads.append(lead)
+    await session.flush()
+    built = await queue.build(
+        session, w.CorridorRewriter(), hypothesis_id=world.hypothesis_id, limit=60
+    )
+    assert built.stopped is None
+    assert built.prepared == 60, built.waiting
+    statement = (
+        select(MessageModel, SalesThreadModel)
+        .join(SalesThreadModel, SalesThreadModel.thread_id == MessageModel.thread_id)
+        .where(MessageModel.campaign_id == built.campaign_id, MessageModel.step == 0)
+        .order_by(SalesThreadModel.lead_id)
+    )
+    rows = (await session.execute(statement)).tuples().all()
+    assert len(rows) == 60
+    for number, (msg, link) in enumerate(rows):
+        lead = leads[number]
+        assert link.lead_id == lead.id
+        assert link.chain_version
+        assert msg.thread_id == link.thread_id
+        assert msg.status is MessageStatus.QUEUED
+        assert msg.domain_id == lead.domain_id
         host = f"company{number}.example.test"
-        domain = await w.domain(session, host)
-        lead.email = f"lead{number}@{host}"
-        lead.domain_id = domain.id
-        thread.domain_id = domain.id
-        msg.domain_id = domain.id
-        msg.idempotency_key = idempotency_key(stage=Stage.SALES, host=host, step=0, attempt=1)
-        result.threads[msg.id] = thread.id
+        assert msg.idempotency_key == letter.key(host, lead.email, 0)
+        msg.created_at = sample.BEFORE
+        result.threads[msg.id] = link.thread_id
+        later = number >= 40
         reason = Reason.READY
         if later:
             index = number - 40
+            msg.status = MessageStatus.SENT
+            msg.sent_at = sample.BEFORE
             msg.sender_id = boxes[index % 8].id
             msg.internet_message_id = f"<original-{number}@resume.example.test>"
-            lead.timezone = "Europe/Berlin" if index < 16 else "America/New_York"
             # У первых двух групп один и тот же набор ящиков. Вторая ждёт паузу.
             minutes = (600, 605, 1140)[index // 8]
             msg.next_action_at = START + timedelta(minutes=minutes)
-        else:
-            lead.timezone = ZONES[number // 8]
-            if number == 38:
-                lead.verification_status = "hunter:unknown"
-                reason = Reason.CHECK
-            if number == 39:
-                lead.country = None
-                lead.timezone = None
-                reason = Reason.ZONE
-        lead.updated_at = sample.BEFORE
+        elif number == 38:
+            lead.verification_status = "hunter:unknown"
+            reason = Reason.CHECK
+        elif number == 39:
+            lead.country = None
+            lead.timezone = None
+            reason = Reason.ZONE
+        if reason is not Reason.READY:
+            lead.updated_at = sample.BEFORE + timedelta(minutes=1)
         msg.updated_at = sample.OVERDUE
         key = result.key(msg.id, int(later))
         result.addresses[key] = lead.email
@@ -172,7 +192,10 @@ async def _replay(session: AsyncSession, data: Queue) -> Counter[Delivery]:
         for minute in range(24 * 60):
             at = START + timedelta(minutes=minute)
             result = await autosend.run(session, source, now=at)
-            assert result.refused == {}, (at, result.refused)
+            assert result.refused == {}, (
+                f"Минута {minute}, {at.isoformat()}, номера писем и причины отказа "
+                f"{result.refused}"
+            )
             for number, email in result.sent.items():
                 firsts[(number, 0, data.boxes[email], at.hour)] += 1
             report = await followups.send_due(session, transport=source, limit=20, now=at)
@@ -186,8 +209,10 @@ async def _replay(session: AsyncSession, data: Queue) -> Counter[Delivery]:
     )
     for msg in await session.scalars(statement):
         assert msg.status is MessageStatus.SENT
-        assert msg.sent_at is not None and msg.sent_at < END
-        assert msg.sender_id is not None and msg.thread_id is not None
+        assert msg.sent_at is not None
+        assert msg.sent_at < END
+        assert msg.sender_id is not None
+        assert msg.thread_id is not None
         number = msg.id if msg.step == 0 else msg.thread_id
         actual[(number, msg.step, msg.sender_id, msg.sent_at.astimezone(UTC).hour)] += 1
     assert firsts == Counter(item for item in actual.elements() if item[1] == 0)
@@ -212,12 +237,14 @@ async def _outcomes(session: AsyncSession, actual: Counter[Delivery]) -> dict[Ke
     pending = (await session.execute(statement)).tuples().all()
     assert len(pending) == 2
     for msg, lead in pending:
-        assert msg.step == 0 and msg.sent_at is None
+        assert msg.step == 0
+        assert msg.sent_at is None
         assert (msg.id, 0) not in outcomes
         if lead.verification_status == "hunter:unknown":
             outcomes[(msg.id, 0)] = Reason.CHECK
         else:
-            assert lead.timezone is None and lead.country is None
+            assert lead.timezone is None
+            assert lead.country is None
             outcomes[(msg.id, 0)] = Reason.ZONE
     return outcomes
 
@@ -232,5 +259,6 @@ async def test_resume_matches_every_minute_of_first_day(
     data = await _prepare(session, monkeypatch)
     expected, reasons = await _forecast(session, connection, data, tmp_path / "day.csv", capsys)
     actual = await _replay(session, data)
-    assert actual == expected, {"нет в проходах": expected - actual, "сверх плана": actual - expected}
+    difference = {"нет в проходах": expected - actual, "сверх плана": actual - expected}
+    assert actual == expected, difference
     assert await _outcomes(session, actual) == reasons
