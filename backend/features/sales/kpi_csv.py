@@ -23,6 +23,7 @@ from sqlalchemy.exc import SQLAlchemyError
 
 from backend.features.sales import kpi_export, kpi_units
 from backend.shared.database.base import SessionFactory, engine
+from backend.shared.spreadsheet import FORMULA_START
 
 UNITS = ("сайт", "письмо", "ответ")
 
@@ -34,6 +35,10 @@ def _arguments(argv: Sequence[str] | None, now: datetime) -> argparse.Namespace:
     parser.add_argument("--project", required=True, help="Имя проекта в Статистике")
     parser.add_argument("--output", required=True, type=Path, help="Путь к файлу CSV")
     args = parser.parse_args(argv)
+    if args.project.startswith(FORMULA_START):
+        parser.error(
+            "Измените имя проекта. Оно начинается со знака формулы или служебного символа таблицы."
+        )
     if not args.project.strip() or "\r" in args.project or "\n" in args.project:
         parser.error("Укажите непустое имя проекта в одну строку")
     try:

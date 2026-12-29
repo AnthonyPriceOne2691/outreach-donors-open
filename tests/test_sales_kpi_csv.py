@@ -180,6 +180,42 @@ async def test_invalid_arguments_preserve_file(
     assert path.read_bytes() == b"original"
 
 
+@pytest.mark.parametrize("prefix", ["=", "+", "-", "@", "\t", "\r", "\n"])
+async def test_formula_project_rejected_before_export(
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
+    prefix: str,
+) -> None:
+    def unexpected_session() -> None:
+        pytest.fail("При отказе имени проекта нельзя открывать сессию базы")
+
+    monkeypatch.setattr(kpi_csv, "SessionFactory", unexpected_session)
+    path = tmp_path / "existing.csv"
+    path.write_bytes(b"original")
+    args = _args(path)
+    args[4:6] = [f"--project={prefix}1+2"]
+    with pytest.raises(SystemExit) as failure:
+        await kpi_csv.main(args, now=NOW)
+    assert failure.value.code == 2
+    captured = capsys.readouterr()
+    assert "имя проекта" in captured.err
+    assert "формулы" in captured.err
+    assert captured.out == ""
+    assert path.read_bytes() == b"original"
+
+
+async def test_safe_project_keeps_three_columns(
+    connection: AsyncConnection,
+    tmp_path: Path,
+) -> None:
+    project = 'Продажи + Восток, "А-1"'
+    path = tmp_path / "safe.csv"
+    assert await kpi_csv.main(_args(path, project=project), now=NOW) == 0
+    assert _statistics_row(path) == (project, MONTH, 12)
+    assert not connection.in_transaction()
+
+
 async def test_write_failure_is_visible(
     connection: AsyncConnection,
     tmp_path: Path,
