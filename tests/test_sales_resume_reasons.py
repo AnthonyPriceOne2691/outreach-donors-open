@@ -49,6 +49,11 @@ async def _check(session: AsyncSession, expected: dict[int, Reason]) -> None:
     assert len(found) == len(expected)
     assert {item.row.message_id: item.reason for item in found} == expected
     assert all(item.next_step.strip() for item in found)
+    for item in found:
+        if item.reason is Reason.REBUILD:
+            assert item.next_step == "Проверить данные лида и шаблон, пересобрать письмо."
+        if item.reason is Reason.UNKNOWN:
+            assert item.next_step == "Вручную сверить недостающие данные перед возобновлением."
     assert await sample._snapshot(session) == before
 
 
@@ -185,6 +190,67 @@ async def test_mailbox_and_caps(
     await _check(session, {first.id: Reason.CAP, follow.id: Reason.READY, missing.id: Reason.BOX})
     monkeypatch.setattr(cfg, "FOLLOWUP_PER_SENDER_PER_DAY", 0)
     await _check(session, {first.id: Reason.CAP, follow.id: Reason.CAP, missing.id: Reason.BOX})
+
+
+async def test_unfilled_subject(session: AsyncSession, world: w.World) -> None:
+    msg, _ = await _make(session, world, 16)
+    await _check(session, {msg.id: Reason.READY})
+    msg.subject = w.SUBJECT
+    assert letter.subject_problem(msg.subject) is not None
+    await _check(session, {msg.id: Reason.REBUILD})
+
+
+async def test_incomplete_sender(session: AsyncSession, world: w.World) -> None:
+    msg, _ = await _make(session, world, 17)
+    await _check(session, {msg.id: Reason.READY})
+    await w.settings(session, physical_address=None)
+    assert (await sender.read(session)).in_language("en").missing
+    await _check(session, {msg.id: Reason.UNKNOWN})
+
+
+async def test_missing_followup_step(session: AsyncSession, world: w.World) -> None:
+    msg, _ = await _make(session, world, 18, followup=True)
+    await _check(session, {msg.id: Reason.READY})
+    link = await session.get(SalesThreadModel, msg.thread_id)
+    assert link is not None
+    template = chain_text.step_template(
+        step=1, language="en", subject=w.SUBJECT, body=w.FIRST_BODY
+    )
+    await chain.save(
+        session, template, hypothesis_id=world.hypothesis_id, author="тест", author_id=None
+    )
+    link.chain_hypothesis_id = world.hypothesis_id
+    current = await chain.of_set(session, world.hypothesis_id, "en")
+    assert 1 in current.steps and 2 not in current.steps
+    await _check(session, {msg.id: Reason.UNKNOWN})
+
+
+async def test_unusable_saved_and_template_followup(session: AsyncSession, world: w.World) -> None:
+    msg, lead = await _make(session, world, 19, followup=True)
+    link = await session.get(SalesThreadModel, msg.thread_id)
+    assert link is not None
+    link.followups = {"steps": {"2": {"body": "Reminder for {{name}}"}}}
+    await _check(session, {msg.id: Reason.READY})
+    lead.name = w.ADDRESS
+    signer = (await sender.read(session)).in_language("en")
+    current = await chain.of_set(session, None, "en")
+    values = letter.values_of(lead, "resume.example.test")
+    reference = letter.rendered(current.steps[2], values)
+    assert w.ADDRESS in reference.body
+    assert letter.problem(letter.signed(reference.body, signer), signer) is not None
+    await _check(session, {msg.id: Reason.REBUILD})
+
+
+async def test_unread_direction_limit(
+    session: AsyncSession, world: w.World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    msg, _ = await _make(session, world, 20)
+    await _check(session, {msg.id: Reason.READY})
+    monkeypatch.setattr(cfg, "direction_limit", lambda stage: 0)
+    monkeypatch.setattr(cfg, "direction_unread", lambda stage: None)
+    await _check(session, {msg.id: Reason.CAP})
+    monkeypatch.setattr(cfg, "direction_unread", lambda stage: "OUTREACH_SALES_DAILY_LIMIT")
+    await _check(session, {msg.id: Reason.UNKNOWN})
 
 
 async def test_empty(session: AsyncSession) -> None:
