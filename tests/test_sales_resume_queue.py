@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import csv
+import re
 import runpy
 import socket
 import sys
@@ -34,6 +35,7 @@ from backend.features.sales.resume_reasons import Decision, Reason
 from backend.features.sales.resume_rows import ResumeRow
 from backend.shared.spreadsheet import FORMULA_START
 from sqlalchemy import event, select, text
+from sqlalchemy.exc import ProgrammingError
 from sqlalchemy.ext.asyncio import AsyncConnection, AsyncSession, async_sessionmaker
 from tests import test_sales_resume_reasons as queue
 from tests import test_sales_resume_rows as sample
@@ -87,6 +89,10 @@ async def connection(
                     await conn.execute(
                         text(f"CREATE TEMP TABLE {name} AS TABLE public.{name} WITH NO DATA")
                     )
+                # health.cuts группирует все поля ящика по его первичному ключу.
+                await conn.execute(
+                    text("ALTER TABLE pg_temp.senders ADD CONSTRAINT resume_box_pk PRIMARY KEY (id)")
+                )
                 await conn.execute(text("SET search_path TO pg_temp, pg_catalog, public"))
             monkeypatch.setattr(resume_queue, "SessionFactory", async_sessionmaker(conn))
             yield conn
@@ -118,6 +124,26 @@ def _rows(path: Path) -> list[list[str]]:
     return rows
 
 
+def _read_only(sql: str) -> bool:
+    control = r"(?:SAVEPOINT|RELEASE SAVEPOINT|ROLLBACK TO SAVEPOINT) SA_SAVEPOINT_[0-9]+"
+    if re.fullmatch(control, sql):
+        return True
+    writes = r"\b(?:INSERT|UPDATE|DELETE|MERGE|CREATE|DROP|ALTER|TRUNCATE|COPY|INTO)\b"
+    return sql.startswith(("SELECT ", "WITH ")) and ";" not in sql and not re.search(writes, sql)
+
+
+def test_read_only_statements() -> None:
+    assert _read_only("SAVEPOINT SA_SAVEPOINT_1")
+    assert _read_only("RELEASE SAVEPOINT SA_SAVEPOINT_1")
+    assert _read_only("ROLLBACK TO SAVEPOINT SA_SAVEPOINT_2")
+    assert _read_only("WITH ITEMS AS (SELECT 1) SELECT * FROM ITEMS")
+    assert not _read_only("WITH ITEMS AS (DELETE FROM MESSAGES RETURNING ID) SELECT * FROM ITEMS")
+    assert not _read_only("UPDATE MESSAGES SET STEP = 1")
+    assert not _read_only("SELECT 1; DELETE FROM MESSAGES")
+    assert not _read_only("SAVEPOINT SA_SAVEPOINT_1; DROP TABLE MESSAGES")
+    assert not _read_only("COMMIT")
+
+
 async def _run(connection: AsyncConnection, args: list[str]) -> tuple[float, int]:
     statements: list[str] = []
 
@@ -144,10 +170,33 @@ async def _run(connection: AsyncConnection, args: list[str]) -> tuple[float, int
         "SHOW TRANSACTION_READ_ONLY",
         "SHOW TRANSACTION_ISOLATION",
     ]
-    assert statements[3:]
-    assert all(sql.startswith(("SELECT ", "WITH ")) for sql in statements[3:])
+    assert any(sql.startswith(("SELECT ", "WITH ")) for sql in statements[3:])
+    rejected = [sql.split()[0] for sql in statements[3:] if not _read_only(sql)]
+    assert rejected == []
     assert not connection.in_transaction()
     return elapsed, len(statements)
+
+
+async def test_read_requires_sender_primary_key(
+    session: AsyncSession, world: w.World, connection: AsyncConnection
+) -> None:
+    message, _ = await queue._make(session, world, 21)
+    await _copy(session, connection)
+    decisions, day = await resume_queue._read(NOW, None)
+    assert [(item.row.message_id, item.reason) for item in decisions] == [
+        (message.id, Reason.READY)
+    ]
+    assert (day.first, day.followups) == (1, 0)
+    assert not connection.in_transaction()
+    async with connection.begin():
+        await connection.execute(text("ALTER TABLE pg_temp.senders DROP CONSTRAINT resume_box_pk"))
+    with pytest.raises(ProgrammingError) as failure:
+        await resume_queue._read(NOW, None)
+    assert failure.value.orig.sqlstate == "42803"
+    statement = " ".join((failure.value.statement or "").upper().split())
+    assert statement.startswith("SELECT ")
+    assert "GROUP BY SENDERS.ID" in statement
+    assert not connection.in_transaction()
 
 
 async def test_report_and_shared_limit(
@@ -249,7 +298,11 @@ async def test_empty_and_existing_file(
     assert "Файл уже существует" in captured.err
     assert captured.out == ""
     assert path.read_bytes() == b"previous result"
-    assert list(tmp_path.iterdir()) == [path]
+    _only_file(path)
+
+
+def _only_file(path: Path) -> None:
+    assert list(path.parent.iterdir()) == [path]
 
 
 @pytest.mark.parametrize("prefix", FORMULA_START)
@@ -334,7 +387,8 @@ async def test_five_thousand_leads(
     path = tmp_path / "large.csv"
     elapsed, queries = await _run(connection, _args(path))
     output = capsys.readouterr().out
-    print(f"5000 лидов — {elapsed:.3f} с, SQL — {queries}")
+    with capsys.disabled():
+        print(f"5000 лидов — {elapsed:.3f} с, SQL — {queries}")
     assert elapsed < 10
     assert queries < 200
     rows = _rows(path)
