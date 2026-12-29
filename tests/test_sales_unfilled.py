@@ -98,7 +98,8 @@ async def test_each_body_rechecked_before_send(
     await session.flush()
     await session.refresh(queued)
     assert queued.step == step
-    assert queued.body is not None and queued.body.startswith("Hello [Name].\n")
+    assert queued.body is not None
+    assert queued.body.startswith("Hello [Name].\n")
     refusal = mail.FollowupStoppedError if step == FIRST_STEP + 1 else NotReadyError
     with pytest.raises(refusal, match="подстановка без значения"):
         await stages.check_sales(session, queued)

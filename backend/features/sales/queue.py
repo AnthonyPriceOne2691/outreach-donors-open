@@ -25,11 +25,9 @@
 задачи и в консоли. Меряется отличие по тексту шаблона без блока настроек: правило записи 4.6a
 считает достижимость коридора по зонам.
 
-**Добивки (шаги 2–3) с зонами `rewrite` — тоже при сборке** (`followup_texts.py`): когда
-первое письмо легло в коридор и сходится с подписью, тот же писатель лида (`corridor.Writer`,
-расход — одной строкой) готовит их тексты, каждый в своём коридоре, и они ложатся у переписки
-лида; отправка добивки берёт их оттуда. Не легла — добивка уходит текстом шаблона, первое
-письмо встаёт в очередь; потолок модели встал на добивках — лид ждёт следующей сборки.
+**Добивки** (`followup_texts.py`) готовит тот же писатель лида, каждую в своём коридоре.
+Вне коридора берётся текст шаблона. До записи проверяются подстановки всех добивок.
+При достижении потолка модели или незаполненной подстановке лид ждёт следующей сборки.
 
 **Повтор сборки не задваивает**: у лида один диалог, у письма — ключ с контактом. Письмо в
 очереди, написанное не нынешней цепочкой, с прежними подписью и адресом или до правки лида,
@@ -273,10 +271,8 @@ def _current(row: _Lead, plan: Plan, found: Sender) -> bool:
     письма и после последней правки лида (`lead_edit.edited`). Снятое до отправки — не в очереди."""
     if row.queued is None or row.link is None or row.queued.status is not MessageStatus.QUEUED:
         return False
-    same = (row.link.chain_hypothesis_id, row.link.chain_version) == (
-        plan.chain.hypothesis_id,
-        plan.chain.version,
-    )
+    version = (plan.chain.hypothesis_id, plan.chain.version)
+    same = (row.link.chain_hypothesis_id, row.link.chain_version) == version
     queued = row.queued
     fresh = same and not edited(row.lead, queued)
     return fresh and letter.problem(queued.body or "", found, subject=queued.subject) is None
