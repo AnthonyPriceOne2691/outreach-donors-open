@@ -67,7 +67,12 @@ def test_human_reply_keeps_address(subject: str) -> None:
         ("Re: Delivery failed", "mailer-daemon@publisher.example", {}, ""),
         ("Re: Delivery failed", "postmaster@publisher.example", {}, ""),
         ("Re: Delivery failed", EDITOR, {"X-Failed-Recipients": EDITOR}, ""),
-        ("Re: Terms", EDITOR, {"Content-Type": "multipart/report; report-type=delivery-status"}, ""),
+        (
+            "Re: Terms",
+            EDITOR,
+            {"Content-Type": "multipart/report; report-type=delivery-status"},
+            "",
+        ),
         ("Re: Terms", "mailer-daemon@publisher.example", {}, "550 5.1.1 user unknown"),
         ("Re: Terms", EDITOR, {"Return-Path": "<>"}, "550 5.1.1 user unknown"),
     ],
@@ -84,6 +89,11 @@ def test_real_delivery_failure(
     "text",
     [
         "The page is no longer active",
+        "The email settings page is no longer active.",
+        "The email settings\npage is no longer active.",
+        "The mailbox settings page is not monitored.",
+        "The email verification link is no longer valid.",
+        "Страница настроек почты больше не активна.",
         "The page is no longer monitored.",
         "The website is not monitored.",
         "Страница больше не активна.",
@@ -105,6 +115,9 @@ def test_inactive_page_is_not_a_dead_mailbox(text: str) -> None:
     "text",
     [
         "This mailbox is no longer active",
+        "This email mailbox is no longer active.",
+        "The settings page is available. This mailbox is no longer active.",
+        "The email settings page is no longer active. This inbox is not monitored.",
         "This email address is no longer in use.",
         "This inbox is not monitored.",
         "This mailbox is no longer\nactive.",
@@ -167,6 +180,8 @@ async def test_inbox_keeps_answering_contact(session: AsyncSession, sent: Messag
     assert thread is not None
     assert thread.status is ThreadStatus.REPLIED
     held = await session.scalar(
-        select(func.count()).select_from(SuppressionModel).where(SuppressionModel.email == contact.email)
+        select(func.count())
+        .select_from(SuppressionModel)
+        .where(SuppressionModel.email == contact.email)
     )
     assert held == 0

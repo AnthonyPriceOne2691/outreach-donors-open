@@ -29,6 +29,12 @@ _DEPARTURE = re.compile(
     re.I,
 )
 _CLAUSE = re.compile(r"[.!?;,]|\b(?:but|and|но|а|и)\b", re.I)
+_OTHER_OBJECT = re.compile(
+    r"\b(?:pages?|websites?|sites?|links?|portals?|forms?|settings|profiles?|"
+    r"articles?|documents?|subscriptions?|services?|страниц\w*|сайт\w*|"
+    r"ссылк\w*|настройк\w*|форм[аыу]|профил\w*|стать[яию]|подписк\w*)\b",
+    re.I,
+)
 
 
 def notification_subject(subject: str) -> bool:
@@ -39,10 +45,11 @@ def notification_subject(subject: str) -> bool:
 
 
 def _about_mailbox(match: re.Match[str]) -> bool:
-    """Объект ищем рядом с признаком, в пределах одной части предложения."""
+    """Упоминание почты перед названием страницы относится к самой странице."""
     start = max(0, match.start() - 100)
     context = _CLAUSE.split(match.string[start : match.end()])[-1]
-    return _MAILBOX.search(context) is not None
+    nearest = _OTHER_OBJECT.split(context)[-1]
+    return _MAILBOX.search(nearest) is not None
 
 
 def dead_mailbox(body: str, *, no_reply: bool) -> bool:
