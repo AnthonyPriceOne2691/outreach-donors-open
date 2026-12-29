@@ -222,6 +222,7 @@ def run_stats(
     stats: dict[str, object] = {
         "keywords": candidates.keywords,
         "serp_results": candidates.results,
+        "serp_cost_usd": candidates.cost_usd,
         "serp_summary": candidates.serp_summary,
         "unique_hosts": len(candidates.hosts),
         "duplicates_collapsed": candidates.duplicates,

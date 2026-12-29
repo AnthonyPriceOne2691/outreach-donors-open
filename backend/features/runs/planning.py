@@ -332,6 +332,7 @@ async def gather_candidates(
     depth_pages: int = 1,
     start_page: int = 1,
     watch: SerpWatch | None = None,
+    watch_factory: Callable[[float], SerpWatch] | None = None,
 ) -> Candidates:
     """Выдача по ключам → уникальные корневые домены.
 
@@ -345,6 +346,9 @@ async def gather_candidates(
     lock = _purchase_locks.setdefault(id(provider), asyncio.Lock())
     async with lock:
         before = getattr(provider, "spent", 0.0)
+        # Слушатель постановки получает исходный счётчик именно этой покупки.
+        if watch_factory is not None:
+            watch = watch_factory(before)
         with refusal_scope() as refused:
             answer = await provider.search(
                 keywords, country, depth_pages=depth_pages, **_named(watch, start_page)
