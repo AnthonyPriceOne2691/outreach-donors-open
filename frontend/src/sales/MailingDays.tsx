@@ -5,8 +5,8 @@
  *
  * **Числа — прогноза** (`GET /letters/forecast`): мощность дня — правилом экрана «Домены рассылки»
  * с разгоном (ящик, ещё не писавший, начинает его в первый день отправки), план первых — мощность,
- * но не больше, чем есть что отправить (у продаж — сначала очередь, затем лиды, которым сборка
- * напишет); добивки — условием прохода добивок. Почему в день уйдёт меньше мощности или ничего —
+ * но не больше, чем есть что отправить. У продаж после очереди учитывается известный запас сборки.
+ * Добивки — условием прохода добивок. Почему в день уйдёт меньше мощности или ничего —
  * словами сервера в той же строке: день без окна получателя — ноль с причиной, а не мощность,
  * которую некому потратить.
  *
@@ -130,10 +130,12 @@ export interface PlanWords {
   supply: string;
 }
 
-const SALES_WORDS: PlanWords = {
-  boxes: 'ящики продаж',
-  supply: 'сначала очередь, затем лиды, которым сборка напишет',
-};
+/** Без сведений о запасе сервер планирует только очередь. Нулевой запас известен. */
+function salesSupply(extra: MailingForecastView['supply_extra']): string {
+  if (extra === null) return 'только письма в очереди. Запас сборки неизвестен';
+  if (extra === 0) return 'только письма в очереди. Запас сборки равен нулю';
+  return 'сначала очередь, затем лиды, которым сборка напишет';
+}
 
 function PlanHint({ words, window }: { words: PlanWords; window: string }) {
   return (
@@ -461,7 +463,8 @@ function Layer({ title, shown, children }: { title: string; shown: boolean; chil
 }
 
 /** План и факт — вкладками: заголовок блока — переключатель, «как считается» — у каждой вкладки. */
-export function MailingDaysTabs({ view, words = SALES_WORDS }: PlanProps) {
+export function MailingDaysTabs({ view, words }: PlanProps) {
+  const planWords = words ?? { boxes: 'ящики продаж', supply: salesSupply(view.supply_extra) };
   const narrow = useMediaQuery(NARROW, false, { getInitialValueInEffect: false }) === true;
   const [tab, setTab] = useState<'plan' | 'past'>('plan');
   const plan = tab === 'plan';
@@ -479,7 +482,7 @@ export function MailingDaysTabs({ view, words = SALES_WORDS }: PlanProps) {
           style={narrow ? { flex: 1 } : undefined}
         />
         <InfoHint name={`Как считается «${title}»`} width={360}>
-          {plan ? <PlanHint words={words} window={windowLine(view)} /> : PAST_HINT}
+          {plan ? <PlanHint words={planWords} window={windowLine(view)} /> : PAST_HINT}
         </InfoHint>
       </Group>
       <div style={LAYERS}>

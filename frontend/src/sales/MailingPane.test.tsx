@@ -164,6 +164,8 @@ describe('рассылка: режим и срок очереди', () => {
 
     expect(eta.getByText('Уйдёт к').nextElementSibling).toHaveTextContent('ср 04.11');
     expect(eta.getByText('Дней отправки').nextElementSibling).toHaveTextContent('3');
+    expect(eta.getByText('считая сегодня')).toBeVisible();
+    expect(eta.queryByText('сегодня не входит')).toBeNull();
     expect(eta.getByText('Часов').nextElementSibling).toHaveTextContent('≈ 54,3 ч');
     expect(eta.getByText('В очереди').nextElementSibling).toHaveTextContent('96');
     expect(eta.queryByText(/автоотправка стоит/)).toBeNull();
@@ -173,6 +175,55 @@ describe('рассылка: режим и срок очереди', () => {
       .setup()
       .hover(eta.getByRole('button', { name: 'Как считается «Когда уйдёт очередь»' }));
     expect(await screen.findByText(plain(AUTO_WORDS))).toBeInTheDocument();
+  });
+
+  it.each([
+    { sending: false, reason: 'окно получателя на сегодня закрылось в 22:00 UTC' },
+    { sending: true, reason: 'дневной лимит исчерпан' },
+  ])('сегодня не входит в срок очереди, если $reason', async ({ sending, reason }) => {
+    const days = FORECAST.days.map((day, index) =>
+      index === 0
+        ? { ...day, sending_day: sending, planned_first: 0, followups_due: 0, why_not: reason }
+        : day,
+    );
+    const forecast = {
+      ...FORECAST_MANUAL,
+      now: sending ? '2026-11-02T16:00:00Z' : '2026-11-02T23:00:00Z',
+      queued_first: 63,
+      today: { ...FORECAST.today, remaining_first: sending ? 0 : 24 },
+      days,
+      queue_eta: {
+        day: '2026-11-04',
+        sending_days: 2,
+        hours: null,
+        words: 'Последнее письмо очереди ожидается в среду, дней отправки — 2.',
+      },
+    };
+    await openMailing({
+      [MAILING_ROUTE]: { body: MAILING_MANUAL },
+      [FORECAST_ROUTE]: { body: forecast },
+    });
+    const eta = within(region('Когда уйдёт очередь'));
+
+    expect(eta.getByText('Дней отправки').nextElementSibling).toHaveTextContent(/^2$/);
+    expect(eta.getByText('сегодня не входит')).toBeVisible();
+    expect(eta.queryByText('считая сегодня')).toBeNull();
+    expect(eta.getByText('Уйдёт к').nextElementSibling).toHaveTextContent('ср 04.11');
+    expect(cells(rowOf(region('План на 7 дней'), 'пн 02.11')).slice(1, 4)).toEqual([
+      '30',
+      '6',
+      '6',
+    ]);
+  });
+
+  it('окно открыто и на сегодня запланированы первые письма — сегодня входит в срок', async () => {
+    const forecast = { ...FORECAST, now: '2026-11-02T16:00:00Z' };
+    await openMailing({ [FORECAST_ROUTE]: { body: forecast } });
+    const eta = within(region('Когда уйдёт очередь'));
+
+    expect(eta.getByText('Дней отправки').nextElementSibling).toHaveTextContent(/^3$/);
+    expect(eta.getByText('считая сегодня')).toBeVisible();
+    expect(eta.queryByText('сегодня не входит')).toBeNull();
   });
 
   it('автоотправка стоит — плашкой у срока словами сервера; срок тот же, при условии, что остановку снимут', async () => {
