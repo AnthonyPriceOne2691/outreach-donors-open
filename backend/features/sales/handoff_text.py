@@ -154,6 +154,17 @@ def why_line(why: str) -> tuple[str, ...]:
     return (f"{WHY}{why.strip()}",) if why.strip() else ()
 
 
+def attributed_phones(entries: Sequence[tuple[str, str]]) -> tuple[str, ...]:
+    """Подписываем номера в обоих текстах, только если их дали разные люди."""
+    authors = {sender.casefold() for _, sender in entries}
+    if len(authors) <= 1:
+        return tuple(phone for phone, _ in entries)
+    return tuple(
+        f"{phone} ({shown_address(sender) if sender else 'автор неизвестен'})"
+        for phone, sender in entries
+    )
+
+
 def phone_line(phones: Sequence[str]) -> tuple[str, ...]:
     """Строка «Телефон: …» со всеми номерами через запятую; номеров нет — строки нет."""
     return (f"{PHONE}{', '.join(phones)}",) if phones else ()

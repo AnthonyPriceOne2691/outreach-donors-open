@@ -16,6 +16,7 @@
   по каналу: созвон, Telegram, «ответьте письмом»; в одном предложении со
   ссылкой созвона или Telegram «напишите» — тот же призыв, а не второй.
 - **Язык** — как у письма собеседника, по алфавиту (`reading.language_of`).
+  В английском черновике даже одна кириллическая буква вне ссылок — нарушение.
 - **Форма** — от двух до пяти предложений, без «!» и эмодзи.
 - **Отсрочка** — уже сказанную в переписке не повторять: обещание выполняют.
 
@@ -27,6 +28,7 @@ from __future__ import annotations
 
 import re
 from collections.abc import Iterable
+from decimal import Decimal
 
 from backend.features.sales.agent import reading
 from backend.features.sales.agent.facts import Context
@@ -59,15 +61,24 @@ def _named(channels: Iterable[str]) -> str:
     return ", ".join(_WORDS[channel] for channel in _WORDS if channel in set(channels))
 
 
+def _foreign_amounts(draft: str, records: Iterable[str], amounts: set[Decimal]) -> set[Decimal]:
+    """Каждую цену сверяем с одной записью базы вместе с валютой."""
+    priced = {pair for record in records for pair in reading.prices_in(record)}
+    prices = reading.prices_in(draft)
+    foreign = {value for value, _ in prices - priced}
+    # Сумму без надёжно распознанной валюты нельзя подтвердить одним числом.
+    return foreign | (amounts - {value for value, _ in prices})
+
+
 def foreign_numbers(draft: str, *, incoming: str, known: Iterable[str]) -> list[str]:
     """Числа черновика не из базы и не из письма собеседника; суммы — не из базы."""
-    base = "\n".join(known)
-    allowed = reading.numbers_in(base) | reading.numbers_in(incoming)
-    priced = reading.amounts_in(base)
+    records = tuple(known)
+    allowed = reading.numbers_in("\n".join(records)) | reading.numbers_in(incoming)
     amounts = reading.amounts_in(draft)
+    foreign = _foreign_amounts(draft, records, amounts)
     found = []
-    for value in sorted(reading.numbers_in(draft)):
-        if value in amounts and value not in priced:
+    for value in sorted(reading.numbers_in(draft) | foreign):
+        if value in foreign:
             found.append(
                 f"сумма {value:f} не из базы — суммы называем только из базы знаний, даже если "
                 "собеседник назвал свою: уберите её или возьмите из фактов"
@@ -133,12 +144,19 @@ def cta_problems(draft: str, context: Context) -> list[str]:
     return []
 
 
+def _script_problem(draft: str, language: str) -> list[str]:
+    if language == "en" and reading.has_cyrillic(draft):
+        return ["язык черновика — в английском письме есть кириллица: пишите по-английски"]
+    return []
+
+
 def language_problem(draft: str, *, incoming: str) -> list[str]:
-    """Язык черновика — как у письма собеседника. Язык письма не определён — не здесь:
-    такое письмо судья отдаёт человеку целиком (`judge.py`)."""
+    """Письмо с неопределённым языком судья отдаёт человеку целиком (`judge.py`)."""
     letter, drafted = reading.language_of(incoming), reading.language_of(draft)
-    if letter is None or drafted == letter:
+    if letter is None:
         return []
+    if drafted == letter:
+        return _script_problem(draft, letter)
     return [
         f"язык черновика — {drafted or 'не определён'}, а письма собеседника — {letter}: "
         "пишите на языке письма"

@@ -35,7 +35,7 @@ from backend.config import sales as cfg
 from backend.features.ops.alarms import Concern
 from backend.features.sales.telegram import MAX_CHARS
 from backend.features.sales.weekly import Numbers, Plan, Problem, Week, WeeklyReport
-from backend.features.sales.weekly_counts import AUTO, KINDS, Handed, Mail
+from backend.features.sales.weekly_counts import AUTO, KINDS, Expense, Handed, Mail
 from backend.shared.net.idn import shown_address, shown_host
 from backend.shared.spreadsheet import inert
 
@@ -88,9 +88,12 @@ def sections(
     (сообщение в группу); `None` — целиком (экран). `fold` — экран: похожие проблемы без повода
     для беспокойства — одной строкой, их строки — в `Section.details`."""
     total = report.total
+    contacts = [_contacts(total)]
+    if fold:
+        contacts.append(f"{report.week.words()} (Москва)")
     return [
-        Section("contacts", "Контакты", [_contacts(total)]),
-        Section("sends", "Отправки", [_sends(total)]),
+        Section("contacts", "Контакты", contacts),
+        Section("sends", "Отправки", [_sends(total), *_expense_lines(report)]),
         Section("delivery", "Доставляемость", _delivery(total, report.mail)),
         Section("replies", "Ответы", _replies(total)),
         Section("dialogs", "Диалоги", [_dialogs(total)]),
@@ -111,17 +114,54 @@ def _steps(steps: tuple[int, ...]) -> str:
 
 def _sends(n: Numbers) -> str:
     return (
-        f"первое письмо получили лидов — {n.funnel.sent}; писем по шагам цепочки: {_steps(n.steps)}"
+        f"лиды первого письма недели: отправлено — {n.funnel.sent}; "
+        f"писем по шагам цепочки: {_steps(n.steps)}"
     )
+
+
+def _expense_rows(report: WeeklyReport) -> Iterator[tuple[str, Expense]]:
+    """Недельный итог и его части по Москве в календарном порядке."""
+    yield "неделю", report.expense
+    for month, expense in sorted(report.expense_by_month.items()):
+        yield f"{month:%m.%Y}", expense
+
+
+def _expense_lines(report: WeeklyReport) -> Iterator[str]:
+    for period, expense in _expense_rows(report):
+        title = "Расход" if period == "неделю" else "Из них"
+        yield (
+            f"{title} за {period} — писем {expense.letters}, "
+            f"разборов ответов {expense.reply_calls}, токенов {expense.reply_tokens}"
+        )
+
+
+def _in_transit(n: Numbers) -> int:
+    """Лиды первого письма недели без подтверждения доставки и без отказа."""
+    return n.funnel.sent - n.funnel.delivered - n.funnel.bounced
 
 
 def _delivery(n: Numbers, mail: Mail) -> list[str]:
     """Доставляемость: воронка недели, жалобы, паузы и ящики. Какой ящик и почему встал на
     паузу — в проблемах: это тревога недели."""
-    weekly = _pairs(("доставлено", n.funnel.delivered), ("отказ", n.funnel.bounced))
+    weekly = _pairs(
+        ("доставлено", n.funnel.delivered),
+        ("отказ", n.funnel.bounced),
+        ("в пути", _in_transit(n)),
+    )
     boxes = _pairs(("жалоб на спам", mail.complaints), ("пауз ящиков", len(mail.pauses)))
     idle = f"сейчас не пишут ящиков — {mail.idle} из {mail.boxes}"
     return [f"лиды первого письма недели: {weekly}", f"{boxes}; {idle}"]
+
+
+ANSWER_SHARE = "доля ответивших среди отправленных"
+
+
+def _answer_share(n: Numbers) -> str:
+    """Доля ответивших среди лидов первого письма недели, включая поздние ответы."""
+    if n.funnel.sent == 0:
+        return "—"
+    percent = f"{100 * n.funnel.answered / n.funnel.sent:.1f}"
+    return percent.removesuffix(".0").replace(".", ",") + "%"
 
 
 def _replies(n: Numbers) -> list[str]:
@@ -131,6 +171,7 @@ def _replies(n: Numbers) -> list[str]:
         f"ответов за неделю — {n.answers}: {kinds}",
         f"автоответов — {n.replies[AUTO]} (ответом не считаются); "
         f"из лидов первого письма недели {funnel}",
+        f"{ANSWER_SHARE} — {_answer_share(n)}",
     ]
 
 
@@ -311,7 +352,7 @@ def number_lines(name: str, n: Numbers) -> Iterator[Line]:
         ("контакты", name, "готово к письмам", n.ready),
         ("контакты", name, "отсеяно очисткой", n.rejected),
         ("контакты", name, "ждут очистки", n.cleaning),
-        ("отправки", name, "первое письмо получили лидов", n.funnel.sent),
+        ("отправки", name, "отправлено (лиды недели)", n.funnel.sent),
         ("отправки", name, "в очереди лидов (воронка недели)", n.funnel.queued),
     )
     yield from (
@@ -321,12 +362,14 @@ def number_lines(name: str, n: Numbers) -> Iterator[Line]:
     yield from (
         ("доставляемость", name, "доставлено (лиды недели)", n.funnel.delivered),
         ("доставляемость", name, "отказ (лиды недели)", n.funnel.bounced),
+        ("доставляемость", name, "в пути (лиды недели)", _in_transit(n)),
         ("ответы", name, "ответов за неделю", n.answers),
     )
     yield from (("ответы", name, KIND_WORDS[kind], n.replies[kind]) for kind in KINDS)
     yield from (
         ("ответы", name, "автоответов", n.replies[AUTO]),
         ("ответы", name, "ответили (лиды недели)", n.funnel.answered),
+        ("ответы", name, ANSWER_SHARE, _answer_share(n)),
         ("ответы", name, "переданы (лиды недели)", n.funnel.handed_off),
         ("диалоги", name, "активных", n.dialogs.active),
         ("диалоги", name, "молчащих", n.dialogs.silent),
@@ -337,10 +380,20 @@ def number_lines(name: str, n: Numbers) -> Iterator[Line]:
     )
 
 
+def _expense_csv(report: WeeklyReport) -> Iterator[Line]:
+    for period, expense in _expense_rows(report):
+        when = period if period == "неделю" else f"{period} в пределах недели"
+        yield ("расход", "Всего", f"писем за {when}", expense.letters)
+        yield ("расход", "Всего", f"разборов ответов за {when}", expense.reply_calls)
+        yield ("расход", "Всего", f"токенов за {when}", expense.reply_tokens)
+
+
 def _lines(report: WeeklyReport) -> Iterator[Line]:
+    yield ("период", "Всего", "неделя по Москве", report.week.words())
     for row in report.rows:
         yield from number_lines(row.name, row.numbers)
     yield from number_lines("Всего", report.total)
+    yield from _expense_csv(report)
     mail = report.mail
     yield from (
         ("доставляемость", "Всего", "жалоб на спам", mail.complaints),
