@@ -5,9 +5,6 @@ from __future__ import annotations
 import logging
 from typing import TYPE_CHECKING
 
-from backend.features.core import stages
-from backend.features.outreach import followup_caps
-
 if TYPE_CHECKING:
     from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -20,9 +17,11 @@ UNAVAILABLE = "политика этапа недоступна"
 
 async def followup_daily(session: AsyncSession, stage: Stage) -> tuple[int | None, str]:
     """Вернуть действующий предел и источник. При отказе предел остаётся неизвестным."""
+    from backend.features.ops import limit_mail
+
     try:
-        policy = await stages.mail_policy(session, stage, "Лимит добивок с ящика")
-    except stages.SalesNotConnectedError:
+        policy = await limit_mail.stages.mail_policy(session, stage, "Лимит добивок с ящика")
+    except limit_mail.stages.SalesNotConnectedError:
         logger.warning(
             "Суточный предел добивок для %s неизвестен, %s",
             stage.value,
@@ -37,4 +36,4 @@ async def followup_daily(session: AsyncSession, stage: Stage) -> tuple[int | Non
         if cap is None
         else "политика этапа MailPolicy.followup_per_sender_per_day"
     )
-    return followup_caps.daily_cap(cap), source
+    return limit_mail.followup_caps.daily_cap(cap), source

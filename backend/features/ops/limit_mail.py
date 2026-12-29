@@ -27,6 +27,7 @@ from sqlalchemy import func, select
 
 from backend.config import outreach as cfg
 from backend.config import sales as sales_cfg
+from backend.features.core import stages as stages
 from backend.features.core.domain import Stage
 from backend.features.core.models.outreach import MessageModel, SenderModel, SendingDomainModel
 from backend.features.core.window import SendWindow
@@ -45,7 +46,7 @@ if TYPE_CHECKING:
 
 SERVICE, UNIT = "Почта", "писем"
 
-#: Платят тарифом почтовой платформы; ноль сказал бы «бесплатно».
+_followup_daily = mail_caps.followup_daily
 COST_NOTE = "Платят тарифом почтовой платформы, а не за письмо"
 
 #: Почему не меняется — разные причины, обе словами строки.
@@ -246,12 +247,9 @@ def _box_row(lane: _Lane, own: Sequence[SenderModel], facts: _Facts) -> LimitRow
 async def _followup_row(
     session: AsyncSession, lane: _Lane, own: Sequence[SenderModel], facts: _Facts
 ) -> LimitRow:
-    """Суточный предел берём из политики этапа тем же правилом, что и при отправке.
-
-    Часовой предел общий. Выбрано — у самого занятого ящика этапа.
-    """
+    """Суточный предел задаёт политика этапа, часовой общий. Счёт по самому занятому ящику."""
     hourly_source = ".env OUTREACH_FOLLOWUP_PER_SENDER_PER_HOUR"
-    daily, daily_source = await mail_caps.followup_daily(session, lane.stage)
+    daily, daily_source = await _followup_daily(session, lane.stage)
     return replace(
         BLANK,
         key=f"{lane.prefix}.followup",

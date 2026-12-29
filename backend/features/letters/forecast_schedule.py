@@ -1,8 +1,6 @@
 """Расписание добивок по дням и ящикам без обращения к базе.
 
-Фактическая пауза определяет первую доступную минуту ящика. Для следующих
-писем ещё нет номера, поэтому прогноз использует среднюю паузу этапа.
-Очередь сроков и история часа сохраняются при переходе к следующему дню.
+Первая пауза фактическая, следующие — средние. История часа сохраняется между днями.
 """
 
 from __future__ import annotations
@@ -147,7 +145,9 @@ def for_stage(
 
     Ближайший срок ящика при этом всегда учитывает фактическую паузу.
     """
-    scheduled, first = _schedule(chains, now, days)
+    from backend.features.letters import forecast
+
+    scheduled, first = forecast._schedule(chains, now, days)
     if (
         stage is Stage.SALES
         and policy.followup_per_sender_per_day is None

@@ -1,13 +1,10 @@
 """Атомарный захват срока добивки и данные для следующего письма цепочки.
 
-Выбор строки и погашение срока выполняет один запрос. После захвата читаем
-домен и якорь переписки, снимаем след отказа прошлой попытки. Транзакцию
-фиксирует проход перед отправкой письма.
+Один запрос гасит срок. Транзакцию фиксирует проход до отправки.
 """
 
 from __future__ import annotations
 
-import logging
 from dataclasses import dataclass
 from datetime import datetime
 
@@ -20,9 +17,6 @@ from backend.features.core.models.outreach import CampaignModel, MessageModel
 from backend.features.letters import followup_refusal, thread_first
 from backend.features.letters.building import attempt_of
 from backend.features.outreach.repository import followup_pending
-
-logger = logging.getLogger("backend.features.letters.followups")
-
 
 class FollowupError(RuntimeError):
     """Добивку отправить нельзя, и причина названа."""
@@ -73,9 +67,11 @@ async def claim(
     awake: tuple[ColumnElement[bool], ...],
 ) -> Claimed | None:
     """Погасить ближайший доступный срок. При равенстве сроков первым идёт старшее письмо."""
+    from backend.features.letters import followups
+
     pick = (
         select(MessageModel.id)
-        .where(*due(moment), take, *awake)
+        .where(*followups._due(moment), take, *awake)
         .order_by(MessageModel.next_action_at, MessageModel.id)
         .limit(1)
         .with_for_update(skip_locked=True)
@@ -102,16 +98,16 @@ async def claim(
     if row is None:
         return None
 
-    host = await _host(session, row[3])
+    host = await followups._host(session, row[3])
     await followup_refusal.clear(session, row[1], row[6] + 1)
     anchor = await thread_first.anchor(session, row[1]) or row[7]
     if anchor is None:
-        logger.warning(
+        followups.logger.warning(
             "добивки: %s — у первого письма нет своего Message-ID, "
             "добивка уйдёт без заголовков цепочки",
             host,
         )
-    return Claimed(
+    return followups.Claimed(
         previous_id=row[0],
         thread_id=row[1],
         campaign_id=row[2],

@@ -89,7 +89,7 @@ from backend.features.outreach import followup_caps
 
 logger = logging.getLogger(__name__)
 
-# Прежние имена доступны обработчикам добивок и вызывающему коду.
+_host = followup_claim._host
 FollowupError = followup_claim.FollowupError
 Claimed = followup_claim.Claimed
 _due = followup_claim.due

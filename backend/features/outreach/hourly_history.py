@@ -1,8 +1,4 @@
-"""Общий часовой счёт добивок и перезапросов цены для прохода и прогноза.
-
-Письмо на нижней границе часа ещё занимает место. Ответы в переписке
-и первые письма в этот счёт не входят.
-"""
+"""Часовой счёт добивок и перезапросов цены с включённой нижней границей."""
 
 from __future__ import annotations
 
@@ -26,11 +22,15 @@ def chain_followup() -> ColumnElement[bool]:
 
 def in_hourly_lane() -> ColumnElement[bool]:
     """Общее условие для прохода добивок и перезапроса цены."""
-    return or_(chain_followup(), MessageModel.step == RECHECK_STEP)
+    from backend.features.outreach import followup_caps
+
+    return or_(followup_caps.chain_followup(), MessageModel.step == RECHECK_STEP)
 
 
 def _recent(now: datetime) -> ColumnElement[bool]:
-    return and_(in_hourly_lane(), MessageModel.sent_at >= now - HOUR)
+    from backend.features.outreach import followup_caps
+
+    return and_(followup_caps.in_hourly_lane(), MessageModel.sent_at >= now - followup_caps.HOUR)
 
 
 async def this_hour_of(session: AsyncSession, sender_id: int, now: datetime) -> int:
