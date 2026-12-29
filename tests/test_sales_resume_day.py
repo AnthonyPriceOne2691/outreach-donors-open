@@ -297,6 +297,37 @@ async def test_disconnected_sales_has_no_plan(
     assert day.quiet_full == ()
 
 
+async def test_followup_box_disabled_after_classification(
+    session: AsyncSession, world: w.World
+) -> None:
+    pending, _ = await queue._make(session, world, 90, followup=True)
+    await w.mailbox(session, "other@alternate.example.test")
+    await session.flush()
+    decisions = await resume_reasons.reasons(session, now=NOW)
+    [decision] = decisions
+    assert decision.reason is resume_reasons.Reason.READY
+    assert decision.row.message_id == pending.id
+    assert not decision.row.first
+    active = await resume_day.plan(session, now=NOW, decisions=decisions)
+    [letter] = active.letters
+    assert letter.row.message_id == pending.id
+    assert letter.sender_id == world.sales_box.id
+
+    senders.disable(world.sales_box, "пауза после классификации", now=NOW)
+    await session.flush()
+    before = await sample._snapshot(session)
+    statement = select(SenderModel.__table__).order_by(SenderModel.id)
+    senders_before = (await session.execute(statement)).all()
+    day = await resume_day.plan(session, now=NOW, decisions=decisions)
+    assert day.blocked is None
+    assert day.followups == 0
+    assert day.letters == ()
+    assert day.quiet_full == ()
+    assert not session.dirty
+    assert await sample._snapshot(session) == before
+    assert (await session.execute(statement)).all() == senders_before
+
+
 async def test_empty_and_naive_time(session: AsyncSession, world: w.World) -> None:
     day = await resume_day.plan(session, now=NOW)
     assert (day.first, day.followups, day.quiet_full) == (0, 0, ())
