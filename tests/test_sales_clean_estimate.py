@@ -34,7 +34,9 @@ async def world(session: AsyncSession, monkeypatch: pytest.MonkeyPatch) -> World
 async def _held(world: World, candidates: list[tuple[str, SalesHypothesisModel]]) -> None:
     previous = await world.hypothesis_named("Прежний держатель")
     holder = await world.lead(
-        f"ivan@{HOST}", status=LeadStatus.REJECTED, hypothesis=previous
+        f"ivan@{HOST}",
+        status=LeadStatus.REJECTED,
+        hypothesis=previous,
     )
     note = HELD.say(lead=holder.id, hypothesis=previous.name, host=HOST)
     for email, owner in candidates:
