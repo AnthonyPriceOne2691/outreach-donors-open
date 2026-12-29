@@ -81,6 +81,11 @@ def _gap(kind: KbKind, language: str, of_kind: Sequence[Fact]) -> Gap:
     return Gap(kind, language, elsewhere, f"{what} {in_language(language)} нет — {without}")
 
 
+def _price_language(fact: Fact) -> str:
+    """Язык письма для сравнения цен. Если он не найден, сохраняем исходный код записи."""
+    return next((code for code in LANGUAGES if speaks(fact, code)), fact.language)
+
+
 def _price_groups(
     found: Sequence[Fact],
 ) -> dict[tuple[str, str, str], dict[int, set[Decimal]]]:
@@ -89,8 +94,7 @@ def _price_groups(
     for fact in found:
         if fact.kind is not KbKind.PRICE_POLICY or not fact.tags:
             continue
-        # Агент видит en и en-us вместе. Для остальных языков сохраняем исходный код.
-        language = next((code for code in LANGUAGES if speaks(fact, code)), fact.language)
+        language = _price_language(fact)
         for amount, currency in prices_in(f"{fact.title}: {fact.text}"):
             for tag in fact.tags:
                 group = groups.setdefault((language, tag, currency), {})

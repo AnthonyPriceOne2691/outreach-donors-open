@@ -3407,9 +3407,9 @@
       "worst": "autobuild_line:204"
     },
     "backend/features/sales/autobuild.py": {
-      "lines": 482,
+      "lines": 474,
       "complexity": 8,
-      "worst": "queued:197"
+      "worst": "queued:192"
     },
     "backend/features/sales/autobuild_alarm.py": {
       "lines": 119,
@@ -3467,9 +3467,9 @@
       "worst": "apply:163"
     },
     "backend/features/sales/chain_text.py": {
-      "lines": 494,
+      "lines": 500,
       "complexity": 8,
-      "worst": "zones_of:274"
+      "worst": "zones_of:280"
     },
     "backend/features/sales/clean_claim.py": {
       "lines": 69,
@@ -3512,7 +3512,7 @@
       "worst": "guess:72"
     },
     "backend/features/sales/company_hold.py": {
-      "lines": 429,
+      "lines": 440,
       "complexity": 5,
       "worst": "split:243"
     },
@@ -3642,7 +3642,7 @@
       "worst": "edit:399"
     },
     "backend/features/sales/hypothesis_countries.py": {
-      "lines": 148,
+      "lines": 149,
       "complexity": 6,
       "worst": "checked_codes:84"
     },
@@ -3677,9 +3677,9 @@
       "worst": "change:345"
     },
     "backend/features/sales/kb_gaps.py": {
-      "lines": 165,
+      "lines": 171,
       "complexity": 6,
-      "worst": "_price_groups:84"
+      "worst": "_price_groups:89"
     },
     "backend/features/sales/kb_load.py": {
       "lines": 183,
@@ -3757,14 +3757,14 @@
       "worst": "_pattern:114"
     },
     "backend/features/sales/letter.py": {
-      "lines": 162,
+      "lines": 167,
       "complexity": 7,
-      "worst": "problem:99"
+      "worst": "problem:104"
     },
     "backend/features/sales/letter_price.py": {
-      "lines": 66,
-      "complexity": 7,
-      "worst": "matches:17"
+      "lines": 73,
+      "complexity": 8,
+      "worst": "first_matches:32"
     },
     "backend/features/sales/limits.py": {
       "lines": 277,
@@ -3916,6 +3916,11 @@
       "complexity": 7,
       "worst": "build:145"
     },
+    "backend/features/sales/queue_facts.py": {
+      "lines": 24,
+      "complexity": 1,
+      "worst": "letter_facts:15"
+    },
     "backend/features/sales/queue_jobs.py": {
       "lines": 104,
       "complexity": 4,
@@ -3992,9 +3997,9 @@
       "worst": "_group:144"
     },
     "backend/features/sales/resume_reasons.py": {
-      "lines": 246,
+      "lines": 238,
       "complexity": 13,
-      "worst": "_decide:193"
+      "worst": "_decide:185"
     },
     "backend/features/sales/resume_rows.py": {
       "lines": 114,
@@ -4047,7 +4052,7 @@
       "worst": "_judge_line:100"
     },
     "backend/features/sales/segment_facts.py": {
-      "lines": 351,
+      "lines": 356,
       "complexity": 10,
       "worst": "_form:232"
     },
@@ -4112,7 +4117,7 @@
       "worst": "live:194"
     },
     "backend/features/sales/segment_queue.py": {
-      "lines": 240,
+      "lines": 271,
       "complexity": 6,
       "worst": "_due:177"
     },
@@ -4137,7 +4142,7 @@
       "worst": "decide:278"
     },
     "backend/features/sales/segment_rules.py": {
-      "lines": 382,
+      "lines": 386,
       "complexity": 5,
       "worst": "market:108"
     },
@@ -4182,9 +4187,9 @@
       "worst": "_cached:305"
     },
     "backend/features/sales/segment_waits.py": {
-      "lines": 236,
-      "complexity": 13,
-      "worst": "_cleaning:156"
+      "lines": 244,
+      "complexity": 11,
+      "worst": "_cleaning:159"
     },
     "backend/features/sales/segment_watch.py": {
       "lines": 174,
@@ -4267,14 +4272,14 @@
       "worst": "after_spent:48"
     },
     "backend/features/sales/verifier.py": {
-      "lines": 424,
+      "lines": 426,
       "complexity": 8,
-      "worst": "verify:223"
+      "worst": "verify:225"
     },
     "backend/features/sales/verify_again.py": {
-      "lines": 184,
-      "complexity": 5,
-      "worst": "later:109"
+      "lines": 195,
+      "complexity": 7,
+      "worst": "later:117"
     },
     "backend/features/sales/verify_again_jobs.py": {
       "lines": 240,
@@ -4317,9 +4322,9 @@
       "worst": "_problems:260"
     },
     "backend/features/sales/zone_country.py": {
-      "lines": 70,
+      "lines": 71,
       "complexity": 6,
-      "worst": "country_of_host:63"
+      "worst": "country_of_host:64"
     },
     "backend/features/serp/__init__.py": {
       "lines": 1,

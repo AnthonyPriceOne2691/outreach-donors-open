@@ -13,6 +13,17 @@ def _price(number: int, language: str, text: str, tag: str = "audit") -> kb.Fact
     return kb.Fact(number, KbKind.PRICE_POLICY, language, tag.title(), text, (tag,))
 
 
+def test_price_keeps_region_outside_letter_languages() -> None:
+    entries = [
+        _price(1, "pt-br", "$100"),
+        _price(2, "pt-br", "$120"),
+        _price(3, "pt", "$150"),
+    ]
+    conflicts = [gap for gap in kb_gaps.gaps(entries) if gap.price_conflict]
+    expected = "Две цены у «audit»: $100 и $120, агент может назвать любую"
+    assert [(gap.language, gap.words) for gap in conflicts] == [("pt-br", expected)]
+
+
 def test_price_en_region() -> None:
     entries = [_price(1, "en", "$100"), _price(2, "en-us", "$120")]
     situation = Situation(Label.ASKS_PRICE, tags=("audit",))
