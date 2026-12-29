@@ -3696,20 +3696,30 @@
       "complexity": 7,
       "worst": "asked_wait:114"
     },
+    "backend/features/sales/kpi_csv.py": {
+      "lines": 85,
+      "complexity": 5,
+      "worst": "_arguments:30"
+    },
     "backend/features/sales/kpi_export.py": {
-      "lines": 459,
+      "lines": 496,
       "complexity": 9,
-      "worst": "_delivery_issues:241"
+      "worst": "_delivery_issues:272"
     },
     "backend/features/sales/kpi_index.py": {
-      "lines": 97,
-      "complexity": 0,
-      "worst": "—"
+      "lines": 108,
+      "complexity": 1,
+      "worst": "for_month:105"
     },
     "backend/features/sales/kpi_totals.py": {
-      "lines": 23,
-      "complexity": 0,
-      "worst": "—"
+      "lines": 34,
+      "complexity": 1,
+      "worst": "for_month:31"
+    },
+    "backend/features/sales/kpi_units.py": {
+      "lines": 43,
+      "complexity": 2,
+      "worst": "read_units:26"
     },
     "backend/features/sales/lead_addresses.py": {
       "lines": 36,
