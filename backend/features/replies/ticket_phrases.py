@@ -434,6 +434,7 @@ SERVICE_FOLLOWUP_RE = re.compile(
     r"(?:you\s+will\s+be\s+notified(?:\s+via\s+email)?(?:\s+once\s+an\s+agent\s+responds)?|"
     r"если\s+предложение\s+заинтересует,?\s+с\s+вами\s+свяжутся|"
     r"your\s+enquiry\s+is\s+important\s+to\s+us|thank\s+you\s+for\s+your\s+email|"
+    r"our\s+team\s+will\s+(?:reply|respond)\s+soon|"
     r"in\s+the\s+meantime,?\s+you\s+may\s+find\s+a\s+quick\s+answer\s+to\s+your\s+question"
     r"\s+in\s+our\s+help\s+cent(?:re|er)|(?:kind\s+regards|cheers),\s+(?:[\w-]+\s+){0,4}"
     r"(?:support|customer\s+service)\s+team|for\s+your\s+security,?\s+please\s+confirm"

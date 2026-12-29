@@ -36,8 +36,8 @@ _RUSSIAN_REQUEST = re.compile(
     re.I,
 )
 _WORD_COURTESY = re.compile(
-    r"^(?:please|bitte|пожалуйста|merci|por\s+favor|per\s+favore|proszę)[\s,]+"
-    r"|[\s,]+(?:please|thanks|bitte|пожалуйста|спасибо|merci|por\s+favor|per\s+favore|proszę)$",
+    r"^(?:please|bitte|пожалуйста|merci|graag|por\s+favor|per\s+favore|proszę)[\s,]+"
+    r"|[\s,]+(?:please|thanks|bitte|пожалуйста|спасибо|merci|svp|por\s+favor|per\s+favore|proszę)$",
     re.I,
 )
 _QUOTED = re.compile(r"[«“„\x22']\s*$")
@@ -72,6 +72,8 @@ def _word_only(sentence: str) -> bool:
     """Короткая команда допустима отдельно, в том числе с вежливым обращением."""
     text = sentence.strip(" \t\r\n.!;")
     text = _WORD_COURTESY.sub("", text).strip(" ,")
+    if re.fullmatch(r"quero\s+me\s+descadastrar", text, re.I):
+        return True
     return phrases.UNSUBSCRIBE_WORD_RE.fullmatch(text) is not None
 
 
