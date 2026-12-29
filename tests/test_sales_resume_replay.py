@@ -357,3 +357,48 @@ async def test_old_price_is_named_and_refused(
         [delivered] = _seen(source)
         assert delivered.message_id == number
         assert delivered.body == original
+
+
+async def test_missing_first_template_keeps_priced_letter_queued(
+    session: AsyncSession, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    world = await w.world(session, monkeypatch)
+    _settings(monkeypatch)
+    number, original = await _priced_first(session, world)
+    [ready] = await resume_reasons.reasons(session, now=sample.NOW)
+    assert ready.row.message_id == number
+    assert ready.reason is Reason.READY
+    templates = await chain.rows(session, None)
+    [first] = [item for item in templates if item.language == "en" and item.step == 1]
+    assert first.active
+    first.active = False
+    await session.flush()
+    current = await chain.of_set(session, None, "en")
+    assert set(current.steps) == {2, 3}
+    [waiting] = await resume_reasons.reasons(session, now=sample.NOW)
+    assert waiting.row.message_id == number
+    assert waiting.reason is Reason.UNKNOWN
+    assert (await resume_day.plan(session, now=sample.NOW)).letters == ()
+    assert (await autosend_window.in_window(session, sample.NOW)).ids == (number,)
+    source = _transports()
+    with pytest.MonkeyPatch.context() as guard:
+        guard.setattr(socket, "getaddrinfo", _forbidden)
+        guard.setattr(socket.socket, "connect", _forbidden)
+        guard.setattr(socket.socket, "connect_ex", _forbidden)
+        result = await autosend.run(session, source, now=sample.NOW)
+    assert result.sent == {}
+    assert set(result.refused) == {number}
+    assert result.refused[number]
+    assert set(result.details) == {number}
+    detail = result.details[number]
+    assert f"Письмо №{number} не уходит" in detail
+    assert "цепочка писем продаж" in detail
+    assert "не задана" in detail
+    assert Reason.PRICE.value not in detail
+    assert not list(_seen(source))
+    message = await session.get(MessageModel, number, populate_existing=True)
+    assert message is not None
+    assert message.status is MessageStatus.QUEUED
+    assert message.sent_at is None
+    assert message.sender_id is None
+    assert message.body == original

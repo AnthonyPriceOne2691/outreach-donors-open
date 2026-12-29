@@ -130,14 +130,14 @@ def _content(
 ) -> Reason | None:
     if signer.missing:
         return Reason.UNKNOWN
-    step = letter.template_step(row.step)
     if row.first and (problem := _first_text(facts, signer)) is not None:
         return problem
-    if step not in current.steps:
-        return Reason.UNKNOWN
     values = letter.values_of(facts.lead, facts.host)
     if row.first:
         return _price_reason(letter_price.first_matches(facts.message, signer, current, values))
+    step = letter.template_step(row.step)
+    if step not in current.steps:
+        return Reason.UNKNOWN
     reference = followup_texts.text_of(None, current, step, values)
     chosen = followup_texts.choose(
         facts.link.followups, current, step, values, followup_texts.unbuilt(signer)
