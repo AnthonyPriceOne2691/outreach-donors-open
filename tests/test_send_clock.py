@@ -103,11 +103,13 @@ async def test_thread_answer_goes_after_closing_without_dns(
     monkeypatch.setattr(recipient_dns, "mail_route", clock.route)
     postman = Postman()
 
+    thread_id = answered.first.thread_id
+    assert thread_id is not None
     outcome = await answers.answer_reply(
         session,
         Sending(session, postman, now=clock.now),
-        thread_id=answered.thread_id,
-        reply_id=answered.reply_id,
+        thread_id=thread_id,
+        reply_id=answered.reply.id,
         body=TEXT,
         author_id=None,
     )
@@ -117,4 +119,4 @@ async def test_thread_answer_goes_after_closing_without_dns(
     saved = await session.get(MessageModel, outcome.message_id)
     assert saved is not None
     assert saved.status is MessageStatus.SENT
-    assert saved.thread_id == answered.thread_id
+    assert saved.thread_id == thread_id
