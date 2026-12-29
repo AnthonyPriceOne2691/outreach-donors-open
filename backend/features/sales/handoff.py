@@ -409,15 +409,26 @@ async def message_due(
     нет: по нему задача узнаёт, что пора."""
     if not cfg.ENABLED:
         return []
+    # После окончательного отказа Telegram серия закончена. Новый ответ при
+    # неподтверждённой сделке оставляет только due_at, если очередь недоступна.
+    # Задача сообщения проверит told_reply_id и погасит срок без записи в Kommo.
+    new_answer = and_(
+        SalesHandoffModel.kommo == HandoffKommo.UNCONFIRMED,
+        SalesHandoffModel.telegram == HandoffTelegram.UNDELIVERED,
+        SalesHandoffModel.told_reply_id.is_not(None),
+        SalesHandoffModel.telegram_due_at.is_(None),
+        SalesHandoffModel.due_at <= now,
+        SalesHandoffModel.last_error.is_distinct_from(handoff_kommo.WRITE_STARTED),
+    )
     return await _take(
         session,
         now,
         limit,
-        SalesHandoffModel.telegram_due_at <= now,
+        or_(SalesHandoffModel.telegram_due_at <= now, new_answer),
         SalesHandoffModel.kommo.not_in(_KOMMO_WORK),
         SalesHandoffModel.telegram != HandoffTelegram.PENDING,
         or_(SalesHandoffModel.due_at.is_(None), SalesHandoffModel.due_at <= now),
-        by=SalesHandoffModel.telegram_due_at,
+        by=func.coalesce(SalesHandoffModel.telegram_due_at, SalesHandoffModel.due_at),
     )
 
 
@@ -426,7 +437,7 @@ async def _take(
     now: datetime,
     limit: int,
     *rules: ColumnElement[bool],
-    by: InstrumentedAttribute[datetime | None],
+    by: InstrumentedAttribute[datetime | None] | ColumnElement[datetime | None],
 ) -> list[int]:
     """Взять проходу передачи по правилам — не занятые живой задачей — и сдвинуть их срок."""
     stale = now - timedelta(seconds=cfg.HANDOFF_CLAIM_SEC)

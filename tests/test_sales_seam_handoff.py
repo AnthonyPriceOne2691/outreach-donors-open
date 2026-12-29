@@ -22,8 +22,10 @@ from backend.features.sales.telegram import SalesBot, TelegramError
 from redis.exceptions import ConnectionError as RedisConnectionError
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 from tests.test_sales_handoff import (
+    AGAIN,
     NOW,
     Alerts,
+    LostAnswerKommo,
     alerts,
     api,
     deps,
@@ -34,7 +36,7 @@ from tests.test_sales_handoff import (
 )
 from tests.test_sales_handoff_rows import Dialog, answer, sales_dialog
 from tests.test_sales_switch import sales_switched_on
-from tests.test_sales_telegram import PERSONAL, TOKEN, Recorder
+from tests.test_sales_telegram import PERSONAL, TOKEN, Recorder, ok, refused
 
 __all__ = ["alerts", "api", "http", "sales_switched_on"]  # оснастка передачи; продажи включены
 
@@ -332,3 +334,81 @@ async def test_answer_during_a_job_while_the_queue_is_down_is_noted_without_anot
     assert texts[2].startswith("Лид написал снова\nЭмейл Рассылка\n"), "не второй «Новый лид»"
     row = await reread(session, row.id)
     assert (row.kommo, row.due_at) == (HandoffKommo.DONE, None)
+
+
+@pytest.mark.parametrize("case", ["restore", "two_passes", "delivered", "disabled"])
+async def test_new_answer_after_final_refusal_survives_queue_failure(
+    session: AsyncSession,
+    http: httpx.AsyncClient,
+    api: Recorder,
+    alerts: Alerts,
+    monkeypatch: pytest.MonkeyPatch,
+    case: str,
+) -> None:
+    """После окончательного отказа новый ответ получает одну попытку без второй сделки."""
+    monkeypatch.setattr(cfg, "TELEGRAM_GROUP_COPY", False)
+    dialog = await sales_dialog(session)
+    kommo = LostAnswerKommo(lands=True)
+    work = deps(http, alerts, kommo)
+    row = await hand_off(session, dialog, work)
+    assert row.kommo is HandoffKommo.UNCONFIRMED
+    assert row.telegram is HandoffTelegram.SENT
+    assert row.told_reply_id == dialog.reply.id
+    assert [chat for chat, _ in sent(api)] == [PERSONAL]
+
+    await answer(session, dialog.thread, dialog.message, "Уточню время.", at=NOW)
+    api.answers = [refused(403, "Forbidden: bot was blocked by the user")]
+    row = await hand_off(session, dialog, work)
+    assert row.telegram is HandoffTelegram.UNDELIVERED
+    assert row.told_reply_id == dialog.reply.id
+    assert row.telegram_due_at is None
+    assert row.due_at is None
+    assert await handoff.message_due(session, now=NOW) == []
+
+    moment = NOW + timedelta(minutes=1)
+    latest = await answer(session, dialog.thread, dialog.message, "Завтра удобно.", at=moment)
+    api.answers = [ok()]
+    before = len(api.seen)
+    row = await handoff.start(session, dialog.thread.id, enqueue=_redis_down, now=lambda: moment)
+    due = moment + timedelta(seconds=cfg.HANDOFF_RETRY_SEC)
+    assert (await reread(session, row.id)).due_at == due
+    assert await handoff.message_due(session, now=moment) == []
+    assert await handoff.due(session, now=due) == []
+    recovered = deps(http, alerts, kommo, at=due)
+
+    if case == "disabled":
+        with monkeypatch.context() as patch:
+            patch.setattr(cfg, "ENABLED", False)
+            assert await handoff.message_due(session, now=due) == []
+            assert await handoff.due(session, now=due) == []
+            await handoff.process(session, row.id, recovered, kommo=False)
+            assert len(api.seen) == before
+            assert (await reread(session, row.id)).due_at == due
+
+    if case == "delivered":
+        await handoff.process(session, row.id, recovered)
+        assert await handoff.message_due(session, now=due) == []
+    else:
+        assert await handoff.message_due(session, now=due) == [row.id]
+        if case == "two_passes":
+            # Второй проход того же срока приходит до выполнения первой задачи.
+            async with _job_sessions(session)() as other:
+                assert await handoff.message_due(other, now=due) == []
+                assert await handoff.due(other, now=due) == []
+        await handoff.process(session, row.id, recovered, kommo=False)
+
+    # Даже запоздавшая копия задачи не отправляет сообщение повторно.
+    await handoff.process(session, row.id, recovered, kommo=False)
+    row = await reread(session, row.id)
+    assert (row.telegram, row.told_reply_id) == (HandoffTelegram.SENT, latest.id)
+    assert (row.due_at, row.telegram_due_at) == (None, None)
+    assert row.kommo is HandoffKommo.UNCONFIRMED
+    assert row.kommo_lead_id is None
+    assert kommo.writes == 1
+    assert len(kommo.leads) == 1
+    [(chat, text)] = sent(api)[before:]
+    assert chat == PERSONAL
+    assert text.startswith(AGAIN)
+    later = due + timedelta(seconds=cfg.HANDOFF_RETRY_SEC + 1)
+    assert await handoff.message_due(session, now=later) == []
+    assert await handoff.due(session, now=later) == []
