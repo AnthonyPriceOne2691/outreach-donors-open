@@ -14,7 +14,10 @@ from sqlalchemy.ext.asyncio import AsyncConnection, AsyncSession
 NOW = datetime(2027, 3, 10, tzinfo=UTC)
 
 
-@pytest.mark.parametrize("month", ["2027-1", "2027-00", "2027-13", "0000-01", "2027-01-01", ""])
+@pytest.mark.parametrize(
+    "month",
+    ["2027-1", "2027-00", "2027-13", "0000-01", "2027-01-01", ""],
+)
 def test_invalid_month(month: str) -> None:
     with pytest.raises(ValueError, match="ГГГГ-ММ"):
         kpi_export.month_period(month, now=NOW)
@@ -101,7 +104,9 @@ async def month_reader(session: AsyncSession) -> AsyncIterator[AsyncSession]:
                     )
                 await connection.execute(text("SET search_path TO pg_temp, pg_catalog, public"))
                 await connection.execute(text("SET TIME ZONE 'America/Los_Angeles'"))
-                await connection.execute(text("INSERT INTO pg_temp.campaigns (id, stage) VALUES (1, 'sales')"))
+                await connection.execute(
+                    text("INSERT INTO pg_temp.campaigns (id, stage) VALUES (1, 'sales')")
+                )
                 await connection.execute(
                     text(
                         """INSERT INTO pg_temp.messages (id, campaign_id, step, sent_at) VALUES
@@ -122,7 +127,9 @@ async def month_reader(session: AsyncSession) -> AsyncIterator[AsyncSession]:
     [("2026-11", []), ("2026-12", [1]), ("2027-01", [2, 3]), ("2027-02", [4])],
 )
 async def test_month_sources_agree(
-    month_reader: AsyncSession, month: str, ids: list[int]
+    month_reader: AsyncSession,
+    month: str,
+    ids: list[int],
 ) -> None:
     period = kpi_export.month_period(month, now=NOW)
     samples = await kpi_export.read_samples(month_reader, period=period)
