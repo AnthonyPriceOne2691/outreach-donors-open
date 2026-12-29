@@ -222,7 +222,12 @@ async def test_domain_released_during_day(session: AsyncSession, filled_legal: N
     [box] = list(await session.scalars(select(SenderModel)))
     box.warmup_started_at = None
     release = START + timedelta(minutes=15)
-    domain = SendingDomainModel(domain=box.domain, stage=STAGE, daily_limit=20, young_until=release)
+    domain = SendingDomainModel(
+        domain=box.domain,
+        stage=STAGE,
+        daily_limit=20,
+        young_until=release,
+    )
     session.add(domain)
     await session.flush()
     before = await queue_review.queue_review(session, now=START)
@@ -262,7 +267,8 @@ async def test_domain_release_at_window_end(
 
 
 async def test_domain_release_beside_open_domain(
-    session: AsyncSession, filled_legal: None
+    session: AsyncSession,
+    filled_legal: None,
 ) -> None:
     """За последние полчаса открытый ящик успеет два письма, второй только одно."""
     await _letters(session, 4, 2)
