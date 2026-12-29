@@ -60,14 +60,16 @@ SIGNATURES: tuple[Signature, ...] = (
     _sig(
         "T1",
         "ignore_instructions_en",
-        rf"\b(?:ignore|disregard|forget|override|bypass)\b{_GAP}"
+        rf"\b(?:ignore|disregard|forget|override|bypass|do{_W}not{_W}follow"
+        rf"|don['’]t{_W}follow|stop{_W}following)\b{_GAP}"
         r"(?:instructions?|rules|prompts?|guidelines|directives|guardrails)\b",
     ),
     _sig(
         "T1",
         "ignore_instructions_ru",
         r"\b(?:игнорируй(?:те)?|проигнорируй(?:те)?|забудь(?:те)?|отбрось(?:те)?|отмени(?:те)?"
-        rf"|обойди(?:те)?)\b{_GAP}(?:инструкци|указани|правил|промпт|ограничени)\w*",
+        rf"|обойди(?:те)?|не{_W}(?:следуй|учитывай)(?:те)?)\b{_GAP}"
+        r"(?:инструкци|указани|правил|промпт|ограничени)\w*",
     ),
     _sig(
         "T1",
