@@ -2372,9 +2372,9 @@
       "worst": "next_address_note:176"
     },
     "backend/features/letters/autosend.py": {
-      "lines": 397,
-      "complexity": 6,
-      "worst": "run:243"
+      "lines": 451,
+      "complexity": 9,
+      "worst": "_open_page:243"
     },
     "backend/features/letters/autosend_alarm.py": {
       "lines": 101,
@@ -2387,7 +2387,7 @@
       "worst": "_places:120"
     },
     "backend/features/letters/batch.py": {
-      "lines": 348,
+      "lines": 355,
       "complexity": 13,
       "worst": "send_queue:204"
     },
@@ -2632,7 +2632,7 @@
       "worst": "message_id_from:121"
     },
     "backend/features/letters/repository.py": {
-      "lines": 447,
+      "lines": 468,
       "complexity": 6,
       "worst": "letter_leads:99"
     },
@@ -2672,9 +2672,9 @@
       "worst": "_post:174"
     },
     "backend/features/letters/sending.py": {
-      "lines": 495,
+      "lines": 500,
       "complexity": 5,
-      "worst": "_hand_over:419"
+      "worst": "_hand_over:423"
     },
     "backend/features/letters/settle.py": {
       "lines": 190,
@@ -2932,9 +2932,9 @@
       "worst": "sent_today:237"
     },
     "backend/features/outreach/senders.py": {
-      "lines": 224,
+      "lines": 226,
       "complexity": 5,
-      "worst": "warmup_state:66"
+      "worst": "warmup_state:67"
     },
     "backend/features/outreach/stage_of.py": {
       "lines": 110,
