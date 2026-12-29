@@ -227,9 +227,9 @@
       "worst": "—"
     },
     "backend/api/events/routes.py": {
-      "lines": 185,
-      "complexity": 7,
-      "worst": "take_events:57"
+      "lines": 204,
+      "complexity": 8,
+      "worst": "take_events:59"
     },
     "backend/api/events/schemas.py": {
       "lines": 23,
@@ -2432,9 +2432,9 @@
       "worst": "to_text:92"
     },
     "backend/features/letters/events.py": {
-      "lines": 393,
+      "lines": 404,
       "complexity": 9,
-      "worst": "_addressed:253"
+      "worst": "_addressed:264"
     },
     "backend/features/letters/finishing.py": {
       "lines": 88,
@@ -2472,9 +2472,9 @@
       "worst": "_policy_hours:95"
     },
     "backend/features/letters/followups.py": {
-      "lines": 430,
-      "complexity": 9,
-      "worst": "_deliver:368"
+      "lines": 480,
+      "complexity": 10,
+      "worst": "_deliver:416"
     },
     "backend/features/letters/forecast.py": {
       "lines": 416,
