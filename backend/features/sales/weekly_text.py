@@ -114,15 +114,24 @@ def _steps(steps: tuple[int, ...]) -> str:
 
 def _sends(n: Numbers) -> str:
     return (
-        f"лидов с отправленным первым письмом — {n.funnel.sent}; "
+        f"лиды первого письма недели: отправлено — {n.funnel.sent}; "
         f"писем по шагам цепочки: {_steps(n.steps)}"
     )
+
+
+def _in_transit(n: Numbers) -> int:
+    """Лиды первого письма недели без подтверждения доставки и без отказа."""
+    return n.funnel.sent - n.funnel.delivered - n.funnel.bounced
 
 
 def _delivery(n: Numbers, mail: Mail) -> list[str]:
     """Доставляемость: воронка недели, жалобы, паузы и ящики. Какой ящик и почему встал на
     паузу — в проблемах: это тревога недели."""
-    weekly = _pairs(("доставлено", n.funnel.delivered), ("отказ", n.funnel.bounced))
+    weekly = _pairs(
+        ("доставлено", n.funnel.delivered),
+        ("отказ", n.funnel.bounced),
+        ("в пути", _in_transit(n)),
+    )
     boxes = _pairs(("жалоб на спам", mail.complaints), ("пауз ящиков", len(mail.pauses)))
     idle = f"сейчас не пишут ящиков — {mail.idle} из {mail.boxes}"
     return [f"лиды первого письма недели: {weekly}", f"{boxes}; {idle}"]
@@ -327,7 +336,7 @@ def number_lines(name: str, n: Numbers) -> Iterator[Line]:
         ("контакты", name, "готово к письмам", n.ready),
         ("контакты", name, "отсеяно очисткой", n.rejected),
         ("контакты", name, "ждут очистки", n.cleaning),
-        ("отправки", name, "лидов с отправленным первым письмом", n.funnel.sent),
+        ("отправки", name, "отправлено (лиды недели)", n.funnel.sent),
         ("отправки", name, "в очереди лидов (воронка недели)", n.funnel.queued),
     )
     yield from (
@@ -337,6 +346,7 @@ def number_lines(name: str, n: Numbers) -> Iterator[Line]:
     yield from (
         ("доставляемость", name, "доставлено (лиды недели)", n.funnel.delivered),
         ("доставляемость", name, "отказ (лиды недели)", n.funnel.bounced),
+        ("доставляемость", name, "в пути (лиды недели)", _in_transit(n)),
         ("ответы", name, "ответов за неделю", n.answers),
     )
     yield from (("ответы", name, KIND_WORDS[kind], n.replies[kind]) for kind in KINDS)

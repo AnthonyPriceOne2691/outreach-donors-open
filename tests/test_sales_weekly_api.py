@@ -157,7 +157,7 @@ async def test_csv_carries_the_numbers_of_the_screen(
     for row in [*shown["rows"], {"name": "Всего", "numbers": shown["total"]}]:
         numbers, name = row["numbers"], row["name"]
         assert found[("контакты", name, "загружено за неделю")] == str(numbers["loaded"])
-        sent_label = "лидов с отправленным первым письмом"
+        sent_label = "отправлено (лиды недели)"
         assert found[("отправки", name, sent_label)] == str(numbers["sent"])
         assert ("отправки", name, "первое письмо получили лидов") not in found
         assert table.count(["отправки", name, sent_label, str(numbers["sent"])]) == 1

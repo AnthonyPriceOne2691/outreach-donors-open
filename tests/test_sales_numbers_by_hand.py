@@ -19,6 +19,7 @@
 
 Различия правил                       A   B   Всего
 Первые письма                         5   5     10  Включая отказ доставки.
+В пути                                1   0      1  Только №02, без доставки и отказа.
 Добивки                               1   1      2  №05 и №11, без новых первых писем.
 Ответы недели                         1   3      4  Включая отписку, без автомата и отказа.
 Ждут человека                         0   0      0  Закрытие №10 сохраняет факт ответа.
@@ -153,13 +154,14 @@ def _check_report(report: weekly.WeeklyReport) -> None:
     assert report.total.replies["unparsed"] == 1
     assert [lead.email for lead in report.leads] == ["lead9@firm9.example.test"]
     sections = {part.key: part.lines for part in weekly_text.sections(report, fold=True)}
-    assert "лидов с отправленным первым письмом — 10" in sections["sends"][0]
+    assert "лиды первого письма недели: отправлено — 10" in sections["sends"][0]
     assert len(sections["sends"]) == 1
     message = weekly_text.message(report)
-    assert message.count("лидов с отправленным первым письмом") == 1
+    assert message.count("лиды первого письма недели: отправлено") == 1
     assert "первое письмо получили лидов" not in message
     assert "доля ответивших среди отправленных — 40%" in sections["replies"]
-    assert "доставлено — 7, отказ — 2" in sections["delivery"][0]
+    assert "доставлено — 7, отказ — 2, в пути — 1" in sections["delivery"][0]
+    assert "доставлено — 7, отказ — 2, в пути — 1" in message
     assert "ответов за неделю — 4" in sections["replies"][0]
     assert "ответили — 4, переданы — 1" in sections["replies"][1]
 
@@ -178,7 +180,8 @@ def _check_csv(report: weekly.WeeklyReport) -> None:
     for name, (path, steps, answers) in EXPECTED.items():
         expected = {
             "в очереди лидов (воронка недели)": path.queued,
-            "лидов с отправленным первым письмом": path.sent,
+            "отправлено (лиды недели)": path.sent,
+            "в пути (лиды недели)": {"A": 1, "B": 0, "Всего": 1}[name],
             "доставлено (лиды недели)": path.delivered,
             "отказ (лиды недели)": path.bounced,
             "ответили (лиды недели)": path.answered,
@@ -214,6 +217,39 @@ async def test_sales_numbers_by_hand(session: AsyncSession) -> None:
     _check_csv(report)
     result = await session.execute(text(kpi_totals.Q))
     assert [tuple(row) for row in result] == KPI
+
+
+async def test_one_bounced_first_letter_is_sent_but_not_delivered(session: AsyncSession) -> None:
+    """Одно первое письмо с отказом. Отправлено 1, доставлено 0, отказ 1, в пути 0."""
+    rows = WeekRows(session)
+    group = await rows.hypothesis("Один отказ")
+    lead = await rows.lead(group, "bounce@one.example.test", at=LOADED)
+    await rows.letter(lead, step=0, status=MessageStatus.BOUNCED, at=SENT)
+    report = await weekly.build(session, WEEK, now=BUILT)
+    assert report.total.funnel == Funnel(sent=1, delivered=0, bounced=1)
+    assert report.total.steps == (1, 0, 0)
+    screen = {part.key: part.lines for part in weekly_text.sections(report, fold=True)}
+    sent = "лиды первого письма недели: отправлено — 1"
+    delivery = "лиды первого письма недели: доставлено — 0, отказ — 1, в пути — 0"
+    assert screen["sends"][0].startswith(f"{sent};")
+    assert screen["delivery"][0] == delivery
+    message = weekly_text.message(report)
+    assert message.count(f"{sent};") == 1
+    assert message.count(delivery) == 1
+    assert "получили лидов" not in message
+    data = weekly_text.to_csv(report).decode("utf-8-sig")
+    assert "получили лидов" not in data
+    table = list(csv.reader(io.StringIO(data), delimiter=";"))
+    expected = [
+        ("отправки", "отправлено (лиды недели)", "1"),
+        ("доставляемость", "доставлено (лиды недели)", "0"),
+        ("доставляемость", "отказ (лиды недели)", "1"),
+        ("доставляемость", "в пути (лиды недели)", "0"),
+    ]
+    for name in ("Один отказ", "Всего"):
+        for part, label, value in expected:
+            found = [v for p, g, key, v in table[1:] if (p, g, key) == (part, name, label)]
+            assert found == [value], (name, label)
 
 
 async def test_non_chain_steps_do_not_move_funnel(session: AsyncSession) -> None:
