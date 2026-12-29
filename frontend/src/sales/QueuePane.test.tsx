@@ -219,13 +219,12 @@ describe('очередь писем продаж', () => {
     );
     // Пояснение — в «i» у подписи, как у «За раз» на «Письмах»: строкой под полем оно
     // раздувало поле до своей ширины.
-    expect(screen.queryByText(/Каждое стоит вызова модели/)).toBeNull();
+    const hint = 'На одно письмо может уйти несколько вызовов модели.';
+    expect(screen.queryByText(hint)).toBeNull();
     await userEvent
       .setup()
       .hover(screen.getByRole('button', { name: 'Что значит «Писем за раз»' }));
-    expect(
-      await screen.findByText('Каждое стоит вызова модели.', {}, SCREEN_WAIT),
-    ).toBeInTheDocument();
+    await waitFor(() => expect(screen.getByText(hint)).toBeVisible(), SCREEN_WAIT);
   });
 
   it('вступление — одной строкой, как уходят письма — в «i» (аудит 09.10.2026)', async () => {

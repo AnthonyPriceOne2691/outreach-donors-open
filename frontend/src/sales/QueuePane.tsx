@@ -275,7 +275,12 @@ function BuildQueue({ view }: { view: SalesQueueView }) {
             под полем раздувала его до своей ширины. Подпись — не `<label>`: в ней кнопка.
             Отказ — над полем: ряд с кнопкой выровнен по низу и не пляшет. */}
         <NumberField
-          label={<HintLabel label="Писем за раз" hint="Каждое стоит вызова модели." />}
+          label={
+            <HintLabel
+              label="Писем за раз"
+              hint="На одно письмо может уйти несколько вызовов модели."
+            />
+          }
           labelProps={{ labelElement: 'div' }}
           aria-label="Писем за раз"
           value={typed}
