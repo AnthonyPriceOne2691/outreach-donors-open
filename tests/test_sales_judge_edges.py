@@ -70,6 +70,26 @@ def test_growth_cannot_authorize_a_discount(record: str) -> None:
     assert judge_rules.foreign_numbers("Дадим 10 %.", incoming="", known=[record]) == []
 
 
+@pytest.mark.parametrize(
+    "record",
+    [
+        "При росте трафика на 15 % дадим скидку 10 %.",
+        "При росте на 15 % предоставим скидку в размере 10 %.",
+        "При росте на 15 % скидка составит 10 %.",
+        "Скидка 10 % при росте на 15 %.",
+        "10 % скидки при росте трафика на 15 %.",
+        "With 15% growth we offer a discount of 10%.",
+        "We offer 10% off with 15% growth.",
+    ],
+)
+def test_growth_condition_without_conjunction_is_not_a_discount(record: str) -> None:
+    reasons = judge_rules.foreign_numbers("Дадим 15 %.", incoming=QUESTION, known=[record])
+    assert len(reasons) == 1
+    assert reasons[0].startswith("скидка 15 % не из базы")
+    assert judge_rules.foreign_numbers("Дадим 10 %.", incoming="", known=[record]) == []
+    assert judge_rules.foreign_numbers("Рост на 15 %.", incoming="", known=[record]) == []
+
+
 async def test_discount_blocks_before_model(llm: Plug) -> None:
     model = llm(judge=[{"claims": [], "promises": [], "tone": {"ok": True, "problem": ""}}])
     verdict = await judge.verdict(check(f"Дадим 15 %. {INVITE}", letter=QUESTION))

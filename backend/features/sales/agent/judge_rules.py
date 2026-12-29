@@ -95,13 +95,37 @@ def _discount_context(match: re.Match[str]) -> bool:
     return bool(_DISCOUNT.search(left[-64:]) or _DISCOUNT.search(right[:64]))
 
 
-def _discounts(text: str) -> set[Decimal]:
-    """Проценты скидки в одной фразе, без цифр из ссылок."""
+# В базе обозначение скидки должно относиться к самому проценту.
+# Глагол после процента роста может открывать следующее предложение скидки.
+_DISCOUNT_PREFIX = re.compile(
+    r"\b(?:скидк\w*|дадим|даём|даем|предоставим|предложим|снизим|сделаем|уступим"
+    r"|discount\w*|give|offer|save)\b"
+    r"(?:\s+(?:составит|составляет|в\s+размере|на|до|of|is|up\s+to))?\s*[:—–-]?\s*$",
+    re.I,
+)
+_DISCOUNT_SUFFIX = re.compile(
+    r"^\s*(?:скидк\w*|discount|off)\b(?!\s*(?:составит|в\s+размере|of|is)?\s*[:—–-]?\s*\d)",
+    re.I,
+)
+
+
+def _record_discount(match: re.Match[str]) -> bool:
+    """Подтверждаем только процент с собственным обозначением скидки в записи."""
+    left = match.string[: match.start()]
+    right = match.string[match.end() :]
+    if _QUESTION.search(left):
+        return False
+    return bool(_DISCOUNT_PREFIX.search(left) or _DISCOUNT_SUFFIX.match(right))
+
+
+def _discounts(text: str, *, record: bool = False) -> set[Decimal]:
+    """В черновике ищем возможное обещание, в базе требуем явную привязку."""
+    accepts = _record_discount if record else _discount_context
     return {
         Decimal(match[1].replace(",", "."))
         for piece in reading.sentences(reading.without_links(text))
         for match in _PERCENT.finditer(piece)
-        if _discount_context(match)
+        if accepts(match)
     }
 
 
@@ -109,7 +133,7 @@ def _foreign_discounts(draft: str, records: Iterable[str]) -> set[Decimal]:
     offered = _discounts(draft)
     if not offered:
         return set()
-    return offered - {value for record in records for value in _discounts(record)}
+    return offered - {value for record in records for value in _discounts(record, record=True)}
 
 
 def foreign_numbers(draft: str, *, incoming: str, known: Iterable[str]) -> list[str]:
