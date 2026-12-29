@@ -12,30 +12,39 @@ import httpx
 import pytest
 from backend.config.judge import JudgeMode
 from backend.features.core.models.ops import UsageRecordModel
-from backend.features.sales import segment_serp
+from backend.features.sales import plan_budget, segment_serp
 from backend.features.sales.models import SalesHypothesisModel
 from backend.features.sales.segment_estimate import NO_SEGMENT
 from backend.features.sales.segment_models import (
+    Lane,
     SalesSegmentCandidateModel,
     SalesSegmentRunModel,
+    SalesSegmentVerdictModel,
     Stage,
 )
 from backend.features.sales.segment_spend import spend_rows
 from backend.features.serp.modes import SerpMode
-from backend.features.serp.protocol import SerpAnswer, SerpWatch
+from backend.features.serp.protocol import SerpAnswer, SerpResult, SerpWatch
 from backend.shared import llm
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
+from tests.conftest import HoldBook
+from tests.test_sales_plan_waves import make_plan, sheet
 from tests.test_sales_segment_progress import rows
 from tests.test_sales_segment_run import (
     ANSWERS,
     KEYWORD,
+    NEWS,
+    SEGMENT,
     SHOP,
+    TITLES,
     Model,
+    Serp,
     Sites,
     _network,
     go,
     hypothesis,
+    lanes,
     make_run,
     serp,
     web,
@@ -301,3 +310,96 @@ async def _check_final_commit_failure(
     if not committed:
         assert run.report["serp"]["paid_usd"] == pytest.approx(0.002)
     assert "note" not in run.report["progress"]
+
+
+@pytest.mark.parametrize(
+    ("total", "saved", "scope_tokens"),
+    [(20, 0, 500), (20, 20, 0), (23, 20, 0), (23, 23, 0)],
+    ids=["before-sites", "full-batch", "more-pending", "last-short-batch"],
+)
+async def test_resumed_judge_counts_saved_verdicts_once(
+    session: AsyncSession,
+    web: Sites,
+    monkeypatch: pytest.MonkeyPatch,
+    model_holds: HoldBook,
+    total: int,
+    saved: int,
+    scope_tokens: int,
+) -> None:
+    # На границе коммита нет других запросов в пути.
+    monkeypatch.setattr("backend.config.sales.SEGMENT_JUDGE_CONCURRENCY", 1)
+    plan = await make_plan(session)
+    row = await sheet(session, plan, keys=())
+    owner = await session.get(SalesHypothesisModel, row.hypothesis_id)
+    assert owner is not None
+    owner.description = SEGMENT
+    run = await make_run(session, owner)
+    run.plan_hypothesis_id = row.id
+    run.estimate = {"usd_per_1m_input": 1.0, "usd_per_1m_output": 1.0}
+    await session.commit()
+    hosts = [f"velo-sample-{i}.com" for i in range(total)]
+    pages = [
+        SerpResult(i, f"https://{host}/catalog", TITLES[NEWS], f"О сайте {host}")
+        for i, host in enumerate(hosts, 1)
+    ]
+    found = Serp({KEYWORD: pages}, price=0.0)
+    model = Model(dict.fromkeys(hosts, ANSWERS[NEWS]), tokens=1000, scope_tokens=scope_tokens)
+    commit = session.commit
+
+    async def interrupt_after_commit() -> None:
+        await commit()
+        if run.stage == Stage.JUDGE and model.scoped and len(model.asked) == saved:
+            raise ConnectionError("обрыв после сохранения судьи")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(session, "commit", interrupt_after_commit)
+        with pytest.raises(ConnectionError, match="обрыв после сохранения судьи"):
+            await go(session, run, found, model)
+
+    await session.refresh(run)
+    stored = await lanes(session, run)
+    assert len(stored) == total
+    assert sum(lane == Lane.REJECT for lane in stored.values()) == saved
+    assert sum(lane == Lane.PENDING for lane in stored.values()) == total - saved
+    verdicts = select(func.count()).where(SalesSegmentVerdictModel.hypothesis_id == owner.id)
+    assert await session.scalar(verdicts) == saved
+    assert len(model.asked) == saved
+    paid = saved * 1000 + scope_tokens
+    assert model_holds.spent("sales_segment_judge") == paid
+    assert run.report["judge"]["tokens"] == paid
+    assert plan_budget.run_spent(run).spent == Decimal(paid) / 1_000_000
+
+    await go(session, run, found, model)
+    await session.refresh(run)
+    assert run.stage == Stage.DONE
+    assert model.scoped == 1
+    assert sorted(model.asked) == sorted(hosts)
+    assert len(found.calls) == 1
+    assert await lanes(session, run) == dict.fromkeys(hosts, Lane.REJECT)
+    assert await session.scalar(verdicts) == total
+    tokens = total * 1000 + scope_tokens
+    assert model_holds.spent("sales_segment_judge") == tokens
+    assert run.report["judge"]["judged"] == total
+    assert run.report["judge"]["tokens"] == tokens
+    assert run.report["judge"]["from_cache"] == 0
+    expected = Decimal(tokens) / 1_000_000
+    panel = {item.item: item for item in spend_rows(run)}
+    assert panel["judge"].fact_units == tokens
+    assert plan_budget.usd(panel["judge"].fact_usd) == expected
+    assert plan_budget.usd(panel["money"].fact_usd) == expected
+    amounts = await plan_budget.spending(session, plan.id)
+    own = amounts[row.id]
+    overall = sum(amounts.values(), plan_budget.Spent())
+    assert own == overall == plan_budget.Spent(expected)
+    for own_cap, plan_cap, outcome in (
+        (1, 2, plan_budget.Outcome.HYPOTHESIS_CAP),
+        (2, 1, plan_budget.Outcome.PLAN_CAP),
+    ):
+        decision = plan_budget.room(
+            hypothesis=own,
+            hypothesis_cap=Decimal(own_cap),
+            plan=overall,
+            plan_cap=Decimal(plan_cap),
+            next_usd=Decimal("0.99"),
+        )
+        assert decision.outcome == outcome

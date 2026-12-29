@@ -74,25 +74,11 @@ from backend.features.sales.segment_progress import (
 from backend.features.sales.segment_queue import Retry, SegmentContactQueue, paid_left
 from backend.features.sales.segment_serp import bought, collect, provider_mode
 from backend.features.sales.segment_waits import waiting_leads
-from backend.features.sales.segment_window import SPLIT_TOKENS
 from backend.features.sales.verifier import FIXTURE, EmailVerifier
 from backend.features.serp.protocol import SerpProvider
 
 logger = logging.getLogger(__name__)
 
-#: Числа судьи, которые копятся от прохода к проходу: каждый судил своих.
-#: Второй шанс цитате (`segment_judging.PassTally`) — суммой по проходам, как остальные числа.
-_SUMMED = (
-    "judged",
-    "from_cache",
-    "by_rule",
-    "would_cut",
-    "cut_off",
-    "tokens",
-    *SPLIT_TOKENS,
-    "quote_retried",
-    "quote_retry_held",
-)
 #: Числа очистки лидов, которые копятся: каждый проход чистит своих новых лидов.
 _CLEANING_SUMMED = (
     "checked",
@@ -136,13 +122,6 @@ class RunDeps:
     #: Клиент для главных сайтов; пусто — судья судит по выдаче.
     home: httpx.AsyncClient | None
     verifier: EmailVerifier
-
-
-def _judge_report(before: dict[str, Any] | None, tally: JudgeTally) -> dict[str, Any]:
-    """Итог судьи за все проходы: расход и счёт — суммой, остановка и сбой — последнего."""
-    now = tally.as_dict()
-    earlier = before or {}
-    return {**now, **{key: int(earlier.get(key, 0)) + int(now.get(key, 0)) for key in _SUMMED}}
 
 
 def _cleaning(before: object, now: object) -> dict[str, Any]:
@@ -241,10 +220,8 @@ async def _judge(
         letters=run.language,
     )
     left = await judge_waiting(session, run.id)
-    run.report = {
-        **advanced(run, done=max(0, total - left)),
-        "judge": _judge_report(run.report.get("judge"), tally),
-    }
+    # Счёт уже записан судьёй от суммы на входе прохода.
+    run.report = advanced(run, done=max(0, total - left))
     return tally
 
 
