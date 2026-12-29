@@ -11,7 +11,8 @@ from unittest.mock import Mock
 import pytest
 from backend.api.events import routes
 from backend.features.core.domain import MessageStatus
-from backend.features.core.models.outreach import MessageModel
+from backend.features.core.models.outreach import MessageModel, SenderModel
+from backend.features.letters import events
 from backend.shared import queue
 from httpx import AsyncClient
 from redis.exceptions import RedisError
@@ -91,3 +92,41 @@ async def test_domain_refusals_after_commit(
     assert next(row["reason"] for row in rows if row["kind"] == "bounce") == "no_mailbox"
     for kind in ("bounce", "blocked"):
         assert messages.count(f"Новые отказы домена mail-a.example — {kind}: 1") == 1
+
+
+async def test_empty_sender_domain_warns_without_redis(
+    client: AsyncClient,
+    session: AsyncSession,
+    sent_letter: MessageModel,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """Пустой после нормализации домен не мешает сохранить отказ по нашему письму."""
+    sender = await session.get(SenderModel, sent_letter.sender_id)
+    assert sender is not None
+    sender.domain = "  ...  "
+    await session.flush()
+    sender_id = sender.id
+    private, public = delivery._keypair()
+    monkeypatch.setattr("backend.config.outreach.EVENTS_PUBLIC_KEY", public)
+    connect = Mock(side_effect=AssertionError("Пустой домен не требует Redis"))
+    monkeypatch.setattr(queue, "connection", connect)
+    caplog.set_level(logging.WARNING, logger=events.__name__)
+    batch = [_event("bounce", sent_letter.id, "empty-domain", email=delivery.TO)]
+
+    answer = await _deliver(client, private, batch)
+
+    assert answer.status_code == 200, answer.text
+    assert answer.json()["accepted"] is True
+    assert answer.json()["bounced"] == 1
+    assert answer.json()["unknown"] == 0
+    await session.refresh(sent_letter)
+    assert sent_letter.status is MessageStatus.BOUNCED
+    assert sent_letter.next_action_at is None
+    connect.assert_not_called()
+    warnings = [
+        record.getMessage()
+        for record in caplog.records
+        if record.name == events.__name__ and record.levelno == logging.WARNING
+    ]
+    assert warnings == [f"Не определён домен отправителя №{sender_id} для учёта отказов"]
