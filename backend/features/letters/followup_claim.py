@@ -9,7 +9,7 @@ from dataclasses import dataclass
 from datetime import datetime
 from importlib import import_module
 
-from sqlalchemy import ColumnElement, select, update
+from sqlalchemy import ColumnElement, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from backend.features.core.domain import Stage
@@ -80,10 +80,7 @@ async def claim(
     )
     row = (
         await session.execute(
-            update(MessageModel)
-            .where(MessageModel.id == pick)
-            .values(next_action_at=None)
-            .returning(
+            followups._claim_due(pick).returning(
                 MessageModel.id,
                 MessageModel.thread_id,
                 MessageModel.campaign_id,

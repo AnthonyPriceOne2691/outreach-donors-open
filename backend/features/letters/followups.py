@@ -57,7 +57,7 @@ import logging
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 
-from sqlalchemy import ColumnElement, func, select, update
+from sqlalchemy import ColumnElement, Update, func, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from backend.features.core import stages, window
@@ -100,6 +100,11 @@ FollowupError = followup_claim.FollowupError
 Claimed = followup_claim.Claimed
 _due = followup_claim.due
 _chained = followup_claim.chained
+
+
+def _claim_due(pick: ColumnElement[int]) -> Update:
+    """Погасить срок выбранного письма одним запросом с подзапросом захвата."""
+    return update(MessageModel).where(MessageModel.id == pick).values(next_action_at=None)
 
 
 def _live_thread(claimed: Claimed) -> ColumnElement[bool]:
