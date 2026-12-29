@@ -3287,9 +3287,9 @@
       "worst": "—"
     },
     "backend/features/sales/agent/brief.py": {
-      "lines": 195,
+      "lines": 197,
       "complexity": 8,
-      "worst": "brief:161"
+      "worst": "brief:163"
     },
     "backend/features/sales/agent/calibration.py": {
       "lines": 471,
@@ -3357,9 +3357,9 @@
       "worst": "cap:93"
     },
     "backend/features/sales/agent/reading.py": {
-      "lines": 214,
+      "lines": 215,
       "complexity": 5,
-      "worst": "language_of:112"
+      "worst": "language_of:113"
     },
     "backend/features/sales/agent/replay.py": {
       "lines": 450,
@@ -3536,6 +3536,11 @@
       "complexity": 7,
       "worst": "kept_words:61"
     },
+    "backend/features/sales/draft_facts.py": {
+      "lines": 89,
+      "complexity": 7,
+      "worst": "_check_entries:65"
+    },
     "backend/features/sales/earlier_replies.py": {
       "lines": 60,
       "complexity": 4,
@@ -3647,14 +3652,14 @@
       "worst": "holder:26"
     },
     "backend/features/sales/kb.py": {
-      "lines": 365,
+      "lines": 370,
       "complexity": 7,
-      "worst": "change:340"
+      "worst": "change:345"
     },
     "backend/features/sales/kb_gaps.py": {
-      "lines": 106,
+      "lines": 165,
       "complexity": 6,
-      "worst": "gaps:81"
+      "worst": "_price_groups:84"
     },
     "backend/features/sales/kb_load.py": {
       "lines": 183,
@@ -3737,9 +3742,9 @@
       "worst": "__call__:121"
     },
     "backend/features/sales/mail.py": {
-      "lines": 484,
+      "lines": 485,
       "complexity": 9,
-      "worst": "check:314"
+      "worst": "check:313"
     },
     "backend/features/sales/mailing.py": {
       "lines": 302,
