@@ -76,10 +76,15 @@ def calendar_period(start: date, stop: date) -> Period:
     return Period(_midnight(start), _midnight(stop))
 
 
-async def month_expense(session: AsyncSession, *, now: datetime) -> weekly_counts.Expense:
-    """Расход Продаж за календарный месяц Москвы, содержащий момент запроса."""
+async def month_expense(
+    session: AsyncSession, *, now: datetime, week: Week | None = None
+) -> weekly_counts.Expense:
+    """Расход московского месяца целиком или только за его дни в отчётной неделе."""
     start = now.astimezone(WEEK_ZONE).date().replace(day=1)
     stop = (start + timedelta(days=31)).replace(day=1)
+    if week is not None:
+        start = max(start, week.start)
+        stop = min(stop, week.next.start)
     return await weekly_counts.expense(session, calendar_period(start, stop))
 
 
@@ -228,6 +233,8 @@ class WeeklyReport:
     problems: list[Problem]
     plan: Plan
     expense: weekly_counts.Expense = field(default_factory=weekly_counts.Expense)
+    #: Только для недели на стыке месяцев. Ключ — первое число московского месяца.
+    expense_by_month: dict[date, weekly_counts.Expense] = field(default_factory=dict)
 
 
 @dataclass(frozen=True, slots=True)
@@ -258,6 +265,18 @@ class _Found:
             unwritten=line.unwritten,
             queued=line.queued,
         )
+
+
+async def _expense_by_month(session: AsyncSession, week: Week) -> dict[date, weekly_counts.Expense]:
+    """У недели внутри одного месяца достаточно недельного итога."""
+    first = week.start.replace(day=1)
+    last = week.days[-1].replace(day=1)
+    if first == last:
+        return {}
+    return {
+        month: await month_expense(session, now=_midnight(month), week=week)
+        for month in (first, last)
+    }
 
 
 async def build(session: AsyncSession, week: Week, *, now: datetime) -> WeeklyReport:
@@ -294,6 +313,7 @@ async def build(session: AsyncSession, week: Week, *, now: datetime) -> WeeklyRe
         problems=await _problems(session, period, now=now, mail=mail),
         plan=Plan(week.next, await weekly_counts.runway(session, sending, now=now)),
         expense=await weekly_counts.expense(session, period, steps=found.steps),
+        expense_by_month=await _expense_by_month(session, week),
     )
 
 

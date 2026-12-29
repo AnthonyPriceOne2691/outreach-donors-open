@@ -7,6 +7,8 @@
 
 from __future__ import annotations
 
+import csv
+import io
 from datetime import UTC, date, datetime, timedelta
 from zoneinfo import ZoneInfo
 
@@ -19,7 +21,7 @@ from backend.features.letters import followups
 from backend.features.outreach import limits
 from backend.features.outreach.repository import OutreachRepository
 from backend.features.runs.spending import SpendingRepository
-from backend.features.sales import funnel, policy, weekly, weekly_counts
+from backend.features.sales import funnel, policy, weekly, weekly_counts, weekly_text
 from backend.features.sales.funnel import Funnel, Period, Step
 from backend.features.sales.weekly import Week, calendar_period
 from sqlalchemy import select
@@ -144,6 +146,60 @@ async def test_expense_in_the_same_months_and_week(session: AsyncSession) -> Non
         "sales_reply_kind": (50, 2),
     }
     assert await _expense(session, WEEK.next.period) == {}
+
+
+async def test_expense_in_report_sections_and_csv(session: AsyncSession) -> None:
+    """В расход недели не входят остальные дни тех же двух месяцев."""
+    rows = WeekRows(session)
+    hypothesis = await rows.hypothesis("Расход в отчёте")
+    events = (
+        (WEEK.since - timedelta(microseconds=1), 70),
+        (DEC, 20),
+        (JAN, 30),
+        (WEEK.until, 90),
+    )
+    for moment, tokens in events:
+        lead = await rows.lead(hypothesis, f"lead@cost{tokens}.example.test", at=moment)
+        await rows.letter(lead, step=0, status=MessageStatus.DELIVERED, at=moment)
+        parsed = usage.model_row(session, operation="sales_reply_kind", tokens=tokens)
+        parsed.created_at = moment.astimezone(UTC)
+    await session.flush()
+
+    report = await weekly.build(session, WEEK, now=MONDAY)
+    assert report.expense == weekly_counts.Expense(2, 2, 50)
+    assert report.expense_by_month == {
+        date(2026, 12, 1): weekly_counts.Expense(1, 1, 20),
+        date(2027, 1, 1): weekly_counts.Expense(1, 1, 30),
+    }
+    assert await weekly.month_expense(session, now=DEC) == weekly_counts.Expense(2, 2, 90)
+    assert await weekly.month_expense(session, now=JAN) == weekly_counts.Expense(2, 2, 120)
+
+    screen = weekly_text.sections(report, fold=True)
+    sends = next(section for section in screen if section.key == "sends")
+    expected = [
+        "Расход за неделю — писем 2, разборов ответов 2, токенов 50",
+        "Из них за 12.2026 — писем 1, разборов ответов 1, токенов 20",
+        "Из них за 01.2027 — писем 1, разборов ответов 1, токенов 30",
+    ]
+    assert sends.lines[1:] == expected
+    message = weekly_text.message(report)
+    for line in expected:
+        assert message.count(line) == 1
+    table = csv.reader(io.StringIO(weekly_text.to_csv(report).decode("utf-8-sig")), delimiter=";")
+    assert [row for row in table if row[0] == "расход"] == [
+        ["расход", "Всего", "писем за неделю", "2"],
+        ["расход", "Всего", "разборов ответов за неделю", "2"],
+        ["расход", "Всего", "токенов за неделю", "50"],
+        ["расход", "Всего", "писем за 12.2026 в пределах недели", "1"],
+        ["расход", "Всего", "разборов ответов за 12.2026 в пределах недели", "1"],
+        ["расход", "Всего", "токенов за 12.2026 в пределах недели", "20"],
+        ["расход", "Всего", "писем за 01.2027 в пределах недели", "1"],
+        ["расход", "Всего", "разборов ответов за 01.2027 в пределах недели", "1"],
+        ["расход", "Всего", "токенов за 01.2027 в пределах недели", "30"],
+    ]
+    following = await weekly.build(session, WEEK.next, now=WEEK.next.until)
+    assert following.expense == weekly_counts.Expense(1, 1, 90)
+    assert following.expense_by_month == {}
 
 
 async def test_first_letter_limit_resets_at_midnight_utc(session: AsyncSession) -> None:

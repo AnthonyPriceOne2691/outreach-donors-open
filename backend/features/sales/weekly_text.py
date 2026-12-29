@@ -35,7 +35,7 @@ from backend.config import sales as cfg
 from backend.features.ops.alarms import Concern
 from backend.features.sales.telegram import MAX_CHARS
 from backend.features.sales.weekly import Numbers, Plan, Problem, Week, WeeklyReport
-from backend.features.sales.weekly_counts import AUTO, KINDS, Handed, Mail
+from backend.features.sales.weekly_counts import AUTO, KINDS, Expense, Handed, Mail
 from backend.shared.net.idn import shown_address, shown_host
 from backend.shared.spreadsheet import inert
 
@@ -93,7 +93,7 @@ def sections(
         contacts.append(f"{report.week.words()} (Москва)")
     return [
         Section("contacts", "Контакты", contacts),
-        Section("sends", "Отправки", [_sends(total)]),
+        Section("sends", "Отправки", [_sends(total), *_expense_lines(report)]),
         Section("delivery", "Доставляемость", _delivery(total, report.mail)),
         Section("replies", "Ответы", _replies(total)),
         Section("dialogs", "Диалоги", [_dialogs(total)]),
@@ -117,6 +117,22 @@ def _sends(n: Numbers) -> str:
         f"лиды первого письма недели: отправлено — {n.funnel.sent}; "
         f"писем по шагам цепочки: {_steps(n.steps)}"
     )
+
+
+def _expense_rows(report: WeeklyReport) -> Iterator[tuple[str, Expense]]:
+    """Недельный итог и его части по Москве в календарном порядке."""
+    yield "неделю", report.expense
+    for month, expense in sorted(report.expense_by_month.items()):
+        yield f"{month:%m.%Y}", expense
+
+
+def _expense_lines(report: WeeklyReport) -> Iterator[str]:
+    for period, expense in _expense_rows(report):
+        title = "Расход" if period == "неделю" else "Из них"
+        yield (
+            f"{title} за {period} — писем {expense.letters}, "
+            f"разборов ответов {expense.reply_calls}, токенов {expense.reply_tokens}"
+        )
 
 
 def _in_transit(n: Numbers) -> int:
@@ -364,11 +380,20 @@ def number_lines(name: str, n: Numbers) -> Iterator[Line]:
     )
 
 
+def _expense_csv(report: WeeklyReport) -> Iterator[Line]:
+    for period, expense in _expense_rows(report):
+        when = period if period == "неделю" else f"{period} в пределах недели"
+        yield ("расход", "Всего", f"писем за {when}", expense.letters)
+        yield ("расход", "Всего", f"разборов ответов за {when}", expense.reply_calls)
+        yield ("расход", "Всего", f"токенов за {when}", expense.reply_tokens)
+
+
 def _lines(report: WeeklyReport) -> Iterator[Line]:
     yield ("период", "Всего", "неделя по Москве", report.week.words())
     for row in report.rows:
         yield from number_lines(row.name, row.numbers)
     yield from number_lines("Всего", report.total)
+    yield from _expense_csv(report)
     mail = report.mail
     yield from (
         ("доставляемость", "Всего", "жалоб на спам", mail.complaints),
