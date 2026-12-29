@@ -39,7 +39,7 @@ async def _letters(session: AsyncSession) -> dict[int, int]:
             MessageModel, MessageModel.thread_id == SalesThreadModel.thread_id
         )
     )
-    return {lead_id: message_id for lead_id, message_id in rows.tuples()}
+    return dict(rows.tuples().all())
 
 
 async def test_zoneless_first_letter_leaves_room_to_build_for_the_next_lead(
@@ -69,7 +69,9 @@ async def test_zoneless_first_letter_leaves_room_to_build_for_the_next_lead(
     counted = await autobuild.queued(session)
     assert counted.ready == {after[second.id]}
     assert counted.zoneless == {after[first.id]}
-    assert not counted.held and not counted.redo and not counted.stale
+    assert not counted.held
+    assert not counted.redo
+    assert not counted.stale
     enough = await autobuild.plan(session, jobs, now=w.NOW)
     assert (enough.have, enough.short, enough.zoneless) == (1, 0, 1)
 
@@ -111,7 +113,9 @@ async def test_all_letters_without_zones_explain_the_shortage_on_screen(
     await w.lead(
         session, world.hypothesis_id, "olga@beta.example.test", timezone=None, country=None
     )
-    report = await queue.build(session, w.CorridorRewriter(), hypothesis_id=world.hypothesis_id, limit=2)
+    report = await queue.build(
+        session, w.CorridorRewriter(), hypothesis_id=world.hypothesis_id, limit=2
+    )
     assert report.prepared == 2
     jobs = _AutoJobs()
 
@@ -123,7 +127,7 @@ async def test_all_letters_without_zones_explain_the_shortage_on_screen(
     assert planned.hypothesis_id is None
     assert jobs.enqueued == []
     assert line.enabled
-    assert "готово 0 из 1 письма" in line.short.replace("1 письмо", "1 письма")
+    assert "готово 0 из 1 письмо" in line.short
     assert "пояс получателя неизвестен — 2 письма" in line.short
     assert NO_ZONE in line.line
     assert "вне счёта готовых — 2 письма" in line.line
