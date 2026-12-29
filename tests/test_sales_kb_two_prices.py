@@ -66,6 +66,22 @@ def test_two_tariffs_in_one_entry_do_not_warn() -> None:
     assert _lines([tariffs]) == _lines([_price(1, "$500")])
 
 
+def test_warning_compares_prices_from_distinct_entries_in_either_order() -> None:
+    tariffs = _price(1, "Базовый $500, расширенный $900.")
+    separate = _price(2, "Стоимость аудита $700.")
+    expected = [*_lines([tariffs]), WARNING]
+    assert _lines([tariffs, separate]) == expected
+    assert _lines([separate, tariffs]) == expected
+
+
+def test_shared_minimum_can_be_taken_from_another_entry() -> None:
+    tariffs = _price(1, "Базовый $500, расширенный $700.")
+    separate = _price(2, "Стоимость аудита $500.")
+    expected = [*_lines([tariffs]), WARNING]
+    assert _lines([tariffs, separate]) == expected
+    assert _lines([separate, tariffs]) == expected
+
+
 def test_currency_and_fractional_amounts_are_preserved() -> None:
     facts = [_price(1, "€500.50"), _price(2, "700 EUR")]
     assert _lines(facts)[-1] == "Две цены у «аудит»: €500.5 и €700, агент может назвать любую"

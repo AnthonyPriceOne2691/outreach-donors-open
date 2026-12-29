@@ -105,17 +105,26 @@ def _price_words(amount: Decimal, currency: str) -> str:
     return f"{symbol}{value}" if symbol else f"{value} {currency}"
 
 
+def _price_pair(entries: dict[int, set[Decimal]]) -> tuple[Decimal, Decimal] | None:
+    """Выбираем две разные суммы, которые встречаются в разных записях."""
+    if len(entries) < 2:
+        return None
+    low = min(min(amounts) for amounts in entries.values())
+    owners = {number for number, amounts in entries.items() if low in amounts}
+    # Если минимум есть в нескольких записях, любую из них можно взять второй.
+    high = max(max(amounts) for number, amounts in entries.items() if owners != {number})
+    return (low, high) if low != high else None
+
+
 def _price_conflicts(found: Sequence[Fact]) -> list[Gap]:
     """Одна строка на сочетание языка, метки и валюты. Тарифы одной записи допустимы."""
     warnings: list[Gap] = []
     for (language, tag, currency), entries in sorted(_price_groups(found).items()):
-        if len(entries) < 2:
+        pair = _price_pair(entries)
+        if pair is None:
             continue
-        amounts = sorted(set().union(*entries.values()))
-        if len(amounts) < 2:
-            continue
-        low = _price_words(amounts[0], currency)
-        high = _price_words(amounts[-1], currency)
+        low = _price_words(pair[0], currency)
+        high = _price_words(pair[1], currency)
         words = f"Две цены у «{tag}»: {low} и {high}, агент может назвать любую"
         warnings.append(Gap(KbKind.PRICE_POLICY, language, (), words, price_conflict=True))
     return warnings
