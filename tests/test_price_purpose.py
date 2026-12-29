@@ -3,15 +3,18 @@
 from __future__ import annotations
 
 from decimal import Decimal
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, patch
 
 import pytest
 from backend.features.core.domain import ReplyKind
 from backend.features.core.models.outreach import ReplyModel
-from backend.features.replies.extract import ExtractClient, Extracted, temper
+from backend.features.replies.attachments import ReplyFiles
+from backend.features.replies.extract import MAX_ATTACHED_CHARS, ExtractClient, Extracted, temper
+from backend.features.replies.inbound import AttachedText
 from backend.features.replies.offers import Offer
 from backend.features.replies.outcome import waiting_for_review
 from backend.features.replies.pipeline import Parsed, Parser
+from backend.features.replies.repository import ReplyRepository
 from sqlalchemy.ext.asyncio import AsyncSession
 from tests import test_donor_price_details as details
 
@@ -57,6 +60,8 @@ async def _parse(
         ("100 в месяц или 900 в год", "100", (), "месяц"),
         ("Статья 100 €", "100", (), "валюта"),
         ("Article €100", "100", (), "валюта"),
+        (f"{details.DONOR} 100 €\nother.example $100", "100", (), "валюта"),
+        (f"other.example $100 | {details.DONOR} €100", "100", (), "валюта"),
     ],
 )
 async def test_conflicting_price_waits_for_review(
@@ -99,6 +104,8 @@ async def test_conflicting_price_waits_for_review(
         ("С пометкой $100, без пометки $150", Decimal("150")),
         (f"{details.DONOR} $100\n-- \nother.example", None),
         (f"{details.DONOR} $100\nother.example $150", None),
+        (f"other.example €100\n{details.DONOR} $100", None),
+        ("100 в год или 150 в месяц", None),
         ("Article $100. Link insertion $150.", None),
         ("Статья $100\n> Вопрос о цене 100 €", None),
     ],
@@ -125,13 +132,20 @@ async def test_supported_price_still_reaches_donor(
     assert donor.last_price_reply_id == reply.id
 
 
-async def test_wrong_currency_cannot_replace_existing_price(session: AsyncSession) -> None:
+@pytest.mark.parametrize(
+    "text",
+    ["Цена статьи 100 €", f"{details.DONOR} 100 €\nother.example $100"],
+)
+async def test_wrong_currency_cannot_replace_existing_price(
+    session: AsyncSession,
+    text: str,
+) -> None:
     thread = await details._thread(session)
     original = await details._answer(session, thread, -1, details.BARE)
     reply = ReplyModel(
         thread_id=thread.id,
         kind=ReplyKind.HUMAN,
-        raw_body="Цена статьи 100 €",
+        raw_body=text,
         from_email=f"editor@{details.DONOR}",
         inbound_message_id=f"<currency-{thread.id}@{details.DONOR}>",
         created_at=details.DAY,
@@ -149,3 +163,77 @@ async def test_wrong_currency_cannot_replace_existing_price(session: AsyncSessio
     donor = await details._donor(session)
     assert donor.last_price == Decimal("120")
     assert donor.last_price_reply_id == original.id
+    assert donor.last_price_currency == "USD"
+    assert parsed.review_reason is not None
+    assert "валюта" in parsed.review_reason
+    assert parsed.confidence == 0.0
+
+
+async def test_invalid_idna_waits_without_logging_host(
+    session: AsyncSession,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    host = "я" * 63 + ".example"
+    parsed, _ = await _parse(session, f"{host} $120", details.BARE)
+    assert parsed.needs_review
+    assert not parsed.stored_price
+    assert "IDNA" in caplog.text
+    assert host not in caplog.text
+    assert (await details._donor(session)).last_price is None
+
+
+@pytest.mark.parametrize("domain_id", [None, -1])
+async def test_unresolved_domain_requires_review(
+    session: AsyncSession,
+    domain_id: int | None,
+) -> None:
+    with patch.object(ReplyRepository, "domain_of", return_value=domain_id):
+        parsed, reply = await _parse(session, f"{details.DONOR} $120", details.BARE)
+    assert parsed.needs_review
+    assert not parsed.stored_price
+    assert parsed.review_reason is not None
+    assert "сайта" in parsed.review_reason
+    assert reply.confidence == 0.0
+    assert (await details._donor(session)).last_price is None
+
+
+async def test_missing_currency_keeps_existing_review(session: AsyncSession) -> None:
+    found = Extracted(price_white=Decimal("100"), confidence=0.95)
+    parsed, reply = await _parse(session, "Статья 100", found)
+    assert parsed.needs_review
+    assert not parsed.stored_price
+    assert parsed.confidence == reply.confidence == 0.3
+    assert parsed.review_reason is not None
+    assert "валюта" in parsed.review_reason
+    assert reply.currency is None
+    assert (await details._donor(session)).last_price is None
+
+
+@pytest.mark.parametrize("visible", [True, False])
+async def test_attachment_currency_within_shared_limit(
+    session: AsyncSession,
+    visible: bool,
+) -> None:
+    first = "а" * (MAX_ATTACHED_CHARS // 2)
+    price = "120 €"
+    remaining = MAX_ATTACHED_CHARS - len(first)
+    padding = " " * (remaining - len(price) if visible else remaining)
+    files = (
+        AttachedText("first.txt", first),
+        AttachedText("second.txt", padding + price),
+        AttachedText("third.txt", "120 €"),
+    )
+    with patch.object(ReplyFiles, "texts", return_value=files):
+        parsed, reply = await _parse(session, "Статья 120", details.BARE)
+    donor = await details._donor(session)
+    if visible:
+        assert parsed.needs_review
+        assert not parsed.stored_price
+        assert parsed.review_reason is not None
+        assert "валюта" in parsed.review_reason
+        assert donor.last_price is None
+    else:
+        assert parsed.stored_price
+        assert not parsed.needs_review
+        assert donor.last_price == Decimal("120")
+        assert donor.last_price_reply_id == reply.id

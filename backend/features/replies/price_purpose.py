@@ -41,36 +41,38 @@ def _host_key(host: str) -> str:
         return name
 
 
-def _priced_hosts(text: str) -> dict[str, set[Decimal]]:
-    """Связываем числа с сайтом в той же строке, до следующего сайта."""
-    result: dict[str, set[Decimal]] = {}
+def _priced_hosts(text: str) -> dict[str, list[str]]:
+    """Сохраняем цену вместе с валютой до следующего сайта в строке."""
+    result: dict[str, list[str]] = {}
     for line in text.splitlines():
         sites = list(_HOST.finditer(line))
         for index, site in enumerate(sites):
             end = sites[index + 1].start() if index + 1 < len(sites) else len(line)
             fragment = line[site.end() : end]
-            values = money.numbers_in(fragment)
-            if values:
-                result.setdefault(_host_key(site.group()), set()).update(values)
+            if money.numbers_in(fragment):
+                result.setdefault(_host_key(site.group()), []).append(fragment)
     return result
 
 
-async def _wrong_site(
+async def _price_context(
     session: AsyncSession,
     reply: ReplyModel,
     text: str,
     price: Decimal,
-) -> bool:
+) -> str | None:
+    """Без привязанных к сайтам цен сверяем всё письмо. Иначе только прайс донора."""
     sites = _priced_hosts(text)
     if not sites:
-        return False
+        return text
     domain_id = await ReplyRepository(session).domain_of(reply)
     if domain_id is None:
-        return True
+        return None
     domain = await session.get(DomainModel, domain_id)
     if domain is None:
-        return True
-    return price not in sites.get(_host_key(domain.host), set())
+        return None
+    fragments = sites.get(_host_key(domain.host), [])
+    matching = [part for part in fragments if money.appears_in(price, part)]
+    return "\n".join(matching) or None
 
 
 def _wrong_product(found: Extracted, price: Decimal) -> bool:
@@ -143,12 +145,13 @@ async def check_purpose(
     if price is None or found.confidence <= 0:
         return found
     text = _evidence(incoming)
-    if await _wrong_site(session, reply, text, price):
+    context = await _price_context(session, reply, text, price)
+    if context is None:
         return found.lowered(0.0, "цена другого сайта или нашего сайта нет в прайсе")
     if _wrong_product(found, price):
         return found.lowered(0.0, "выбрана цена ссылки, хотя отдельно названа цена статьи")
     if _monthly(found, text, price):
         return found.lowered(0.0, "выбрана цена за месяц при наличии годовой цены")
-    if _wrong_currency(text, price, found.currency):
+    if _wrong_currency(context, price, found.currency):
         return found.lowered(0.0, "валюта рядом с ценой отличается от валюты разбора")
     return found
