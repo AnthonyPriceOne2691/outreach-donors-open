@@ -35,6 +35,11 @@ _ARTICLE = re.compile(r"\b(?:guest[ -]?post|article|post|стать\w*|пост\
 _LINK = re.compile(r"\b(?:link|insertion|ссылк\w*|вставк\w*)\b", re.I)
 _MONTH = re.compile(r"\b(?:monthly|month|месяц\w*|мес)\b", re.I)
 _YEAR = re.compile(r"\b(?:yearly|year|annual(?:ly)?|год\w*)\b", re.I)
+_TEXT_SIZE = re.compile(
+    r"\s*[-–—]?\s*(?:слов(?:о|а)?|знак(?:а|ов)?|символ(?:а|ов)?|"
+    r"words?|characters?|chars?)\b(?![.-]\w)",
+    re.I,
+)
 _DURATION = re.compile(
     r"\s*[-–—]?\s*(?:(?:рабочих|календарных|business|calendar)\s+)?"
     r"(?:день|дня|дней|дн|сутки|суток|недел\w*|месяц\w*|мес|год|года|лет|"
@@ -52,11 +57,11 @@ def _host_key(host: str) -> str:
         return name
 
 
-def _without_durations(line: str) -> str:
-    """Заменяем числа срока пробелами, сохраняя позиции доменов и настоящих цен."""
+def _without_measurements(line: str) -> str:
+    """Скрываем срок и объём текста, сохраняя позиции доменов и настоящих цен."""
 
     def mask(number: re.Match[str]) -> str:
-        if _DURATION.match(line, number.end()):
+        if _DURATION.match(line, number.end()) or _TEXT_SIZE.match(line, number.end()):
             return " " * len(number.group())
         return number.group()
 
@@ -144,7 +149,7 @@ def _priced_hosts(text: str) -> dict[str, list[str]]:
     allow_bare = False
     for raw_line in text.splitlines():
         sites = list(_HOST.finditer(raw_line))
-        line = _without_durations(raw_line)
+        line = _without_measurements(raw_line)
         if not sites:
             if active is not None and _continues_price(line, allow_bare=allow_bare):
                 result.setdefault(active, []).append(line)
