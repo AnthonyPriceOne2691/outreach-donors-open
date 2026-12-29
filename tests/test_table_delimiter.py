@@ -9,6 +9,35 @@ from backend.features.contacts.sweep_input import read_list, records_of
 from backend.features.donors.bulk_file import Column, read_table
 
 
+def test_quoted_semicolon_in_single_column_keeps_default_separator() -> None:
+    text = '"сайт;пометка"\none.example.test;архив\n'
+
+    assert records_of(text.encode(), "sites.csv") == [
+        (1, ["сайт;пометка"]),
+        (2, ["one.example.test;архив"]),
+    ]
+
+
+def test_explicit_tab_overrides_inferred_semicolon() -> None:
+    data = "\nсайт;название;группа\tномер\n".encode("utf-8-sig")
+
+    assert records_of(data, "sites.csv", delimiter="tab") == [
+        (2, ["сайт;название;группа", "номер"]),
+    ]
+    assert records_of(data, "sites.csv") == [(2, ["сайт", "название", "группа\tномер"])]
+
+
+def test_donor_upload_keeps_columns_and_original_line_number() -> None:
+    data = '\nдомен;цена;заметка\n\none.example.test;150;"Север, отдел"\n'.encode("utf-8-sig")
+
+    [line] = read_table(data, "donors.csv")
+
+    assert line.number == 4
+    assert line.get(Column.HOST) == "one.example.test"
+    assert line.get(Column.PRICE) == "150"
+    assert line.get(Column.NOTE) == "Север, отдел"
+
+
 @pytest.mark.parametrize("encoding", ["utf-8", "utf-8-sig"])
 def test_blank_first_lines_keep_semicolon_and_file_numbers(
     tmp_path: Path,
@@ -42,32 +71,3 @@ def test_escaped_quotes_and_multiline_first_record_keep_physical_lines() -> None
         (1, ['ООО "Ромашка, Север",\nотдел', "сайт"]),
         (4, ["Фирма", "one.example.test"]),
     ]
-
-
-def test_quoted_semicolon_in_single_column_keeps_default_separator() -> None:
-    text = '"сайт;пометка"\none.example.test;архив\n'
-
-    assert records_of(text.encode(), "sites.csv") == [
-        (1, ["сайт;пометка"]),
-        (2, ["one.example.test;архив"]),
-    ]
-
-
-def test_explicit_tab_overrides_inferred_semicolon() -> None:
-    data = "\nсайт;название;группа\tномер\n".encode("utf-8-sig")
-
-    assert records_of(data, "sites.csv", delimiter="tab") == [
-        (2, ["сайт;название;группа", "номер"]),
-    ]
-    assert records_of(data, "sites.csv") == [(2, ["сайт", "название", "группа\tномер"])]
-
-
-def test_donor_upload_keeps_columns_and_original_line_number() -> None:
-    data = '\nдомен;цена;заметка\n\none.example.test;150;"Север, отдел"\n'.encode("utf-8-sig")
-
-    [line] = read_table(data, "donors.csv")
-
-    assert line.number == 4
-    assert line.get(Column.HOST) == "one.example.test"
-    assert line.get(Column.PRICE) == "150"
-    assert line.get(Column.NOTE) == "Север, отдел"
