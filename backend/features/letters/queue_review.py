@@ -148,6 +148,14 @@ def _box_reason(choice: mailbox.Choice) -> Reason:
     return Reason.NO_BOX
 
 
+def _content_reason(letter: MessageModel, stage: Stage, template: bool) -> Reason | None:
+    if compose.unset_in(letter.body or ""):
+        return Reason.INCOMPLETE
+    if unsubscribe.refusal(letter, stage) is not None:
+        return Reason.UNSUBSCRIBE
+    return Reason.TEMPLATE if template else None
+
+
 @dataclass(slots=True)
 class _Review:
     session: AsyncSession
@@ -174,12 +182,9 @@ class _Review:
         refused = await _standing(self.session, letter, stage, host, self.now)
         if refused is not None:
             return refused
-        if compose.unset_in(letter.body or ""):
-            return Reason.INCOMPLETE
-        if unsubscribe.refusal(letter, stage) is not None:
-            return Reason.UNSUBSCRIBE
-        if template:
-            return Reason.TEMPLATE
+        content = _content_reason(letter, stage, template)
+        if content is not None:
+            return content
         return await self._availability(letter, stage, email)
 
     async def _availability(self, letter: MessageModel, stage: Stage, email: str) -> Reason:
