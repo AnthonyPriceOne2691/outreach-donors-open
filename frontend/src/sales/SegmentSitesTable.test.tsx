@@ -23,6 +23,7 @@ import type { Held } from './SegmentSitesDecide';
 import { columnsOf, minWidthOf, SegmentSitesTable } from './SegmentSitesTable';
 import { Sites, sitesPoll } from './SegmentSites';
 import { useSitesWindow } from './SegmentSitesView';
+import { TAB_TITLES } from './SegmentSitesWords';
 import type { SegmentRunRow } from './segmentApi';
 
 /** Ширина таблицы в окне «Сайты прогона» на 1440 — замер стенда 20.10. */
@@ -239,7 +240,18 @@ describe('опрос списка сайтов', () => {
     });
     const path = `/api/sales/segment/runs/${row.id}/sites`;
     const decision = `/api/sales/segment/candidates/${reviewed.id}/decision`;
-    const other: SegmentSite = { ...second, lane: 'reject', verdict: 'reject' };
+    const other: SegmentSite = {
+      ...second,
+      page_url: `https://${second.host}/`,
+      lane: 'pending',
+      verdict: null,
+      decided_by: null,
+      decided_at: null,
+      reason: null,
+      quote: null,
+      model: null,
+    };
+    const pending = `${TAB_TITLES.pending} · 1`;
     const written: SegmentSite = {
       ...reviewed,
       lane: 'accept',
@@ -253,7 +265,8 @@ describe('опрос списка сайтов', () => {
       all: 2,
       accept: settled && status === 200 ? 1 : 0,
       review: settled ? 0 : 1,
-      reject: settled && status === 409 ? 2 : 1,
+      reject: settled && status === 409 ? 1 : 0,
+      pending: 1,
     });
     const recorded = serve({
       [`GET ${path}?lane=review&page=1`]: () => ({
@@ -261,15 +274,20 @@ describe('опрос списка сайтов', () => {
           ...page,
           lane: 'review',
           lanes: counts(),
+          deciders: { ...page.deciders, model: settled ? 0 : 1 },
           total: settled ? 0 : 1,
           rows: settled ? [] : [reviewed],
         },
       }),
       [`GET ${path}?lane=pending&page=1`]: () => ({
-        body: { ...page, lane: 'pending', lanes: counts(), total: 0, rows: [] },
-      }),
-      [`GET ${path}?lane=reject&page=1`]: () => ({
-        body: { ...page, lane: 'reject', lanes: counts(), rows: [other] },
+        body: {
+          ...page,
+          lane: 'pending',
+          lanes: counts(),
+          deciders: { ...page.deciders, model: 0, none: 1 },
+          total: 1,
+          rows: [other],
+        },
       }),
     });
     render(
@@ -296,8 +314,9 @@ describe('опрос списка сайтов', () => {
       expect.objectContaining({ method: 'POST', body: JSON.stringify({ accept: true }) }),
     );
     expect(client.isMutating()).toBe(1);
-    await user.click(screen.getByRole('radio', { name: 'Отсечены · 1' }));
+    await user.click(screen.getByRole('radio', { name: pending }));
     expect(await screen.findByTitle(other.host)).toBeInTheDocument();
+    expect(screen.getByRole('radio', { name: pending })).toBeChecked();
     expect(screen.queryByTitle(reviewed.host)).toBeNull();
 
     await act(async () => {
@@ -311,16 +330,28 @@ describe('опрос списка сайтов', () => {
       expect(client.isFetching()).toBe(0);
     });
     expect(await screen.findByRole('radio', { name: 'На проверку · 0' })).toBeInTheDocument();
-    expect(screen.getByTitle(other.host)).toBeInTheDocument();
+    expect(screen.getByRole('radio', { name: pending })).toBeChecked();
+    const accepted = `${TAB_TITLES.accept} · ${status === 200 ? 1 : 0}`;
+    const rejected = `${TAB_TITLES.reject} · ${status === 409 ? 1 : 0}`;
+    expect(screen.getByRole('radio', { name: accepted })).toBeInTheDocument();
+    expect(screen.getByRole('radio', { name: rejected })).toBeInTheDocument();
+    expect(screen.getByText('Показаны 1–1 из 1.')).toBeInTheDocument();
+    const rows = screen.getAllByRole('row').filter((item) => item.closest('tbody'));
+    expect(rows).toHaveLength(1);
+    expect(within(rows[0]!).getByTitle(other.host)).toBeInTheDocument();
     expect(screen.queryByTitle(reviewed.host)).toBeNull();
     expect(screen.queryByText(refusal)).toBeNull();
     expect(screen.queryByText('Решение не записано')).toBeNull();
 
     await user.click(screen.getByRole('radio', { name: 'На проверку · 0' }));
-    expect(await screen.findByText('Решать человеку нечего: сайтов на проверке нет.'))
-      .toBeInTheDocument();
+    expect(
+      await screen.findByText('Решать человеку нечего: сайтов на проверке нет.'),
+    ).toBeInTheDocument();
+    expect(screen.getByRole('radio', { name: 'На проверку · 0' })).toBeChecked();
     expect(screen.queryByTitle(reviewed.host)).toBeNull();
+    expect(screen.queryByTitle(other.host)).toBeNull();
     expect(screen.queryByText(refusal)).toBeNull();
+    expect(screen.queryByText('Решение не записано')).toBeNull();
     const reads = recorded.calls.filter((call) => call.path === `${path}?lane=review&page=1`);
     expect(reads.length).toBeGreaterThanOrEqual(2);
   });
