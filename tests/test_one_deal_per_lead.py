@@ -513,15 +513,19 @@ async def test_manual_check_rejects_wrong_numbers_and_active_attempt(
     assert (await jobs.run(row_id))["state"] == handoff.State.UNCONFIRMED.value
     thread_id = await _unconfirmed_card(stand, row_id)
     async with stand.factory() as session:
-        for reply_id, deal_id in ((stand.reply_id, 0), (stand.reply_id + 1, 701)):
-            assert not await handoff.confirm_checked(
+        for reply_id, deal_id in (
+            (stand.reply_id, 0),
+            (stand.reply_id, 2**63),
+            (stand.reply_id + 1, 701),
+        ):
+            assert not await jobs.confirm_checked(
                 session, thread_id=thread_id, reply_id=reply_id, deal_id=deal_id
             )
         row = await session.get(LeadKommoModel, row_id)
         assert row is not None
         row.claimed_at = NOW
         await session.flush()
-        assert not await handoff.confirm_checked(
+        assert not await jobs.confirm_checked(
             session, thread_id=thread_id, reply_id=stand.reply_id, deal_id=701
         )
         assert row.state == handoff.State.UNCONFIRMED.value

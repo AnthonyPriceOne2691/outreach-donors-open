@@ -25,13 +25,13 @@ from typing import Any
 import httpx
 from redis.exceptions import RedisError
 from rq import get_current_job
-from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
+from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
 
 from backend.config import outreach as cfg
 from backend.config import sales as sales_cfg
 from backend.config import storage
 from backend.config.startup_checks import ConfigError, check_storage
-from backend.features.lead_kommo.handoff import confirm_checked, due, enabled, process
+from backend.features.lead_kommo.handoff import State, deal_number, due, enabled, of_thread, process
 from backend.features.runs.failures import described, is_permanent
 from backend.features.sales.kommo import KommoClient, KommoGateway
 from backend.features.sales.kommo import _gateway_account as sales_gateway_account
@@ -189,6 +189,32 @@ def send_lead_to_kommo(row_id: int) -> dict[str, Any]:
             extra={"lead_kommo": row_id, "error": described(exc)},
         )
         return {"error": described(exc), "permanent": True}
+
+
+async def confirm_checked(
+    session: AsyncSession, *, thread_id: int, reply_id: int, deal_id: int
+) -> bool:
+    """Привязать сверенную сделку к исходному ответу. Коммитит вызывающий.
+
+    Пока запрос выполняется, его результат может ещё прийти — менять строку нельзя.
+    """
+    if deal_number(deal_id) is None:
+        return False
+    row = await of_thread(session, thread_id, lock=True)
+    if (
+        row is None
+        or row.reply_id != reply_id
+        or row.state != State.UNCONFIRMED.value
+        or row.claimed_at is not None
+        or row.kommo_lead_id is not None
+    ):
+        return False
+    row.kommo_lead_id = deal_id
+    row.state = State.DONE.value
+    row.done_at = datetime.now(UTC)
+    row.last_error = None
+    row.due_at = None
+    return True
 
 
 async def confirm_command(args: list[str] | None = None) -> None:
