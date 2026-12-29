@@ -5,10 +5,21 @@ from __future__ import annotations
 import pytest
 from backend.config import sales as sales_cfg
 from backend.features.core.models.outreach import MessageModel
-from backend.features.sales import auto_lines, autobuild, chain, chain_text, mail, queue
+from backend.features.sales import (
+    auto_lines,
+    autobuild,
+    autosend,
+    chain,
+    chain_text,
+    letter_price,
+    mail,
+    queue,
+    sender,
+)
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 from tests import test_sales_resume_replay as replay
+from tests import test_sales_resume_rows as sample
 from tests import test_sales_send_world as w
 from tests.test_sales_autobuild import _AutoJobs
 
@@ -82,3 +93,62 @@ async def test_uncertain_price_follows_send_check(
     assert counted.ready == {number}
     assert not counted.redo
     assert not counted.stale_price
+
+
+@pytest.mark.parametrize("enabled", [True, False])
+async def test_window_explains_stale_price_and_rebuild_action(
+    session: AsyncSession, monkeypatch: pytest.MonkeyPatch, enabled: bool
+) -> None:
+    world = await w.world(session, monkeypatch)
+    replay._settings(monkeypatch)
+    monkeypatch.setattr(sales_cfg, "AUTOBUILD", enabled)
+    number, _ = await replay._priced_first(session, world)
+    await replay._price(session, 35)
+    seen = await autosend.facts(session, sample.NOW)
+    assert seen.waiting.ids == (number,)
+    assert not (await autobuild.queued(session)).ready
+    reason = await auto_lines.none_goes(session, seen)
+    assert reason is not None
+    assert "старая цена" in reason
+    action = auto_lines.BY_AUTOBUILD if enabled else auto_lines.BY_BUTTON
+    assert reason == f"{auto_lines.STALE_PRICE}: {action}"
+
+    await replay._price(session, 25)
+    assert await auto_lines.none_goes(session, seen) is None
+    await w.settings(session, signature="Mira Testova\nA renamed made-up agency")
+    changed = await autobuild.queued(session)
+    assert changed.redo == {number}
+    assert not changed.stale_price
+    signature_reason = await auto_lines.none_goes(session, seen)
+    assert signature_reason == f"{auto_lines.STALE}: {action}"
+    assert "старая цена" not in signature_reason
+
+
+async def test_reply_link_excludes_price_check_like_sending(
+    session: AsyncSession, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    world = await w.world(session, monkeypatch)
+    number, _ = await replay._priced_first(session, world)
+    await replay._price(session, 35)
+    message = await session.get(MessageModel, number)
+    assert message is not None
+    dialog = await mail.linked(session, message.thread_id)
+    assert dialog is not None
+    signer = (await sender.read(session)).in_language(dialog.link.language)
+    assert await autobuild.old_price(
+        session, {}, message, dialog.lead, dialog.host, dialog.link, signer
+    )
+    # Проверяем признак ответа на отдельном объекте без записи фиктивной связи в базу.
+    reply = MessageModel(
+        step=message.step,
+        subject=message.subject,
+        body=message.body,
+        answers_reply_id=1,
+    )
+    await letter_price.check_first(session, reply, signer, dialog.link, dialog.lead, dialog.host)
+    chains: dict[tuple[int | None, str], chain.Chain] = {}
+    stale = await autobuild.old_price(
+        session, chains, reply, dialog.lead, dialog.host, dialog.link, signer
+    )
+    assert stale is False
+    assert chains == {}
