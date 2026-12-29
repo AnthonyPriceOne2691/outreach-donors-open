@@ -122,8 +122,10 @@ def _site_prices(line: str, sites: list[re.Match[str]]) -> list[tuple[str, str]]
 
 
 def _continues_price(line: str, *, allow_bare: bool) -> bool:
-    """Отдельное число допустимо сразу после строки с сайтом без цены."""
-    if allow_bare and money._NUMBER.fullmatch(line.strip()):
+    """Цена без валюты допустима сразу после сайта отдельно или с названием услуги."""
+    if allow_bare and (
+        money._NUMBER.fullmatch(line.strip()) or _ARTICLE.search(line) or _LINK.search(line)
+    ):
         return bool(money.numbers_in(line))
     if money.amounts_in(line):
         return True
