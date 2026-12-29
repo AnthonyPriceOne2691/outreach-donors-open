@@ -89,9 +89,11 @@ def _price_groups(
     for fact in found:
         if fact.kind is not KbKind.PRICE_POLICY or not fact.tags:
             continue
+        # Агент видит en и en-us вместе. Для остальных языков сохраняем исходный код.
+        language = next((code for code in LANGUAGES if speaks(fact, code)), fact.language)
         for amount, currency in prices_in(f"{fact.title}: {fact.text}"):
             for tag in fact.tags:
-                group = groups.setdefault((fact.language, tag, currency), {})
+                group = groups.setdefault((language, tag, currency), {})
                 group.setdefault(fact.id, set()).add(amount)
     return groups
 

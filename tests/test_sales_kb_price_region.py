@@ -1,0 +1,43 @@
+"""Экран предупреждает о разных ценах, которые агент видит на одном языке письма."""
+
+from __future__ import annotations
+
+import pytest
+from backend.features.sales import kb, kb_gaps
+from backend.features.sales.agent import facts, moves
+from backend.features.sales.agent.situation import Label, Situation
+from backend.features.sales.models import KbKind
+
+
+def _price(number: int, language: str, text: str, tag: str = "audit") -> kb.Fact:
+    return kb.Fact(number, KbKind.PRICE_POLICY, language, tag.title(), text, (tag,))
+
+
+def test_price_en_region() -> None:
+    entries = [_price(1, "en", "$100"), _price(2, "en-us", "$120")]
+    situation = Situation(Label.ASKS_PRICE, tags=("audit",))
+    move = moves.table().move(situation.label)
+    selected = facts.chosen(entries, move=move, situation=situation, language="en")
+    assert selected == entries
+
+    found = kb_gaps.gaps(entries)
+    conflicts = [gap for gap in found if gap.price_conflict]
+    expected = "Две цены у «audit»: $100 и $120, агент может назвать любую"
+    assert [(gap.language, gap.words) for gap in conflicts] == [("en", expected)]
+    assert kb_gaps.lines(found).count(expected) == 1
+
+
+@pytest.mark.parametrize(
+    "entries",
+    [
+        [_price(1, "en-us", "Basic $100, extended $120")],
+        [_price(1, "en", "$100"), _price(2, "ru", "$120")],
+        [_price(1, "en", "$100"), _price(2, "en-us", "€120")],
+        [_price(1, "en", "$100"), _price(2, "en-us", "$120", "design")],
+        [_price(1, "en", "$100"), _price(2, "en-us", "$100")],
+    ],
+)
+def test_price_region_without_conflict(entries: list[kb.Fact]) -> None:
+    found = kb_gaps.gaps(entries)
+    assert not any(gap.price_conflict for gap in found)
+    assert not any(line.startswith("Две цены") for line in kb_gaps.lines(found))
