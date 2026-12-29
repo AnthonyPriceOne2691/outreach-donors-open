@@ -194,6 +194,7 @@ async def test_the_watchdog_names_the_overview_where_an_alarm_has_no_screen(
     ]
 
 
+@pytest.mark.usefixtures("told_redis")
 async def test_a_later_member_of_the_kind_names_its_own_start(
     telegram: list[str], clock: Clock, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -215,6 +216,7 @@ async def test_a_later_member_of_the_kind_names_its_own_start(
     clock.advance(2)
     await feed.tell([_quiet(1), _quiet(2)])  # 03:17 — принят
 
+    assert len(telegram) == 3
     assert telegram[-1].splitlines()[:4] == [
         "тревога: Молчат ящики продаж — 2. С 03:11 МСК.",
         "Письма переписки ждут эти ящики, а с них не ушло ничего.",

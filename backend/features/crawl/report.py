@@ -84,7 +84,7 @@ class CrawlReport:
             "time_budget_sec": self.time_budget_sec,
             "elapsed_sec": round(self.elapsed_sec, 1),
             "slowed_down": self.slowed_down,
-            "degradation": self.degradation,
-            "by_level": self.by_level,
             **self.health,
+            "degradation": dict(self.degradation),
+            "by_level": dict(self.by_level),
         }

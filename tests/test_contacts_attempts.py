@@ -17,16 +17,22 @@ import itertools
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from types import ModuleType
+from unittest.mock import AsyncMock, Mock
 
+import httpx
+import pytest
 from alembic.migration import MigrationContext
 from alembic.operations import Operations
-from backend.features.contacts import attempts
-from backend.features.contacts.ladder import LadderResult
+from backend.config import contacts as cfg
+from backend.features.contacts import attempts, mx
+from backend.features.contacts.ladder import ContactLadder, LadderResult
+from backend.features.contacts.provider import ProviderQuotaError
+from backend.features.contacts.quality import Candidate
 from backend.features.contacts.repository import ContactRepository, refusal_of
-from backend.features.core.domain import ContactStatus
+from backend.features.core.domain import ContactSource, ContactStatus
 from backend.features.core.models.advertisers import AdvertiserModel
 from backend.features.core.models.domain import DomainModel
-from backend.features.core.models.donor import DonorModel
+from backend.features.core.models.donor import ContactModel, DonorModel
 from backend.features.crawl.contacts import AdvertiserContactRepository
 from sqlalchemy import Connection, select, text, update
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -79,6 +85,63 @@ class TestTheSchedule:
         assert (status, tries) == (ContactStatus.NOT_FOUND, 0)
         assert reason == "сдались после 4 проходов без ответа: ошибка сервера: 503"
         assert await queue.pending_hosts(now=moment + timedelta(days=30)) == []
+
+    @pytest.mark.parametrize("found", [True, False], ids=["found", "empty"])
+    async def test_last_try_survives_quota_refusal(
+        self, session: AsyncSession, monkeypatch: pytest.MonkeyPatch, found: bool
+    ) -> None:
+        """После исчерпания квоты последняя попытка всё ещё зовёт платный поиск."""
+        host = "site-sample.com"
+        email = f"editor@{host}"
+        domain = await make_donor(session, host)
+        queue = ContactRepository(session)
+        moment = NOW
+        for delay in attempts.RETRY_DELAYS:
+            await queue.save([_silent(host)], now=moment)
+            moment += delay
+
+        monkeypatch.setattr(
+            "backend.features.contacts.ladder.mail_route", AsyncMock(return_value=mx.MailRoute.MX)
+        )
+        paid = Mock(name="paid")
+        paid.name = "stub"
+        answers = [Candidate(email, ContactSource.PROVIDER, confidence=90)] if found else []
+        paid.find_emails = AsyncMock(side_effect=[ProviderQuotaError("квота исчерпана"), answers])
+
+        def silent_site(request: httpx.Request) -> httpx.Response:
+            return httpx.Response(503, request=request)
+
+        async def run_pass(at: datetime) -> None:
+            assert await queue.pending_hosts(now=at) == [host]
+            last = await queue.last_tries([host])
+            async with httpx.AsyncClient(transport=httpx.MockTransport(silent_site)) as http:
+                ladder = ContactLadder(http, provider=paid, silence=lambda: "ошибка сервера: 503")
+                result = await ladder.find(host, last_try=host in last)
+            await queue.save([result], now=at)
+
+        await run_pass(moment)
+        paid.find_emails.assert_awaited_once_with(host)
+        status, tries, _ = await _state(session, host)
+        assert (status, tries) == (ContactStatus.NO_QUOTA, attempts.MAX_RETRIES)
+        retry = moment + timedelta(days=1)
+        assert await queue.pending_hosts(now=retry - timedelta(seconds=1)) == []
+
+        paid.find_emails.reset_mock()
+        await run_pass(retry)
+        paid.find_emails.assert_awaited_once_with(host)
+        status, tries, _ = await _state(session, host)
+        assert tries == 0
+        saved = await session.scalars(
+            select(ContactModel.email).where(ContactModel.domain_id == domain.id)
+        )
+        assert list(saved) == ([email] if found else [])
+        if found:
+            assert status is ContactStatus.FOUND
+        else:
+            assert status is ContactStatus.NOT_FOUND
+            expiry = retry + timedelta(days=cfg.CONTACT_TTL_DAYS)
+            assert await queue.pending_hosts(now=expiry - timedelta(seconds=1)) == []
+            assert await queue.pending_hosts(now=expiry + timedelta(seconds=1)) == [host]
 
     async def test_an_answer_resets_the_count(self, session: AsyncSession) -> None:
         await make_donor(session, "site-sample.com")

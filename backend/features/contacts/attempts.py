@@ -177,8 +177,11 @@ def again_at(
 
 
 def on_last_try(model: type[ContactAttemptMixin]) -> ColumnElement[bool]:
-    """Следующий проход без ответа будет последним: в нём платят."""
-    return and_(model.contact_status == ContactStatus.NO_ANSWER, model.contact_tries >= MAX_RETRIES)
+    """Отказ платной ступени сохраняет последнюю попытку до следующего прохода."""
+    return and_(
+        model.contact_status.in_((ContactStatus.NO_ANSWER, *RETRIABLE)),
+        model.contact_tries >= MAX_RETRIES,
+    )
 
 
 def values(outcome: Outcome, *, tries_before: int, moment: datetime) -> dict[str, object]:
