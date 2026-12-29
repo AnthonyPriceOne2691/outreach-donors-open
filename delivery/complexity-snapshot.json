@@ -3812,9 +3812,9 @@
       "worst": "of_leads:80"
     },
     "backend/features/sales/ooo.py": {
-      "lines": 187,
+      "lines": 195,
       "complexity": 8,
-      "worst": "_candidates:103"
+      "worst": "_candidates:109"
     },
     "backend/features/sales/outside.py": {
       "lines": 90,

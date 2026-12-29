@@ -22,6 +22,8 @@ from backend.features.core.domain import Stage
 from backend.features.core.models.outreach import MessageModel, ReplyModel
 from backend.features.outreach.threads import ThreadState, review_of, summarize
 from backend.features.sales import handoff
+from backend.features.sales.handoff_card import card_of
+from backend.features.sales.handoff_text import note
 from backend.features.sales.models import LeadStatus, SalesHandoffModel
 from backend.features.sales.replies import Handled, Route, SalesReplies
 from backend.features.sales.reply_handoff import HANDED_OVER
@@ -30,7 +32,7 @@ from backend.workers import sales_jobs
 from sqlalchemy import select
 from sqlalchemy.exc import OperationalError
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
-from tests.test_sales_handoff_rows import Dialog, sales_dialog
+from tests.test_sales_handoff_rows import Dialog, answer, sales_dialog
 from tests.test_sales_reply_routing import FakeClassifier, _Closable
 from tests.test_sales_switch import sales_switched_on
 
@@ -107,6 +109,39 @@ async def _state(session: AsyncSession, dialog: Dialog, reply: ReplyModel) -> Th
         select(MessageModel).where(MessageModel.thread_id == dialog.thread.id)
     )
     return summarize(list(letters), [reply], Stage.SALES).state
+
+
+@pytest.mark.parametrize("same_time", [False, True], ids=["reverse-order", "same-time"])
+async def test_card_order(session: AsyncSession, same_time: bool) -> None:
+    """Проект и текст последнего ответа совпадают даже при обратном порядке записи."""
+    dialog = await sales_dialog(session, text="Обсудим проект Альфа.")
+    first = dialog.reply
+    first.created_at = AT
+    first.model_parse = {"stage": Stage.SALES.value, "kind": "interested", "project": "Альфа"}
+    second = await answer(
+        session,
+        dialog.thread,
+        dialog.message,
+        "Обсудим проект Бета.",
+        at=AT if same_time else AT - timedelta(hours=2),
+        sender=dialog.lead.email,
+    )
+    second.model_parse = {"stage": Stage.SALES.value, "kind": "interested", "project": "Бета"}
+    await session.flush()
+    assert first.id < second.id
+    row = SalesHandoffModel(thread_id=dialog.thread.id, lead_id=dialog.lead.id)
+
+    card = await card_of(session, row)
+
+    expected = second if same_time else first
+    project = "Бета" if same_time else "Альфа"
+    assert card.reply_id == expected.id
+    assert card.reply_at == expected.created_at
+    assert card.reply_text == expected.raw_body
+    assert card.project == project
+    lines = note(card).splitlines()
+    assert expected.raw_body in lines
+    assert f"Проект: {project}" in lines
 
 
 async def test_wants_to_talk_is_handed_over_after_the_answer_is_committed(

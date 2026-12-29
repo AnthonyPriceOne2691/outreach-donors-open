@@ -121,7 +121,7 @@ async def card_of(session: AsyncSession, row: SalesHandoffModel) -> Card:
     parsed = await session.execute(
         select(ReplyModel.model_parse, ReplyModel.from_email)
         .where(ReplyModel.thread_id == row.thread_id, ReplyModel.model_parse.is_not(None))
-        .order_by(ReplyModel.id)
+        .order_by(ReplyModel.created_at, ReplyModel.id)
     )
     answers = parsed.tuples().all()
     project, services = told(snap for snap, _ in answers)
