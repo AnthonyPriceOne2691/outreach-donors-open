@@ -78,7 +78,14 @@ async def rows(session: AsyncSession, *, now: datetime | None = None) -> list[Re
     step = case((queued, message.step), else_=message.step + 1).label("pending_step")
     manual = case((and_(queued, message.step > FIRST_STEP), message.thread_id))
     statement = (
-        select(message.id, SalesThreadModel.lead_id, SalesLeadModel.hypothesis_id, step, due, manual)
+        select(
+            message.id,
+            SalesThreadModel.lead_id,
+            SalesLeadModel.hypothesis_id,
+            step,
+            due,
+            manual,
+        )
         .select_from(message)
         .join(CampaignModel, CampaignModel.id == message.campaign_id)
         .outerjoin(SalesThreadModel, SalesThreadModel.thread_id == message.thread_id)

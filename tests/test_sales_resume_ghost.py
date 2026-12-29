@@ -20,7 +20,7 @@ from tests import test_sales_send as send
 from tests import test_sales_send_world as w
 
 
-class Interrupted(RuntimeError):
+class FollowupInterruptedError(RuntimeError):
     """Процесс остановился до передачи письма транспорту."""
 
 
@@ -28,11 +28,11 @@ async def _interrupt(session: AsyncSession, monkeypatch: pytest.MonkeyPatch) -> 
     source = send._transports()
 
     async def stop(self: Sending, message_id: int, **kwargs: object) -> None:
-        raise Interrupted(message_id)
+        raise FollowupInterruptedError(message_id)
 
     with monkeypatch.context() as patch:
         patch.setattr(Sending, "send", stop)
-        with pytest.raises(Interrupted) as stopped:
+        with pytest.raises(FollowupInterruptedError) as stopped:
             await followups.send_due(session, transport=source, limit=5, now=send.FIRST_DUE)
     assert not send._seen(source)
     message = await session.get(MessageModel, stopped.value.args[0])
