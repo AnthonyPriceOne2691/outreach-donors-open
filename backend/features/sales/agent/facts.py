@@ -130,9 +130,7 @@ def _tagged(entries: Sequence[Fact], tags: Sequence[str]) -> list[Fact]:
     return [entry for entry in entries if not wanted.isdisjoint(entry.tags)]
 
 
-def _service_candidates(
-    entries: Sequence[Fact], kind: KbKind, tags: Sequence[str]
-) -> list[Fact]:
+def _service_candidates(entries: Sequence[Fact], kind: KbKind, tags: Sequence[str]) -> list[Fact]:
     """Цены отбираем по услуге до выбора языка, без возврата к чужим ценам."""
     found = [entry for entry in entries if entry.kind is kind]
     if kind is KbKind.PRICE_POLICY and tags:
