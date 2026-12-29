@@ -1,25 +1,32 @@
-"""№2900. Двенадцать синтетических лидов от общего списка до очереди.
+"""№2900. Двенадцать синтетических лидов от общего списка до недельного отчёта.
 
 Сайты 1 и 2 рассматриваются в обоих сегментах. При смене цены во время
 работы модели прежнее письмо блокируется и обновляется на том же месте.
-Продолжение недельного сценария начинается с двенадцати готовых писем.
+Готовность всех двенадцати писем проверяем отдельно от недели с отказом модели.
 """
 
 from __future__ import annotations
 
 import socket
+from collections import Counter
 from dataclasses import replace
-from datetime import timedelta
+from datetime import UTC, datetime, time, timedelta
+from functools import partial
 
 import httpx
 import pytest
+from backend.config import outreach as outreach_cfg
+from backend.config import sales as sales_cfg
+from backend.features.core import usage
 from backend.features.core.domain import MessageStatus
-from backend.features.core.models.outreach import MessageModel
+from backend.features.core.models.outreach import MessageModel, ThreadModel
+from backend.features.letters import followups
 from backend.features.letters.compose import Rendered
 from backend.features.letters.rewrite import Personalization, RewriteResult
 from backend.features.letters.sending import NotReadyError
 from backend.features.sales import (
     autobuild,
+    autosend,
     autosend_window,
     clean_write,
     handoff,
@@ -28,18 +35,34 @@ from backend.features.sales import (
     mail,
     queue,
     segment_judge,
+    stoplist,
+    weekly,
+    weekly_counts,
 )
 from backend.features.sales.hypothesis_countries import CountryPolicy
 from backend.features.sales.kommo import KommoFixture
-from backend.features.sales.models import LeadStatus, SalesLeadModel, SalesThreadModel
+from backend.features.sales.models import (
+    HandoffKommo,
+    HandoffTelegram,
+    LeadStatus,
+    SalesHandoffModel,
+    SalesLeadModel,
+    SalesThreadModel,
+)
+from backend.features.sales.replies import SalesReplies
+from backend.features.sales.reply_kind import KindFound, SalesKind
 from backend.features.sales.segment_facts import Place
 from backend.features.sales.segment_models import Lane
 from backend.features.sales.segment_scope import Scope
+from backend.features.sales.verifier import FixtureVerifier
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 from tests import test_sales_resume_replay as replay
 from tests import test_sales_send_world as w
+from tests.test_sales_cap_refusal import WORDS
 from tests.test_sales_handoff import Alerts, alerts, api, deps, http
+from tests.test_sales_handoff_rows import answer
+from tests.test_sales_reply_routing import FakeClassifier
 from tests.test_sales_segment_place import AUSTRIA
 from tests.test_sales_send import _seen, _transports
 from tests.test_sales_telegram import Recorder
@@ -240,3 +263,201 @@ async def test_whole_week_from_list_to_queue(
     assert not api.seen
     assert not alerts
     assert not _seen(source)
+
+
+MONDAY = datetime(2027, 3, 1, 9, tzinfo=UTC)
+REPORT_AT = MONDAY + timedelta(days=7, hours=-3)
+FIRSTS = (1, 2, 3, 6, 7, 8, 9, 10, 11, 12)
+SILENT = (1, 2, 3, 9, 10, 11, 12)
+
+
+class _Capped(w.CorridorRewriter):
+    async def rewrite(
+        self, rendered: Rendered, about: Personalization, *, hint: str | None = None
+    ) -> RewriteResult:
+        assert about.host == "firm4.example.test"
+        raise usage.LlmCapExceededError(WORDS)
+
+
+async def _close_address(session: AsyncSession, number: int) -> None:
+    email = _email(number)
+    result = await stoplist.add(session, stoplist.read_text(email), author="week", note=None)
+    assert (result.added, result.closed) == (1, 1)
+    assert email in {entry.email for entry in await stoplist.rows(session)}
+    status = await session.scalar(select(SalesLeadModel.status).where(SalesLeadModel.email == email))
+    assert status is LeadStatus.REJECTED
+    await session.commit()
+
+
+async def _week_queue(session: AsyncSession, first: int) -> tuple[int, dict[str, int]]:
+    second, ids = await _load(session, first)
+    await _build_first(session, first, ids[_email(3)])
+    others = tuple(ids[_email(n)] for n in (2, 6, 8, 10, 12))
+    built = await queue.build(
+        session, w.CorridorRewriter(), hypothesis_id=second, limit=5, only=others
+    )
+    assert (built.prepared, built.stopped) == (5, None), built.waiting
+    capped = await queue.build(
+        session, _Capped(), hypothesis_id=second, limit=1, only=(ids[_email(4)],)
+    )
+    assert (capped.prepared, capped.refreshed, capped.stopped) == (0, 0, WORDS)
+    query = select(SalesThreadModel.lead_id).join(
+        MessageModel, MessageModel.thread_id == SalesThreadModel.thread_id
+    )
+    assert sorted(await session.scalars(query)) == sorted(ids[_email(n)] for n in NUMBERS if n != 4)
+    await _close_address(session, 5)
+    return second, ids
+
+
+def _week_settings(monkeypatch: pytest.MonkeyPatch, world: w.World) -> None:
+    replay._settings(monkeypatch)
+    monkeypatch.setattr(sales_cfg, "ENABLED", True)
+    monkeypatch.setattr(sales_cfg, "AUTOSEND", True)
+    monkeypatch.setattr(sales_cfg, "SEND_DAYS", frozenset(range(5)))
+    monkeypatch.setattr(sales_cfg, "SEND_OPENS", time(9))
+    monkeypatch.setattr(sales_cfg, "SEND_CLOSES", time(17))
+    monkeypatch.setattr(sales_cfg, "AUTOSEND_GAP_MIN", 10)
+    monkeypatch.setattr(autosend, "SPREAD", 0.0)
+    monkeypatch.setattr(outreach_cfg, "direction_limit", lambda stage: 20)
+    monkeypatch.setattr(outreach_cfg, "direction_unread", lambda stage: None)
+    monkeypatch.setattr(outreach_cfg, "FOLLOWUP_PER_SENDER_PER_DAY", 20)
+    monkeypatch.setattr(outreach_cfg, "FOLLOWUP_PER_SENDER_PER_HOUR", 6)
+    monkeypatch.setattr(outreach_cfg, "FOLLOWUP_GAP_MIN", 10)
+    box = world.sales_box
+    box.daily_cap = 20
+    box.warmup_started_at = MONDAY - timedelta(days=60)
+    box.warmup_first_sent_at = MONDAY - timedelta(days=60)
+
+
+async def _reply(
+    session: AsyncSession, lead_id: int, number: int, kind: SalesKind, words: str, at: datetime
+) -> list[int]:
+    query = (
+        select(MessageModel)
+        .join(SalesThreadModel, SalesThreadModel.thread_id == MessageModel.thread_id)
+        .where(SalesThreadModel.lead_id == lead_id, MessageModel.step == 0)
+        .execution_options(populate_existing=True)
+    )
+    [message] = await session.scalars(query)
+    assert message.sent_at is not None
+    assert message.sent_at < at
+    thread = await session.get(ThreadModel, message.thread_id)
+    assert thread is not None
+    reply = await answer(session, thread, message, words, at=at, sender=_email(number))
+    queued: list[int] = []
+    sales = SalesReplies(
+        session,
+        FakeClassifier(KindFound(kind, 0.95, quote=words)),
+        hand_over=partial(handoff.start, enqueue=queued.append, now=lambda: at),
+        verifier=FixtureVerifier,
+        threshold=0.8,
+        now=at,
+    )
+    handled = await sales.handle(reply.id)
+    await session.commit()
+    if number == 6:
+        assert handled.route == "handoff"
+        after = await sales.pass_on(handled)
+        assert after.waits is False
+        [row] = await session.scalars(select(SalesHandoffModel))
+        assert (row.lead_id, row.thread_id) == (lead_id, thread.id)
+        assert queued == [row.id]
+        # Время вставки задаёт PostgreSQL, а часы сценария идут в марте 2027 года.
+        row.created_at = at
+        await session.commit()
+    else:
+        assert (handled.route, handled.waits) == ("agent", True)
+        assert queued == []
+    return queued
+
+
+async def _responses(
+    session: AsyncSession, ids: dict[str, int], http: httpx.AsyncClient, api: Recorder, alerts: Alerts
+) -> None:
+    at = MONDAY + timedelta(hours=6)
+    [job] = await _reply(
+        session, ids[_email(6)], 6, SalesKind.WANTS_TO_TALK, "Ring me on Thursday", at
+    )
+    crm = KommoFixture()
+    result = await handoff.process(session, job, deps(http, alerts, crm, at=at))
+    assert result["kommo"] == HandoffKommo.DONE.value
+    assert result["telegram"] == HandoffTelegram.SENT.value
+    assert len(crm.leads) == 1
+    assert api.seen
+    assert not alerts
+    await _reply(
+        session, ids[_email(7)], 7, SalesKind.QUESTION, "How much does it cost?", at
+    )
+    await _close_address(session, 8)
+    assert await handoff.due(session, now=REPORT_AT) == []
+
+
+async def _check_week(session: AsyncSession, first: int, second: int) -> None:
+    week = weekly.Week.last_complete(REPORT_AT)
+    assert week.start == MONDAY.date()
+    query = (
+        select(SalesLeadModel.email, MessageModel.step, MessageModel.sent_at)
+        .select_from(MessageModel)
+        .join(SalesThreadModel, SalesThreadModel.thread_id == MessageModel.thread_id)
+        .join(SalesLeadModel, SalesLeadModel.id == SalesThreadModel.lead_id)
+        .where(MessageModel.sent_at.is_not(None))
+        .order_by(MessageModel.sent_at, MessageModel.id)
+    )
+    actual: dict[str, list[int]] = {_email(n): [] for n in NUMBERS}
+    for email, step, sent_at in (await session.execute(query)).tuples():
+        assert week.since <= sent_at < week.until
+        actual[email].append(step)
+    expected = {_email(n): [0, 1] for n in SILENT}
+    expected.update({_email(n): [0] for n in (6, 7, 8)})
+    expected.update({_email(n): [] for n in (4, 5)})
+    assert actual == expected
+    report = await weekly.build(session, week, now=REPORT_AT)
+    rows = {row.hypothesis_id: row.numbers for row in report.rows}
+    a, b = rows[first], rows[second]
+    assert (*a.steps[:2], a.answers, a.handed) == (5, 4, 1, 0)
+    assert (*b.steps[:2], b.answers, b.handed) == (5, 3, 1, 1)
+    assert (a.dialogs.waiting, b.dialogs.waiting) == (1, 0)
+    assert a.replies[SalesKind.QUESTION.value] == 1
+    assert b.replies[SalesKind.WANTS_TO_TALK.value] == 1
+    assert [(lead.hypothesis_id, lead.email) for lead in report.leads] == [(second, _email(6))]
+    assert report.total.steps[:2] == (10, 7)
+    assert sum(report.total.steps) == report.expense.letters == 17
+    assert (await weekly_counts.expense(session, week.period)).letters == 17
+
+
+async def test_whole_week_by_lead_and_hypothesis(
+    session: AsyncSession,
+    monkeypatch: pytest.MonkeyPatch,
+    http: httpx.AsyncClient,
+    api: Recorder,
+    alerts: Alerts,
+) -> None:
+    await session.connection()
+    monkeypatch.setattr(socket, "getaddrinfo", replay._forbidden)
+    monkeypatch.setattr(socket.socket, "connect", replay._forbidden)
+    monkeypatch.setattr(socket.socket, "connect_ex", replay._forbidden)
+    source = _transports()
+    world = await w.world(session, monkeypatch)
+    _week_settings(monkeypatch, world)
+    first = world.hypothesis_id
+    second, ids = await _week_queue(session, first)
+    for minute in range(0, 360, 15):
+        at = MONDAY + timedelta(minutes=minute)
+        result = await autosend.run(session, source, now=at)
+        assert result.unsure is None, (at, result.details)
+    assert Counter(item.to for item in _seen(source)) == Counter(_email(n) for n in FIRSTS)
+    await _responses(session, ids, http, api, alerts)
+    later = 0
+    for day in range(1, 7):
+        for minute in range(0, 420, 20):
+            at = MONDAY + timedelta(days=day, minutes=minute)
+            result = await autosend.run(session, source, now=at)
+            assert not result.sent, (at, result.details)
+            assert result.unsure is None
+            report = await followups.send_due(session, transport=source, limit=12, now=at)
+            assert report.unknown == 0, (at, report)
+            later += report.sent
+    assert later == 7
+    expected = Counter(_email(n) for n in (*FIRSTS, *SILENT))
+    assert Counter(item.to for item in _seen(source)) == expected
+    await _check_week(session, first, second)
