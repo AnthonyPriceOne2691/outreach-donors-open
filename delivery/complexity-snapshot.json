@@ -3642,9 +3642,14 @@
       "worst": "checked_kinds:64"
     },
     "backend/features/sales/intake.py": {
-      "lines": 461,
-      "complexity": 8,
-      "worst": "preview:199"
+      "lines": 485,
+      "complexity": 9,
+      "worst": "load:428"
+    },
+    "backend/features/sales/intake_duplicates.py": {
+      "lines": 60,
+      "complexity": 5,
+      "worst": "exclude:38"
     },
     "backend/features/sales/job_holder.py": {
       "lines": 41,
