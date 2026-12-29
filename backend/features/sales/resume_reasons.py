@@ -49,6 +49,7 @@ class Reason(StrEnum):
     BOX = "ящик отсутствует, выключен или на паузе"
     CAP = "дневной предел исчерпан"
     UNKNOWN = "неизвестно"
+    MANUAL = "нужна ручная сверка"
     READY = "готово"
 
 
@@ -63,6 +64,7 @@ _ACTIONS = {
     Reason.BOX: "Проверить ящик и его домен на экране «Домены рассылки».",
     Reason.CAP: "Проверить доступный лимит в следующие сутки UTC.",
     Reason.UNKNOWN: "Вручную сверить недостающие данные перед возобновлением.",
+    Reason.MANUAL: "Проверить исход добивки в переписке №{}. Не отправлять повторно.",
     Reason.READY: "Учитывать в плане на ближайшее допустимое окно отправки.",
 }
 
@@ -74,7 +76,10 @@ class Decision:
 
     @property
     def next_step(self) -> str:
-        return _ACTIONS[self.reason]
+        action = _ACTIONS[self.reason]
+        if self.reason is Reason.MANUAL:
+            return action.format(self.row.manual_thread_id)
+        return action
 
 
 @dataclass(frozen=True, slots=True)
@@ -232,6 +237,9 @@ async def reasons(session: AsyncSession, *, now: datetime | None = None) -> list
     moment = (now or datetime.now(UTC)).astimezone(UTC)
     with session.no_autoflush:
         waiting = await resume_rows.rows(session, now=moment)
-        if not waiting:
-            return []
-        return await _decide(session, waiting, moment)
+        ordinary = [row for row in waiting if row.manual_thread_id is None]
+        decisions = iter(await _decide(session, ordinary, moment) if ordinary else [])
+        return [
+            Decision(row, Reason.MANUAL) if row.manual_thread_id is not None else next(decisions)
+            for row in waiting
+        ]
