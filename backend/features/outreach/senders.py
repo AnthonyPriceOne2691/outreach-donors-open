@@ -37,6 +37,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from backend.config import outreach as cfg
 from backend.features.core.domain import SenderStatus, Stage
 from backend.features.core.models.outreach import SenderModel
+from backend.features.outreach.followup_caps import day_start
 
 #: Ступени дневного капа и сколько дней держится каждая — из настроек
 #: (`OUTREACH_WARMUP_CAPS`, `OUTREACH_WARMUP_STEP_DAYS`). Числа скромные
@@ -82,7 +83,8 @@ def warmup_state(
 
     first = first_letter(sender) or assumed
     moment = now or datetime.now(UTC)
-    day = 1 if first is None else max(1, (moment.date() - first.date()).days + 1)
+    # Ступень разгона меняется в ту же полночь UTC, что и дневной лимит ящика.
+    day = 1 if first is None else max(1, (day_start(moment) - day_start(first)).days + 1)
     step = min((day - 1) // WARMUP_STEP_DAYS, len(WARMUP_STEPS) - 1)
     allowance = min(sender.daily_cap, WARMUP_STEPS[step])
     return Warmup(day=day, allowance=allowance, finished=allowance >= sender.daily_cap)
