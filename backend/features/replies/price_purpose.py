@@ -85,6 +85,34 @@ def _site_fragment(
     return line[site.end() : end]
 
 
+def _offer_parts(line: str, sites: list[re.Match[str]]) -> list[str]:
+    """Разделяем предложения между сайтами, сохраняя адреса и дробные цены."""
+    parts: list[str] = []
+    start = 0
+    for left, right in zip(sites, sites[1:], strict=False):
+        gap = line[left.end() : right.start()]
+        separators = list(re.finditer(r"[|;]|[,.](?=\s)", gap))
+        if len(separators) != 1:
+            continue
+        boundary = left.end() + separators[0].start()
+        parts.append(line[start:boundary])
+        start = boundary + 1
+    parts.append(line[start:])
+    return parts
+
+
+def _site_prices(line: str, sites: list[re.Match[str]]) -> list[tuple[str, str]]:
+    """Порядок цены и домена может меняться внутри одной строки."""
+    prices: list[tuple[str, str]] = []
+    for part in _offer_parts(line, sites):
+        local_sites = list(_HOST.finditer(part))
+        price_first = _price_first(part, local_sites)
+        for index, site in enumerate(local_sites):
+            fragment = _site_fragment(part, local_sites, index, price_first)
+            prices.append((_host_key(site["host"]), fragment))
+    return prices
+
+
 def _continues_price(line: str, *, allow_bare: bool) -> bool:
     """Отдельное число допустимо сразу после строки с сайтом без цены."""
     if allow_bare and money._NUMBER.fullmatch(line.strip()):
@@ -116,10 +144,7 @@ def _priced_hosts(text: str) -> dict[str, list[str]]:
             continue
         active = None
         allow_bare = False
-        price_first = _price_first(line, sites)
-        for index, site in enumerate(sites):
-            fragment = _site_fragment(line, sites, index, price_first)
-            host = _host_key(site["host"])
+        for host, fragment in _site_prices(line, sites):
             numbers = money.numbers_in(fragment)
             if len(sites) == 1:
                 active = host
