@@ -68,6 +68,11 @@ CLOSED = (
 )
 
 EDGE_MANUAL = (
+    "Hi, how are you? No thanks. How much does it cost?",
+    "Hello! How are you doing? Not now. Please send details.",
+    "No thanks. How are you calculating the price?",
+    "Not now. Pricing?\n--\nCan we help you?",
+    "No thanks. Please share rates.\n> What is included?",
     "Not now. Don't call me: what is the price?",
     "Don't send anything yet – how much is it?",
     "No calls (what are your rates?)",
@@ -83,6 +88,13 @@ EDGE_MANUAL = (
 )
 
 EDGE_CLOSED = (
+    "Hi, how are you? No thanks.",
+    "Hello! How are you doing? Not now.",
+    "How are you today? We are not interested.",
+    "Not now.\n--\nCan we help you?",
+    "No thanks.\r\n--\r\nPlease send a quote.",
+    "Hi, how are you? No thanks.\n> Could you share your rates?",
+    "Not now. https://demo.example.test/info?price=1&send=details",
     "do not send: not interested",
     "Don't call me – not now.",
     "Do not send brochures (not interested).",

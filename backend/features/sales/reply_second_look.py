@@ -56,8 +56,19 @@ _EMAIL_LATER = re.compile(
 )
 
 
+#: Исключаем только целую приветственную фразу, сохраняя вопросы о предложении.
+_GREETING = re.compile(
+    r"(?:(?:hi|hello|hey)\s+)?how\s+are\s+you(?:\s+doing)?(?:\s+today)?\s*\?+",
+    re.I,
+)
+#: Почтовый клиент может удалить пробел в конце разделителя подписи «-- ».
+_SIGNATURE = re.compile(r"^--[^\S\n]*$", re.M)
+
+
 def _asks(clause: str) -> bool:
     words = clause.strip()
+    if _GREETING.fullmatch(words):
+        return False
     if not words or _NEGATIVE.search(words) or _EMAIL_LATER.fullmatch(words):
         return False
     return "?" in words or bool(_REQUEST.search(words) or _QUESTION.search(words))
@@ -65,7 +76,8 @@ def _asks(clause: str) -> bool:
 
 def needs_second_look(text: str) -> bool:
     """Есть ли у лида самостоятельный вопрос или просьба о сведениях."""
-    words = without_links(own_text(text).replace("\uff1f", "?").replace("\u061f", "?"))
+    own = _SIGNATURE.split(own_text(text), maxsplit=1)[0]
+    words = without_links(own.replace("\uff1f", "?").replace("\u061f", "?"))
     # Знак после уточнения в скобках относится к основной фразе.
     # Вопрос внутри скобок сохраняет собственный знак.
     words = re.sub(r"(?<=\w)[ \t]+(\([^()\n]*\))[ \t]*(\?+)", r"\2 \1", words)
