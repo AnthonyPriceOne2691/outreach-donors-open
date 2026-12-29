@@ -3407,7 +3407,7 @@
       "worst": "autobuild_line:204"
     },
     "backend/features/sales/autobuild.py": {
-      "lines": 474,
+      "lines": 483,
       "complexity": 8,
       "worst": "queued:192"
     },
@@ -3867,7 +3867,7 @@
       "worst": "add_keys:122"
     },
     "backend/features/sales/plan_letters.py": {
-      "lines": 53,
+      "lines": 54,
       "complexity": 5,
       "worst": "build_first:37"
     },
@@ -3887,7 +3887,7 @@
       "worst": "_judged:125"
     },
     "backend/features/sales/plan_settle.py": {
-      "lines": 145,
+      "lines": 147,
       "complexity": 5,
       "worst": "give_up:65"
     },

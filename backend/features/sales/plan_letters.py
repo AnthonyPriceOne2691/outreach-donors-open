@@ -49,4 +49,5 @@ async def build_first(session: AsyncSession, jobs: Queue, *, now: datetime) -> N
         logger.warning("конвейер плана: сборка писем не поставлена", extra={"error": str(exc)})
         return
     if useful:
-        await autobuild.step(session, jobs, now=now)
+        # Повторный выбор может дать другую гипотезу, для которой gained ещё не проверяли.
+        await autobuild.step(session, jobs, now=now, checked_id=wanted.hypothesis_id)

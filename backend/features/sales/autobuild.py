@@ -365,12 +365,16 @@ async def _blocked(session: AsyncSession, now: datetime) -> str | None:
     return None
 
 
-async def run(session: AsyncSession, jobs: Queue, *, now: datetime) -> Plan:
-    """Один проход: не хватает — та же сборка, что у кнопки, с пределом недостачи и записью в
-    журнал без автора; хватает или нельзя — план со словами."""
+async def run(
+    session: AsyncSession, jobs: Queue, *, now: datetime, checked_id: int | None = None
+) -> Plan:
+    """Сборка с пределом недостачи и записью в журнал без автора.
+    Конвейер разрешает досрочную сборку только проверенной гипотезы (`checked_id`)."""
     found = await plan(session, jobs, now=now)
     if found.hypothesis_id is None:
         return found
+    if checked_id is not None and found.hypothesis_id != checked_id:
+        return replace(found, hypothesis_id=None, name="", why="сменился кандидат на сборку")
     try:
         job = await asyncio.to_thread(start, jobs, found.hypothesis_id, found.limit, auto=True)
     except DuplicateJobError:
@@ -445,14 +449,19 @@ async def _last(session: AsyncSession, jobs: Queue) -> tuple[Outcome | None, str
 
 
 async def step(
-    session: AsyncSession, jobs: Queue, *, now: datetime, watch: Watch | None = None
+    session: AsyncSession,
+    jobs: Queue,
+    *,
+    now: datetime,
+    watch: Watch | None = None,
+    checked_id: int | None = None,
 ) -> Plan:
     """Проход с памятью: исход прошлой автосборки — до новой (новая сборка той же гипотезы
     займёт номер задачи прежней), проход, строка журнала по смене и — при включённой
     автоотправке — тревога F7 (`autobuild_alarm.py`)."""
     memory = watch or autobuild_alarm.WATCH
     memory.saw(*await _last(session, jobs))
-    found = await run(session, jobs, now=now)
+    found = await run(session, jobs, now=now, checked_id=checked_id)
     SAID.tell(found)
     if autosend.switched_on():
         await memory.see(await autobuild_alarm.stalled(session, found, memory.failed, now))
