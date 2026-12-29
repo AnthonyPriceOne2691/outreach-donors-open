@@ -176,6 +176,18 @@ class _First:
         return Planned(slot.row, sender.id, at)
 
 
+def _pop_first(
+    pending: list[_Slot],
+    opened: list[tuple[int, int, _Slot]],
+    moment: datetime,
+) -> _Slot:
+    """Добавить открывшиеся окна и выбрать письмо с наименьшим номером."""
+    while pending and pending[-1].start <= moment:
+        slot = pending.pop()
+        heappush(opened, (slot.row.message_id, len(pending), slot))
+    return heappop(opened)[2]
+
+
 def _first_order(slots: list[_Slot], plan: _First) -> Iterator[_Slot]:
     """На каждой свободной минуте выбираем старшее письмо открытых окон.
 
@@ -195,10 +207,7 @@ def _first_order(slots: list[_Slot], plan: _First) -> Iterator[_Slot]:
         if at is None:
             return
         moment = at
-        while pending and pending[-1].start <= moment:
-            slot = pending.pop()
-            heappush(opened, (slot.row.message_id, len(pending), slot))
-        _, _, slot = heappop(opened)
+        slot = _pop_first(pending, opened, moment)
         if moment < slot.end and moment + plan.gap <= slot.end:
             yield replace(slot, start=moment)
 

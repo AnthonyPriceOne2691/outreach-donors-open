@@ -88,7 +88,7 @@ async def close(
         )
     at = now or datetime.now(UTC)
     released = _release_until(replies, reply_id, f"{CLOSED}: {by}", by=by, at=at)
-    earlier = sum(1 for reply in replies if reply.id < reply_id and _waits(reply))
+    earlier = _earlier_waiting(replies, reply_id)
     if not released and earlier:
         raise CloseRefusedError(
             f"в диалоге №{thread_id} остались другие вопросы — выберите нужный ответ"
@@ -156,6 +156,11 @@ def _has(replies: Sequence[ReplyModel], reply_id: int) -> bool:
 
 def _waits(reply: ReplyModel) -> bool:
     return review_of(reply, Stage.SALES).waiting
+
+
+def _earlier_waiting(replies: Sequence[ReplyModel], reply_id: int) -> int:
+    """Сколько более ранних вопросов осталось в очереди после решения."""
+    return sum(1 for reply in replies if reply.id < reply_id and _waits(reply))
 
 
 def _sender(reply: ReplyModel) -> str:

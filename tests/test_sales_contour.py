@@ -44,6 +44,14 @@ def _check_sales_complexity(root: Path, snapshot: dict[str, dict[str, object]]) 
     assert not problems, "\n".join(problems)
 
 
+@pytest.mark.parametrize("module", ["close_manual.py", "resume_day.py"])
+def test_sales_decision_and_forecast_complexity(module: str) -> None:
+    """№2679. Проверка предела сложности доступна и на стенде без снимка."""
+    path = complexity.ROOT / "backend/features/sales" / module
+    metrics = complexity.measure_file(path)
+    assert metrics.complexity <= 10, (module, metrics.worst, metrics.complexity)
+
+
 def test_sales_complexity_against_snapshot() -> None:
     if not complexity.SNAPSHOT_PATH.exists():
         pytest.skip("На стенде отсутствует delivery/complexity-snapshot.json")
