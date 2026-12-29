@@ -91,7 +91,9 @@ async def connection(
                     )
                 # health.cuts группирует все поля ящика по его первичному ключу.
                 await conn.execute(
-                    text("ALTER TABLE pg_temp.senders ADD CONSTRAINT resume_box_pk PRIMARY KEY (id)")
+                    text(
+                        "ALTER TABLE pg_temp.senders ADD CONSTRAINT resume_box_pk PRIMARY KEY (id)"
+                    )
                 )
                 await conn.execute(text("SET search_path TO pg_temp, pg_catalog, public"))
             monkeypatch.setattr(resume_queue, "SessionFactory", async_sessionmaker(conn))
@@ -184,7 +186,7 @@ async def test_read_requires_sender_primary_key(
     await _copy(session, connection)
     decisions, day = await resume_queue._read(NOW, None)
     assert [(item.row.message_id, item.reason) for item in decisions] == [
-        (message.id, Reason.READY)
+        (message.id, Reason.READY),
     ]
     assert (day.first, day.followups) == (1, 0)
     assert not connection.in_transaction()
