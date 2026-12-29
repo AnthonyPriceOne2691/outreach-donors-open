@@ -9,12 +9,12 @@ from dataclasses import dataclass
 from datetime import datetime
 from importlib import import_module
 
-from sqlalchemy import ColumnElement, select
+from sqlalchemy import ColumnElement, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from backend.features.core.domain import Stage
+from backend.features.core.domain import ReplyKind, Stage
 from backend.features.core.models.domain import DomainModel
-from backend.features.core.models.outreach import CampaignModel, MessageModel
+from backend.features.core.models.outreach import CampaignModel, MessageModel, ReplyModel
 from backend.features.letters import followup_refusal, thread_first
 from backend.features.letters.building import attempt_of
 from backend.features.outreach.repository import followup_pending
@@ -42,6 +42,8 @@ class Claimed:
     attempt: int = 1
     #: У продаж ключ предыдущего письма содержит также контакт.
     previous_key: str = ""
+    #: Ответы человека, уже известные при захвате открытой цепочки продаж.
+    prior_sales_answers: tuple[int, ...] = ()
 
 
 def due(moment: datetime) -> tuple[ColumnElement[bool], ...]:
@@ -78,6 +80,17 @@ async def claim(
         .with_for_update(skip_locked=True)
         .scalar_subquery()
     )
+    # Снимок в самом запросе захвата исключает гонку с последующим чтением ответов.
+    prior = (
+        select(func.array_agg(ReplyModel.id))
+        .where(
+            chained((Stage.SALES,)),
+            ReplyModel.thread_id == MessageModel.thread_id,
+            ReplyModel.kind == ReplyKind.HUMAN,
+        )
+        .correlate(MessageModel)
+        .scalar_subquery()
+    )
     row = (
         await session.execute(
             followups._claim_due(pick).returning(
@@ -90,6 +103,7 @@ async def claim(
                 MessageModel.step,
                 MessageModel.internet_message_id,
                 MessageModel.idempotency_key,
+                prior,
             )
         )
     ).first()
@@ -117,5 +131,6 @@ async def claim(
         anchor=anchor,
         attempt=attempt_of(row[8]),
         previous_key=row[8],
+        prior_sales_answers=tuple(row[9] or ()),
     )
     return claimed

@@ -9,8 +9,8 @@ from zoneinfo import ZoneInfo
 import pytest
 from backend.config import outreach as cfg
 from backend.features.core import stages
-from backend.features.core.domain import Stage
-from backend.features.core.models.outreach import CampaignModel, MessageModel, SenderModel
+from backend.features.core.domain import ReplyKind, Stage
+from backend.features.core.models.outreach import CampaignModel, MessageModel, ReplyModel, SenderModel
 from backend.features.core.stages import MailPolicy
 from backend.features.core.window import SendWindow
 from backend.features.letters import followup_pace, forecast
@@ -223,6 +223,45 @@ class TestSalesFollowups:
         monkeypatch.setattr(cfg, "FOLLOWUP_PER_SENDER_PER_DAY", 0)
         tomorrow = followup_caps.day_start(DUE) + timedelta(days=1)
         assert await chain.day_wait(missing) == tomorrow - DUE
+
+    @pytest.mark.parametrize("kind", [ReplyKind.HUMAN, ReplyKind.UNSUBSCRIBE])
+    async def test_sales_answer_after_claim_prevents_restore(
+        self, session: AsyncSession, kind: ReplyKind
+    ) -> None:
+        _, (letter,) = await _sales_box(session, 1)
+        previous = ReplyModel(
+            thread_id=letter.thread_id,
+            message_id=letter.id,
+            kind=ReplyKind.HUMAN,
+            raw_body="Earlier discussion",
+        )
+        session.add(previous)
+        await session.flush()
+        chain = Chain(session, now=DUE, extra=(Stage.SALES,))
+        claimed = await chain.claim()
+        assert claimed is not None
+        assert claimed.prior_sales_answers == (previous.id,)
+        await chain.restore(claimed, delay=timedelta(hours=1))
+        await session.refresh(letter)
+        assert letter.next_action_at == DUE + timedelta(hours=1)
+
+        letter.next_action_at = DUE
+        await session.flush()
+        claimed = await chain.claim()
+        assert claimed is not None
+        session.add(
+            ReplyModel(
+                thread_id=letter.thread_id,
+                message_id=letter.id,
+                kind=kind,
+                raw_body="New response",
+                from_email="another@example.test",
+            )
+        )
+        await session.flush()
+        await chain.restore(claimed, delay=timedelta(hours=1))
+        await session.refresh(letter)
+        assert letter.next_action_at is None
 
     async def test_policy_refusal_preserves_sales_and_allows_donors(
         self, session: AsyncSession, monkeypatch: pytest.MonkeyPatch

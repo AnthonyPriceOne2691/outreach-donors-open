@@ -112,6 +112,8 @@ def _live_thread(claimed: Claimed) -> ColumnElement[bool]:
     answered = select(ReplyModel.id).where(
         ReplyModel.thread_id == ThreadModel.id,
         ReplyModel.kind.in_((ReplyKind.HUMAN, ReplyKind.UNSUBSCRIBE)),
+        (ReplyModel.kind == ReplyKind.UNSUBSCRIBE)
+        | ReplyModel.id.not_in(claimed.prior_sales_answers),
     )
     return (
         select(ThreadModel.id)
@@ -338,8 +340,11 @@ class Chain:
 DEFERRED = 1000
 
 
-async def _followup_policies(session: AsyncSession) -> dict[Stage, stages.MailPolicy]:
-    """Получить правила до захвата. При отказе моста сроки Продаж остаются целыми."""
+async def _followup_policies(
+    session: AsyncSession,
+) -> tuple[dict[Stage, stages.MailPolicy], bool]:
+    """Явный отказ сохраняет сроки. Сбой подключённого модуля требует отсрочки."""
+    broken = False
     what = "Правила добивок"
     policies: dict[Stage, stages.MailPolicy] = {}
     for stage in template.CHAINED:
@@ -348,8 +353,9 @@ async def _followup_policies(session: AsyncSession) -> dict[Stage, stages.MailPo
         try:
             policies[Stage.SALES] = await stages.mail_policy(session, Stage.SALES, what)
         except SalesNotConnectedError as exc:
-            logger.warning("добивки: проход без продаж — %s", exc)
-    return policies
+            broken = exc.__cause__ is not None
+            logger.warning("добивки: политика продаж недоступна — %s", exc)
+    return policies, broken
 
 
 async def send_due(
@@ -368,8 +374,8 @@ async def send_due(
     потолки ящика) в него не идут — до `deferred` за проход: 17.11.2026 добивки вне окна шли малыми
     порциями в минуту, и сторож назвал ящики молчащими. С ящика — не больше добивки за проход
     и пауза `gaps` после его последнего письма (по умолчанию — из настроек, `followup_pace.py`)."""
-    policies = await _followup_policies(session)
-    sales = (Stage.SALES,) if Stage.SALES in policies else ()
+    policies, broken = await _followup_policies(session)
+    sales = (Stage.SALES,) if Stage.SALES in policies or broken else ()
     moment = now or datetime.now(UTC)
     rest = await followup_pace.Rest.load(session, moment, gaps, policies=policies)
     chain = Chain(session, now=now, extra=sales, rest=rest)
@@ -383,6 +389,11 @@ async def send_due(
         # Срок погашен надёжно до вызова почты: упасть теперь можно
         # только в сторону «добивка не ушла», но не «ушла дважды».
         await session.commit()
+        if broken and (await chain.stage_and_audience(claimed.campaign_id))[0] is Stage.SALES:
+            await chain.restore(claimed, delay=POSTPONE)
+            await session.commit()
+            report.postponed += 1
+            continue
         await _deliver(session, chain, postman, claimed, report)
 
     report.resting, report.free_at = await chain.hold()
