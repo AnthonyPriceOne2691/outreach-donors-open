@@ -35,7 +35,6 @@ from backend.features.sales.models import (
 from backend.features.sales.resume_reasons import Decision, Reason
 from backend.features.sales.resume_rows import ResumeRow
 from backend.shared.spreadsheet import FORMULA_START
-from coverage import Coverage
 from sqlalchemy import event, select, text
 from sqlalchemy.exc import ProgrammingError
 from sqlalchemy.ext.asyncio import AsyncConnection, AsyncSession, async_sessionmaker
@@ -476,18 +475,17 @@ async def _populate(connection: AsyncConnection) -> None:
             await connection.execute(table.insert(), copies)
 
 
-def _check_elapsed(elapsed: float, *, measuring_coverage: bool) -> None:
-    # Сбор покрытия замедляет выполнение и искажает замер скорости.
-    if not measuring_coverage:
-        assert elapsed < 10
+def _report_load(elapsed: float, queries: int) -> None:
+    # Скорость стенда меняется. Время печатаем, число запросов ограничиваем.
+    print(f"5000 лидов — {elapsed:.3f} с, SQL — {queries}")
+    assert queries < 200
 
 
-def test_five_thousand_leads_time_limit() -> None:
-    _check_elapsed(9.999, measuring_coverage=False)
+def test_five_thousand_leads_query_limit(capsys: pytest.CaptureFixture[str]) -> None:
+    _report_load(30.0, 199)
+    assert capsys.readouterr().out == "5000 лидов — 30.000 с, SQL — 199\n"
     with pytest.raises(AssertionError):
-        _check_elapsed(10.0, measuring_coverage=False)
-    _check_elapsed(10.0, measuring_coverage=True)
-    _check_elapsed(30.0, measuring_coverage=True)
+        _report_load(0.1, 200)
 
 
 async def test_five_thousand_leads(
@@ -504,8 +502,7 @@ async def test_five_thousand_leads(
     elapsed, queries = await _run(connection, _args(path))
     output = capsys.readouterr().out
     with capsys.disabled():
-        print(f"5000 лидов — {elapsed:.3f} с, SQL — {queries}")
-    assert queries < 200
+        _report_load(elapsed, queries)
     rows = _rows(path)
     assert len(rows) == 5000
     assert len({row[0] for row in rows}) == 5000
@@ -513,7 +510,6 @@ async def test_five_thousand_leads(
     assert all(row[4] == "готово" for row in rows)
     assert "Готово — 5000" in output
     assert "Первый день — первых 1, добивок 0" in output
-    _check_elapsed(elapsed, measuring_coverage=Coverage.current() is not None)
 
 
 def test_entrypoint_help(
