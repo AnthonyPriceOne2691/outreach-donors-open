@@ -10,6 +10,8 @@ Kommo не подключён, не ответил или ответ потер�
 **Человек дал телефон — строка «Телефон: …»** (слово владельца 26.10) последней в сообщении и
 после «От:» в примечании: все номера, которые проверил разбор ответов диалога
 (`handoff_card.phones`); номеров нет — строки нет, сообщение — прежние три строки.
+У единственного номера указываем автора, если последнее письмо прислал другой человек.
+Несколько номеров подписываем по-прежнему, когда их дали разные люди.
 
 **Причина передачи — строка «Причина: …»** только у лида, которого агент передал по вопросу, когда
 ссылок менеджера нет («задал вопрос, ссылок менеджера нет», решение 02.12): перед
@@ -154,10 +156,20 @@ def why_line(why: str) -> tuple[str, ...]:
     return (f"{WHY}{why.strip()}",) if why.strip() else ()
 
 
-def attributed_phones(entries: Sequence[tuple[str, str]]) -> tuple[str, ...]:
-    """Подписываем номера в обоих текстах, только если их дали разные люди."""
-    authors = {sender.casefold() for _, sender in entries}
-    if len(authors) <= 1:
+def _needs_phone_labels(entries: Sequence[tuple[str, str]], reply_from: str) -> bool:
+    """Для одного номера сравниваем двух известных авторов, для нескольких — авторов номеров."""
+    if len(entries) == 1:
+        sender = entries[0][1].strip().casefold()
+        latest = reply_from.strip().casefold()
+        return bool(sender and latest and sender != latest)
+    return len({sender.casefold() for _, sender in entries}) > 1
+
+
+def attributed_phones(
+    entries: Sequence[tuple[str, str]], *, reply_from: str = ""
+) -> tuple[str, ...]:
+    """Общие подписи номеров для примечания Kommo и сообщения Telegram."""
+    if not _needs_phone_labels(entries, reply_from):
         return tuple(phone for phone, _ in entries)
     return tuple(
         f"{phone} ({shown_address(sender) if sender else 'автор неизвестен'})"

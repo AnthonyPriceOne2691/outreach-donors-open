@@ -9,7 +9,8 @@ MQL (Ф5: в сводке — проект, услуги и ГЕО); их бер
 
 **Телефон — все номера для связи из ответов диалога** (`phones`, разбор v3): «да, звоните
 завтра» номера не повторяет, а прошлое письмо его давало. Один номер в разных записях (те же
-цифры) — один раз, в записи, где его дали впервые.
+цифры) — один раз, в записи, где его дали впервые. Для подписи единственного номера
+сверяем автора этой записи с отправителем последнего письма человека.
 
 **Последнее письмо — ответ человека или его отписка словами** (`FORWARDED`): автоответ
 телемаркетологу не нужен, а «больше не пишите» от лида, которому уже звонят, — нужно.
@@ -124,6 +125,7 @@ async def card_of(session: AsyncSession, row: SalesHandoffModel) -> Card:
     )
     answers = parsed.tuples().all()
     project, services = told(snap for snap, _ in answers)
+    fields = _reply_fields(reply)
     return Card(
         thread_id=row.thread_id,
         lead_id=lead.id,
@@ -139,8 +141,8 @@ async def card_of(session: AsyncSession, row: SalesHandoffModel) -> Card:
         first_sent_at=first,
         project=project,
         services=services,
-        phones=_phones_by_sender(answers),
-        **_reply_fields(reply),
+        phones=_phones_by_sender(answers, reply_from=fields["reply_from"]),
+        **fields,
     )
 
 
@@ -171,13 +173,15 @@ def told(snapshots: Iterable[Mapping[str, Any] | None]) -> tuple[str, tuple[str,
 
 def _phones_by_sender(
     answers: Iterable[tuple[Mapping[str, Any] | None, str | None]],
+    *,
+    reply_from: str,
 ) -> tuple[str, ...]:
     """У каждого номера сохраняем адрес автора первого ответа с этим номером."""
     found: dict[str, tuple[str, str]] = {}
     for snapshot, sender in answers:
         for phone in phones((snapshot,)):
             found.setdefault(phone_digits(phone), (phone, (sender or "").strip()))
-    return attributed_phones(tuple(found.values()))
+    return attributed_phones(tuple(found.values()), reply_from=reply_from)
 
 
 def phones(snapshots: Iterable[Mapping[str, Any] | None]) -> tuple[str, ...]:
